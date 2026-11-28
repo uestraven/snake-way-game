@@ -24,7 +24,11 @@
     "report:precision": "node scripts/run.mjs scripts/precision-report.ts",
     "report:generation": "node scripts/run.mjs scripts/benchmark-generation.ts",
     "find:seed": "node scripts/run.mjs scripts/find-seed.ts",
-    "verify": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build"
+    "verify": "npm run format:check && npm run lint && npm run typecheck && npm run test && npm run build",
+    "report:fixtures": "node scripts/run.mjs scripts/fixture-report.ts",
+    "report:drift": "node scripts/run.mjs scripts/full-route-drift.ts",
+    "report:topology": "node scripts/run.mjs scripts/route-topology.ts",
+    "check:production": "node scripts/check-production-build.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

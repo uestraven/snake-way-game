@@ -49,6 +49,37 @@ export interface SimulationConfig {
   readonly maxAccumulatedSeconds: number;
 }
 
+/**
+ * How target-speed transitions are computed.
+ *
+ * `fixedRate` is the M0 model: a constant acceleration and a constant
+ * deceleration in m/s². It is kept so that M0 behaviour is reproducible.
+ *
+ * `constantTime` derives the rates from the run speed, so that reaching full
+ * speed and stopping always take the same WALL-CLOCK time regardless of how
+ * fast full speed is. This is a deliberate physical abstraction, not
+ * biomechanics: at 27,778 m/s a fixed 22 m/s² deceleration needs a 17,500 km
+ * braking distance, which is not a control scheme. Under `constantTime` the
+ * braking distance is `speed * brakingTime / 2`, which is still long but is
+ * at least a number the player can learn.
+ */
+export type SpeedTransitionModel = 'fixedRate' | 'constantTime';
+
+/**
+ * How the maximum yaw rate is computed.
+ *
+ * `fixedAuthority` is the M0 model: a constant rate scaled down toward
+ * `steeringAuthorityAtRunSpeed` as speed rises.
+ *
+ * `lateralAcceleration` caps the yaw rate so that the implied lateral
+ * acceleration `speed * yawRate` never exceeds a limit. This is the model that
+ * makes sense at extreme speed, and it has a useful property: the lateral
+ * acceleration needed to correct a half-road-width of error inside one
+ * reaction time is `roadWidth / reactionTime²`, which is INDEPENDENT of speed.
+ * So the limit can be derived from the road rather than guessed.
+ */
+export type SteeringModel = 'fixedAuthority' | 'lateralAcceleration';
+
 export interface MovementConfig {
   readonly walkSpeedMetresPerSecond: number;
   readonly runSpeedMetresPerSecond: number;
@@ -69,6 +100,39 @@ export interface MovementConfig {
   readonly airSteeringFactor: number;
   /** Upward speed imparted by the (experimental) jump. */
   readonly jumpImpulseMetresPerSecond: number;
+
+  // ---- M0.1 high-speed movement -------------------------------------------
+
+  readonly speedTransitionModel: SpeedTransitionModel;
+  /** `constantTime`: seconds from rest to full run speed. */
+  readonly accelerationTimeSeconds: number;
+  /** `constantTime`: seconds from full run speed to rest. */
+  readonly brakingTimeSeconds: number;
+
+  readonly steeringModel: SteeringModel;
+  /**
+   * `lateralAcceleration`: cap on `speed * yawRate`, in m/s². Also caps the
+   * yaw rate at `steeringRadiansPerSecond` so that low speeds do not become
+   * absurdly twitchy.
+   */
+  readonly lateralAccelerationLimitMetresPerSecondSquared: number;
+
+  /**
+   * Largest horizontal displacement allowed within one integration substep.
+   *
+   * The surface test `|lateral| <= halfWidth` is only evaluated at substep
+   * endpoints, and the Frenet factor `1 - lateral * curvature` is only valid
+   * while `|lateral * curvature|` is well below 1. Both break down if a single
+   * step moves the character further than the road is wide. Substepping bounds
+   * the per-substep displacement so that neither can happen. See
+   * docs/architecture/HIGH_SPEED_MOVEMENT.md.
+   */
+  readonly maxSubstepDisplacementMetres: number;
+  /**
+   * Hard ceiling on substeps per fixed step, so a pathological speed degrades
+   * accuracy rather than hanging the frame.
+   */
+  readonly maxSubstepsPerStep: number;
 }
 
 export interface CharacterConfig {
@@ -141,6 +205,49 @@ export interface CameraConfig {
   readonly positionSmoothingHalfLifeSeconds: number;
   readonly nearPlaneMetres: number;
   readonly farPlaneMetres: number;
+
+  // ---- M0.1 speed-aware camera --------------------------------------------
+
+  /**
+   * When true, follow distance, height, field of view, look-ahead and
+   * smoothing are all derived from the current speed. When false the camera
+   * behaves exactly as it did in M0.
+   */
+  readonly speedAware: boolean;
+  /**
+   * Speed at which the speed-aware camera reaches its fully "fast" settings.
+   * Interpolation is in log space, because the speed range spans four orders
+   * of magnitude.
+   */
+  readonly speedAwareReferenceSpeedMetresPerSecond: number;
+  /** Speed below which the speed-aware camera uses its slow settings. */
+  readonly speedAwareBaseSpeedMetresPerSecond: number;
+  /** Follow distance multiplier at the reference speed. */
+  readonly fastFollowDistanceMultiplier: number;
+  /** Follow height multiplier at the reference speed. */
+  readonly fastFollowHeightMultiplier: number;
+  /**
+   * Vertical field of view at the reference speed.
+   *
+   * Narrower, not wider: at 27,778 m/s the road is under a degree wide at the
+   * distance the player must react to, so pixels-per-degree is the scarce
+   * resource. The cost is a weaker sense of speed, which is a real trade and
+   * is why this is a preset rather than a constant.
+   */
+  readonly fastFieldOfViewDegrees: number;
+  /**
+   * Look-ahead is `speed * reactionTime * lookAheadReactionMultiple`, clamped.
+   * The player has to see the road they will reach while they are still able
+   * to do something about it.
+   */
+  readonly reactionTimeSeconds: number;
+  readonly lookAheadReactionMultiple: number;
+  readonly minLookAheadMetres: number;
+  readonly maxLookAheadMetres: number;
+  /** Far plane is `max(farPlaneMetres, lookAhead * farPlaneLookAheadMultiple)`. */
+  readonly farPlaneLookAheadMultiple: number;
+  /** Smoothing half-life at the reference speed. */
+  readonly fastPositionSmoothingHalfLifeSeconds: number;
 }
 
 export interface WorldPresentationConfig {
@@ -213,6 +320,16 @@ export const DEFAULT_CONFIG: GameConfig = {
     gravityMetresPerSecondSquared: 26,
     airSteeringFactor: 0.25,
     jumpImpulseMetresPerSecond: 8.5,
+    // Defaults reproduce M0 behaviour exactly: `fixedRate` + `fixedAuthority`,
+    // and at walking or prototype running speed the substep budget is never
+    // reached (4.2 m/s at 60 Hz is 0.07 m per step).
+    speedTransitionModel: 'fixedRate',
+    accelerationTimeSeconds: 0.9,
+    brakingTimeSeconds: 0.7,
+    steeringModel: 'fixedAuthority',
+    lateralAccelerationLimitMetresPerSecondSquared: 400,
+    maxSubstepDisplacementMetres: 1.5,
+    maxSubstepsPerStep: 64,
   },
   character: {
     heightMetres: 1.75,
@@ -240,6 +357,19 @@ export const DEFAULT_CONFIG: GameConfig = {
     positionSmoothingHalfLifeSeconds: 0.12,
     nearPlaneMetres: 0.2,
     farPlaneMetres: 4000,
+    // Off by default, so the M0 camera is unchanged on the main route.
+    speedAware: false,
+    speedAwareReferenceSpeedMetresPerSecond: 27_778,
+    speedAwareBaseSpeedMetresPerSecond: 12,
+    fastFollowDistanceMultiplier: 3,
+    fastFollowHeightMultiplier: 2.6,
+    fastFieldOfViewDegrees: 34,
+    reactionTimeSeconds: 0.25,
+    lookAheadReactionMultiple: 8,
+    minLookAheadMetres: 30,
+    maxLookAheadMetres: 120_000,
+    farPlaneLookAheadMultiple: 2.5,
+    fastPositionSmoothingHalfLifeSeconds: 0.05,
   },
   presentation: {
     cloudLayerOffsetMetres: -260,

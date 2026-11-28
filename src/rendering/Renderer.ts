@@ -27,13 +27,18 @@ import {
 import type { GameConfig } from '../config/GameConfig.js';
 import type { Simulation } from '../core/Simulation.js';
 import { lateralDirection, type Vector3Like } from '../world/Frames.js';
-import { CameraController } from './CameraController.js';
+import { CameraController, type CameraSettings } from './CameraController.js';
 import {
   createCentrelineMaterial,
   createCentrelineObject,
   createCollisionMaterial,
   createCollisionObject,
 } from './DebugVisuals.js';
+import type {
+  DirectionalSpriteDiagnostics,
+  DirectionalSpriteExperiment,
+  DirectionalSpriteOptions,
+} from './DirectionalSpriteExperiment.js';
 import { createPlayerView, type PlayerViewParts } from './PlayerView.js';
 import { createRoadMaterial, createRoadMesh } from './RoadMeshBuilder.js';
 
@@ -73,8 +78,15 @@ export class Renderer {
   private readonly chunkVisuals = new Map<number, ChunkVisual>();
   private readonly player: PlayerViewParts;
   private readonly cloudPlane: Mesh;
+  private spriteExperiment: DirectionalSpriteExperiment | null = null;
   private showCentreline = false;
   private showCollision = false;
+  /**
+   * Identity of the route the current chunk visuals were built from. The
+   * developer speed fixtures replace the route wholesale, and chunk visuals
+   * are keyed by chunk index, so stale meshes must be discarded.
+   */
+  private visualsRoute: unknown = null;
 
   constructor(canvas: HTMLCanvasElement, simulation: Simulation, config: GameConfig) {
     this.simulation = simulation;
@@ -84,6 +96,11 @@ export class Renderer {
       canvas,
       antialias: true,
       powerPreference: 'high-performance',
+      // The speed-aware camera pushes the far plane to tens of kilometres
+      // while the near plane stays sub-metre, which is a depth range a 24-bit
+      // buffer cannot resolve linearly. A logarithmic depth buffer is the
+      // cheapest fix and costs a little fragment-shader work.
+      logarithmicDepthBuffer: true,
     });
     this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio ?? 1, 2));
 
@@ -121,6 +138,58 @@ export class Renderer {
     this.resize();
   }
 
+  /**
+   * Enables or disables the M0.1 directional-sprite experiment.
+   *
+   * Developer-only. When enabled, the primitive placeholder is hidden and a
+   * billboarded debug atlas is drawn instead. Returns the diagnostics object
+   * so the caller can report the quantisation step.
+   */
+  async setSpriteExperimentEnabled(
+    enabled: boolean,
+    options?: DirectionalSpriteOptions,
+  ): Promise<void> {
+    if (enabled) {
+      // Dynamic import so the experiment (and its procedural debug atlas) is
+      // a separate chunk that a production build never pulls in.
+      const module = await import('./DirectionalSpriteExperiment.js');
+      const resolved = options ?? module.DEFAULT_SPRITE_OPTIONS;
+      if (
+        this.spriteExperiment === null ||
+        this.spriteExperiment.lastDiagnostics.directionCount !== resolved.directionCount
+      ) {
+        if (this.spriteExperiment !== null) {
+          this.scene.remove(this.spriteExperiment.root);
+          this.scene.remove(this.spriteExperiment.shadowMesh);
+          this.spriteExperiment.dispose();
+        }
+        this.spriteExperiment = new module.DirectionalSpriteExperiment(
+          this.config.character,
+          resolved,
+        );
+        this.scene.add(this.spriteExperiment.root);
+        this.scene.add(this.spriteExperiment.shadowMesh);
+      }
+      this.spriteExperiment.setVisible(true);
+    } else if (this.spriteExperiment !== null) {
+      this.spriteExperiment.setVisible(false);
+    }
+    this.player.root.visible = !enabled;
+    this.player.groundShadow.visible = !enabled;
+  }
+
+  get spriteExperimentEnabled(): boolean {
+    return this.spriteExperiment?.visible ?? false;
+  }
+
+  get spriteDiagnostics(): DirectionalSpriteDiagnostics | null {
+    return this.spriteExperiment?.lastDiagnostics ?? null;
+  }
+
+  get cameraSettings(): CameraSettings {
+    return this.cameraController.settings;
+  }
+
   get stats(): RendererStats {
     return {
       drawCalls: this.renderer.info.render.calls,
@@ -131,7 +200,31 @@ export class Renderer {
 
   setConfig(config: GameConfig): void {
     this.config = config;
-    this.cameraController.setFieldOfView(config.camera.fieldOfViewDegrees);
+    this.cameraController.setConfig(config.camera);
+    if (!config.camera.speedAware) {
+      this.cameraController.setFieldOfView(config.camera.fieldOfViewDegrees);
+    }
+    this.applyPresentation(config);
+  }
+
+  /** Reapplies sky, fog and cloud-layer settings after a config change. */
+  private applyPresentation(config: GameConfig): void {
+    const presentation = config.presentation;
+    this.scene.background = new Color(presentation.skyColour);
+    this.scene.fog = new Fog(
+      presentation.skyColour,
+      presentation.fogNearMetres,
+      presentation.fogFarMetres,
+    );
+    const material = this.cloudPlane.material;
+    if (material instanceof MeshStandardMaterial) {
+      material.color = new Color(presentation.cloudColour);
+    }
+    this.cloudPlane.geometry.dispose();
+    this.cloudPlane.geometry = new PlaneGeometry(
+      presentation.cloudPlaneHalfExtentMetres * 2,
+      presentation.cloudPlaneHalfExtentMetres * 2,
+    );
   }
 
   setCentrelineVisible(visible: boolean): void {
@@ -186,6 +279,10 @@ export class Renderer {
 
   private syncChunkVisuals(): void {
     const route = this.simulation.route;
+    if (route !== this.visualsRoute) {
+      this.invalidateChunks();
+      this.visualsRoute = route;
+    }
     const anchor = this.simulation.floatingOrigin.anchorChunkIndex;
     const first = route.clampChunkIndex(anchor - this.config.render.chunksBehind);
     const last = route.clampChunkIndex(anchor + this.config.render.chunksAhead);
@@ -261,6 +358,8 @@ export class Renderer {
 
     this.player.root.position.set(x, y, z);
     this.player.root.rotation.set(0, yaw, 0);
+    const spriteActive = this.spriteExperiment?.visible === true;
+    this.player.root.visible = !spriteActive;
 
     // Ground shadow sits on the road surface directly beneath the character.
     const playerState = this.simulation.state.player;
@@ -274,10 +373,12 @@ export class Renderer {
       beneath.position.z + lateral.z * playerState.lateralMetres,
     );
     this.player.groundShadow.visible =
+      !spriteActive &&
       Math.abs(playerState.lateralMetres) <= route.halfWidthAtStation(playerState.stationMetres);
 
+    const speed = Math.abs(playerState.speedMetresPerSecond);
     const lookAheadSample = route.sampleAtStation(
-      playerState.stationMetres + this.config.camera.lookAheadMetres,
+      playerState.stationMetres + this.cameraController.lookAheadMetresFor(speed),
       anchor,
     );
     const lookAheadPoint: Vector3Like = lookAheadSample.position;
@@ -286,8 +387,7 @@ export class Renderer {
       { ...current, x, y, z, yawRadians: yaw },
       lookAheadPoint,
       frameDeltaSeconds,
-      this.config.camera.followDistanceMetres,
-      this.config.camera.followHeightMetres,
+      speed,
     );
 
     this.cloudPlane.position.set(
@@ -296,11 +396,26 @@ export class Renderer {
       this.cameraController.camera.position.z,
     );
 
+    // After the camera update, so the billboard faces the camera's current
+    // position rather than last frame's.
+    if (this.spriteExperiment !== null && spriteActive) {
+      this.spriteExperiment.update({
+        position: { x, y, z },
+        characterYawRadians: yaw,
+        speedMetresPerSecond: playerState.speedMetresPerSecond,
+        walkSpeedMetresPerSecond: this.config.movement.walkSpeedMetresPerSecond,
+        grounded: playerState.grounded,
+        deltaSeconds: frameDeltaSeconds,
+        camera: this.cameraController.camera,
+      });
+    }
+
     this.renderer.render(this.scene, this.cameraController.camera);
   }
 
   dispose(): void {
     this.invalidateChunks();
+    this.spriteExperiment?.dispose();
     this.roadMaterial.dispose();
     this.centrelineMaterial.dispose();
     this.collisionMaterial.dispose();

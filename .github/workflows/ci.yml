@@ -51,6 +51,14 @@ jobs:
       - name: Fail if the precision report is stale
         run: git diff --exit-code -- docs/evidence/precision-report.txt
 
+      - name: Regenerate the speed fixture geometry tables
+        # Smoke test only, not a staleness check: the file ends with measured
+        # chunk build timings, which differ on every runner.
+        run: npm run report:fixtures
+
+      - name: Assert no developer code reaches a production build
+        run: npm run check:production
+
   browser:
     name: browser integration tests
     runs-on: ubuntu-latest
@@ -70,7 +78,9 @@ jobs:
 
       - name: Browser tests
         # WebGL falls back to SwiftShader software rendering on CI, so these
-        # verify correctness, never performance.
+        # verify correctness, never performance. The suite builds with
+        # VITE_ENABLE_DEVTOOLS=true because it asserts against the developer
+        # bridge; the `verify` job checks the production build separately.
         run: npm run test:e2e
 
       - name: Upload screenshots

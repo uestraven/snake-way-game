@@ -200,6 +200,31 @@ Rules:
 - Prefer boring, explicit code over clever abstraction. Do not add an
   abstraction layer for a second case that does not exist yet.
 
+### Developer-only code
+
+Anything developer-only lives behind `DEVTOOLS_ENABLED`
+(`src/devtools/devtoolsEnabled.ts`) and is reached through a **dynamic import
+inside that branch**, so a production build drops it. New developer-only
+modules must be added to `DEVELOPER_ONLY_MODULES` in `vite.config.ts` and to
+the forbidden-string list in `scripts/check-production-build.mjs`. Access
+`import.meta.env.VITE_ENABLE_DEVTOOLS` with **dot notation only** — Vite does
+not statically replace bracket access, which silently defeats the elimination.
+
+### Sign conventions
+
+Two signs were wrong in M0 and both are now load-bearing (see
+`docs/milestones/M01.md` REV-01). Under the frame convention in
+`src/world/Frames.ts`:
+
+- increasing yaw is a **LEFT** turn, so steering right **lowers** the heading
+  offset;
+- the lateral velocity component is **`-sin(headingOffset)`**, not `+sin`;
+- the Frenet arc-length factor is **`1 + lateral * curvature`**, because
+  `dN/ds = +kT` here, not the textbook `-kT`.
+
+Do not "simplify" any of these without re-deriving them. They have regression
+tests that assert the geometry, not the implementation.
+
 ### Security
 
 The dev server and preview server bind to `127.0.0.1` on purpose
@@ -213,11 +238,18 @@ prototype has to be shown on another machine, use an SSH local port forward.
 ```bash
 npm install            # install dependencies
 npm run dev            # dev server on http://127.0.0.1:5173
-npm run build          # type-check then production build
+npm run build          # type-check then production build (no developer tools)
 npm run verify         # format + lint + typecheck + tests + build
+npm run check:production    # assert no developer code in a production build
 npm test               # unit and integration tests
 npm run test:e2e       # browser tests (needs a Chromium build)
 npm run report:precision    # large-coordinate precision report
 npm run report:generation   # chunk generation benchmark
+npm run report:fixtures     # M0.1 speed fixture geometry, all presets
+npm run report:topology     # route self-intersection experiment
+npm run report:drift        # full-route accumulation drift (~50 s)
 npm run find:seed           # re-derive the default world seed
 ```
+
+Browser tests build with `VITE_ENABLE_DEVTOOLS=true`, because they assert
+against the developer bridge. A plain `npm run build` excludes it.

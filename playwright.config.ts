@@ -30,7 +30,11 @@ export default defineConfig({
   },
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
   webServer: {
-    command: 'npm run build && npm run preview -- --port 4173 --strictPort',
+    // The browser tests assert against the developer bridge and the developer
+    // panel, so the build under test enables them explicitly. A plain
+    // `npm run build` excludes them; `npm run check:production` asserts that.
+    command:
+      'VITE_ENABLE_DEVTOOLS=true npm run build && npm run preview -- --port 4173 --strictPort',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: false,
     timeout: 180_000,

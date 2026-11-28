@@ -1,6 +1,6 @@
 # World-Scale and Movement Feasibility
 
-**Milestone:** M0
+**Milestone:** M0, extended by M0.1 (§10–§13 below)
 **Status:** findings complete; **one decision is blocked on the project owner**
 **Scope:** what a literal 1,000,000 km route does to movement, geometry,
 collision, the camera and the simulation.
@@ -14,7 +14,15 @@ collision, the camera and the simulation.
 > better code. It needs a design decision, and the options are laid out in §7.
 >
 > **No distance multiplier has been introduced.** Simulated metres and route
-> metres are 1:1 everywhere in the M0 code.
+> metres are 1:1 everywhere in the M0 and M0.1 code.
+>
+> **M0.1 update.** Ten speed regimes from 40 km/h to 100,000 km/h have now been
+> built and exercised. The engineering half of that headline is confirmed in
+> detail (§11). The human half is confirmed too, and sharpened: widening the
+> road genuinely restores legibility at any speed, so the station-dependent
+> geometry hypothesis is viable — but it costs the road its character, and
+> three new findings complicate the picture (§12). The corrected pixel figures
+> are in §10.
 
 ---
 
@@ -377,3 +385,177 @@ is the input to that decision, not the decision.
   item.
 - The reaction-time figure (250 ms) is a textbook value, not a measurement of
   this game's players.
+
+---
+
+# M0.1 addendum
+
+Everything above is the M0 analysis and is preserved unchanged except for the
+corrected field-of-view arithmetic already applied in §3. The sections below
+report what building the ten speed regimes actually established.
+
+---
+
+## 10. Corrected and extended figures
+
+The M0 tables are expressed in metres per second. The M0.1 fixtures are
+specified in kilometres per hour, which is what the brief asked for. The two
+are consistent; this is the same analysis in the other unit, with the
+measured road width added.
+
+Time to traverse 1,000,000 km at a **sustained** speed:
+
+| Sustained speed | Completion time |
+|---|---|
+| 40 km/h | 25,000 h = 2.85 years |
+| 100 km/h | 10,000 h = 417 days |
+| 500 km/h | 2,000 h = 83 days |
+| 1,000 km/h | 1,000 h = 42 days |
+| 2,500 km/h | 400 h = 17 days |
+| 5,000 km/h | 200 h = 8.3 days |
+| 10,000 km/h | 100 h = 4.2 days |
+| 25,000 km/h | **40 h** |
+| 50,000 km/h | **20 h** |
+| 100,000 km/h | **10 h** |
+
+**These are floors, not estimates.** They assume the top speed is held for the
+entire route. Under the recommended design the early route is tight and cannot
+be run at top speed at all, so real completion times are longer — by how much
+depends on the speed curve, which is still undecided.
+
+Road legibility at the reaction distance, with the width derived to hold a
+0.8° visual angle (the balanced preset), at 1920 px across the camera's ~78°
+horizontal field of view:
+
+| Speed | Reaction distance | Road width | Angle | Pixels |
+|---|---|---|---|---|
+| 500 km/h | 34.7 m | 11.0 m | 18.0° | 443 |
+| 1,000 km/h | 69.4 m | 11.0 m | 9.1° | 223 |
+| 2,500 km/h | 173.6 m | 11.0 m | 3.6° | 89 |
+| 5,000 km/h | 347.2 m | 11.0 m | 1.8° | 45 |
+| 10,000 km/h | 694.4 m | 11.0 m | 0.91° | **22** |
+| 25,000 km/h | 1,736 m | 24.2 m | 0.80° | **20** |
+| 50,000 km/h | 3,472 m | 48.5 m | 0.80° | **20** |
+| 100,000 km/h | 6,944 m | 97.0 m | 0.80° | **20** |
+
+---
+
+## 11. What M0.1 confirmed about the engineering
+
+All of this is measured, not argued. Full detail:
+`docs/architecture/HIGH_SPEED_MOVEMENT.md`.
+
+- **60 Hz is sufficient at every speed tested**, up to 27,778 m/s, with
+  adaptive substepping (1 substep at walking speed, 77 at Mach 80).
+- **No tunnelling, no precision loss, no non-finite state** in any of the ten
+  regimes. Route position never runs backward; per-step progress always within
+  the kinematic bound.
+- **Collision precision is independent of station**, so the far end of the
+  route is numerically identical to the start.
+- **Chunk generation costs 0.46 ms per second of play at the top speed** —
+  under 0.05% of a frame budget. Streaming is a non-issue.
+- **Memory is bounded by the chunk cache** regardless of speed or distance.
+- **Discarded simulation time never becomes distance.** A stuttering frame
+  schedule covers *less* ground, never more.
+- **Widening the road restores legibility at any speed.** The visual-angle rule
+  holds the road at a constant ~20 px to Mach 80. The station-dependent-width
+  hypothesis works.
+- **The steering model can be derived rather than guessed.** The lateral
+  acceleration needed to correct half a road width within one reaction time is
+  `roadWidth / reactionTime²`, independent of speed, which yields exactly 2×
+  the turning authority the tightest curve demands, at every speed.
+
+The engineering question "can the simulation run at these speeds" is answered:
+**yes, comfortably.**
+
+---
+
+## 12. Three new findings that complicate the recommendation
+
+### 12.1 The road loses its character before it loses its legibility
+
+Widening the road keeps it visible, but §4.2 of the high-speed document shows
+what the geometry becomes: at 100,000 km/h the *tightest* curve on the road has
+a 497 km radius and turns 9.6° over 83 km. At human scale that is a straight
+line, 97 m wide. Snake Way at the end of the journey would be an almost
+perfectly straight 97 m highway.
+
+That is not a bug and it is not avoidable: it follows from `R_min = (v·t)²/w`.
+It is a statement about what the end of the pilgrimage would *look* like, and
+the owner should decide whether that is acceptable before M1 commits the
+generator to it.
+
+### 12.2 Braking stops being a tactic
+
+Even under the constant-time braking model, stopping distance is
+`speed × brakingTime / 2`:
+
+| Speed | Stopping distance | Reaction distance |
+|---|---|---|
+| 1,000 km/h | 97 m | 69 m |
+| 10,000 km/h | 972 m | 694 m |
+| 100,000 km/h | 9.7 km | 6.9 km |
+
+Above about 1,000 km/h the stopping distance exceeds the reaction distance, so
+by the time a player can see a reason to stop, stopping is no longer possible
+within that distance. The only available tactic becomes *not being that fast
+here*, which is exactly the shape the recommended design relies on — but it
+means late-game play is about speed *selection*, not speed *control*.
+
+### 12.3 The generated route passes through itself
+
+This one is new, unrelated to speed, and the most serious thing M0.1 found.
+
+Walking the first 4,000 km of the route by dead reckoning
+(`docs/evidence/route-topology.txt`) and testing every non-adjacent chunk pair:
+
+| | |
+|---|---|
+| Chunks walked | 2,000 of 500,000 (0.4% of the route) |
+| Spatial extent | 137 km × 3 km × 61 km bounding box |
+| Tortuosity | 31.6× (4,000 km of road inside a 127 km straight line) |
+| Total winding | 624 full turns |
+| Non-adjacent chunk pairs whose centrelines pass within one road width | **24** |
+| Closest approach | **2.6 m**, between stations 2,630 km and 2,684 km |
+| Rate | **6 self-intersections per 1,000 km** |
+
+Extrapolated across the full route that is roughly **6,000 places where Snake
+Way passes through itself.** The generator has no global spatial awareness —
+by design (ADR-0001 chose dead reckoning precisely because absolute position
+was not needed) — so nothing prevents it.
+
+The faster the endgame, the *worse* this gets: higher speed means larger
+radii, which means the road sprawls over a far larger volume, but it also means
+far more total road inside that volume. This interacts directly with the
+world-scale decision and is why it is reported here rather than only in the
+topology section.
+
+---
+
+## 13. Does the recommendation change?
+
+**No. Option A still stands, with two additions.**
+
+Keep the distance literal. Resolve the speed/legibility conflict in the
+geometry and the speed curve: permanent improvement raises the maximum speed,
+the minimum curve radius becomes a function of station, and the road width
+becomes a function of station alongside it (M0.1 added the width rule; M0 only
+proposed the radius rule).
+
+Two things the owner is now also being asked to accept:
+
+1. **The end of Snake Way will look like a near-straight, very wide highway.**
+   That is forced by the arithmetic, not a stylistic choice (§12.1).
+2. **Route topology needs solving before M1 finalises the generator.** A
+   route manifest plus a spatial index is cheap — 8–156 kB of data and a
+   one-time 5-minute offline walk — but the *generator* has to be changed to
+   use it, and that is M1 scope, not a later fix. See
+   `docs/milestones/M01.md` REV-03.
+
+Still deliberately not decided in M0.1: the intended completion time, and
+therefore the speed curve. §10 is the input to that decision.
+
+**Still true, and still the most important sentence in this document:** the
+complete 1,000,000 km route has never been generated or traversed. M0.1 walked
+4,000 km of it by dead reckoning and drove 26-second fixtures. That is more
+evidence than M0 had, and it is still not the world.

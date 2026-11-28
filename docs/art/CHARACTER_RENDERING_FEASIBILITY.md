@@ -1,9 +1,11 @@
 # Character Rendering Feasibility
 
-**Milestone:** M0
+**Milestone:** M0, extended by M0.1 (§M0.1 addendum below)
 **Author:** Claude Code (software engineering agent)
 **Decision owner:** project owner
-**Status:** assessment complete; **no pipeline has been committed to**
+**Status:** assessment complete; **owner has indicated Option A (directional
+sprites) as the preferred direction; a working engine experiment now exists;
+the pipeline is still not finalised**
 
 The intended visual style is classic Dragon Ball Z anime. Final artwork is the
 art agent's deliverable (R13); this document only assesses what the _engine_
@@ -240,3 +242,190 @@ either pipeline is a local change to one file.
 - No generated image is being represented as a rigged 3D model.
 - No rendering pipeline has been committed to. This document is input to
   decision **D10**, not a decision.
+
+---
+
+# M0.1 addendum — the sprite experiment, and the production asset specification
+
+The project owner has indicated that the preferred production direction is
+**Option A: animated directional sprites in a 3D environment**, and that a
+rigged 3D model is not to be procured at this stage. M0.1 therefore built a
+working engine experiment for Option A, and this addendum records what it
+found and exactly what the art agent would need to deliver.
+
+The M0 recommendation above (Option B) is preserved unedited, because its
+reasoning is still the case against Option A and the owner should be able to
+see what they decided against. The one-line summary of the reversal: the
+argument for Option B was that continuous steering conflicts with discrete
+sprite directions, and the argument for Option A is that it is the only option
+the project's two agents can actually execute. The second argument wins on
+deliverability.
+
+---
+
+## A1. What was built
+
+`src/rendering/DirectionalSpriteExperiment.ts`, toggleable from the developer
+panel, cycling 8 → 16 → 32 directions → off.
+
+It is a Y-axis-billboarded quad carrying a **procedurally drawn debug atlas**:
+flat coloured blocks, a head, a facing arrow, a direction index, a frame
+counter and a per-frame vertical bob. It is drawn with 2D canvas calls at
+runtime. **It is clearly-labelled temporary debug graphics, not artwork**, and
+it is excluded from production builds along with the rest of the developer
+tooling.
+
+What it demonstrates, and what each demonstration established:
+
+| Requirement | Finding |
+|---|---|
+| Rear-facing presentation | Direction 0 is "directly away from the camera" by construction. This is the dominant view for the whole game and the frame that must be perfect. |
+| Side and diagonal presentation | Works; the atlas row is selected from the signed angle between the character's forward vector and the camera's view direction. |
+| Direction selection | Correct and cheap: one `atan2`, one rounding, two texture-offset writes per frame. No measurable cost. |
+| Grounding | **Requires a feet-anchored pivot.** The plane's geometry is translated so its origin is at the feet; a centre-pivoted quad sinks into the road. |
+| Shadow placement | **Must be a separate object.** A contact ellipse is drawn as its own ground-aligned mesh; relying on the sprite for grounding fails at the camera's shallow depression angle. |
+| Camera-angle compatibility | **This is the finding that matters.** See A2. |
+| Behaviour during running and falling | Animation rate follows speed (3.2 cycles/s running, 1.8 walking); airborne and landing are distinct states. The billboard reads correctly while falling because the camera aims at the character when airborne (M0 defect D-01's fix). |
+
+The HUD reports the live direction index, the quantisation step in degrees and
+the instantaneous direction error, so a human can see the stepping as it
+happens.
+
+---
+
+## A2. Findings
+
+### A2-1. The quantisation step is the real cost, and it is measurable
+
+| Directions | Step | Worst-case facing error | Atlas frames (5 states × 8 frames) |
+|---|---|---|---|
+| 8 | 45° | ±22.5° | 320 |
+| 16 | 22.5° | ±11.25° | 640 |
+| 32 | 11.25° | ±5.6° | 1,280 |
+
+The core verb of this game is small, constant heading corrections. At 8
+directions the character's facing visibly snaps during ordinary steering. At 16
+it is noticeable but defensible. At 32 it is smooth and the atlas is 1,280
+frames, which is not a plausible generative-art deliverable at consistent
+quality.
+
+**This is a human judgement and the toggle exists so the owner can make it.**
+The engine supports all three at no meaningful cost; the art budget does not.
+
+### A2-2. The camera's depression angle must be fixed before the art is drawn
+
+The camera looks down at the character at roughly 15–20°. A sprite drawn for a
+horizontal view reads wrong from above — the feet float and the head is too
+large.
+
+This is now a harder constraint than it was in M0, because the speed-aware
+camera (`HIGH_SPEED_MOVEMENT.md` §5) *changes* the follow height and distance
+with speed, which changes the depression angle with speed. Options:
+
+1. **Fix the depression angle across the whole speed range** and let only
+   distance and field of view vary. Costs some of the speed-aware camera's
+   benefit; makes one sprite sheet sufficient.
+2. **Draw two or three depression-angle tiers** and blend or switch. Multiplies
+   the atlas by 2–3×.
+3. **Accept the mismatch at speed**, on the grounds that at 20 px tall nobody
+   can tell. Plausible, and it is the cheapest, but it means the character is
+   only "correct" at low speed.
+
+**Recommendation: option 1.** Pin the depression angle, and treat it as a
+decision the art specification depends on.
+
+### A2-3. At speed, the character is too small for sprite detail to matter
+
+At F08–F10 the character occupies roughly 20–100 px of height. Sprite
+resolution is irrelevant there; what matters is silhouette and the contact
+shadow. This is an argument *for* Option A, not against it: a 2D sprite
+downsamples gracefully, whereas a cel-shaded 3D model with an outline pass
+tends to alias badly at that size.
+
+### A2-4. Transparency and depth need care, and the settings are now known
+
+The working configuration, found experimentally: alpha blending with
+`alphaTest: 0.01` and `depthWrite: false`, drawn after the road. Without
+`alphaTest` the sprite shows a halo against the lavender sky; with
+`depthWrite: true` it punches a hole in the road behind it at shallow camera
+angles.
+
+---
+
+## A3. Production asset specification (for the art agent)
+
+This is a request, not artwork. Nothing here has been produced.
+
+### Geometry and framing
+
+| Property | Value | Why |
+|---|---|---|
+| Frame size | **512 × 512 px** | Character occupies ~180 px at 1080p at walking distance; 512 gives headroom for a closer camera without being wasteful |
+| Character height within the frame | **440 px**, consistent to ±2 px across every frame | Inconsistency here reads as the character bobbing or growing |
+| Anchor point | **bottom-centre of the frame = the character's feet** | The engine's quad pivot is at the feet; a centre pivot sinks into the road |
+| Camera depression angle | **18° below horizontal** — every frame drawn from this angle | See A2-2. This must be confirmed by the owner before drawing begins |
+| Horizontal direction count | **16**, measured from dead-astern | 8 visibly snaps during ordinary steering; 32 is 1,280 frames |
+| Direction 0 | character facing **directly away from the camera** | The dominant view |
+| Direction ordering | index increases **clockwise viewed from above** | Matches the engine's `atan2` convention |
+
+### Animation states and frame counts
+
+| State | Frames | Timing | Notes |
+|---|---|---|---|
+| idle | 4 | 2 cycles/s, looping | Must loop seamlessly; the player will see this while reading the road |
+| walk | 8 | 1.8 cycles/s, looping | |
+| run | 8 | 3.2 cycles/s, looping | The single most important cycle in the game |
+| airborne | 2 | hold, no loop | Rising and falling |
+| land | 2 | 0.15 s, non-looping | |
+
+**Total: 24 frames per direction × 16 directions = 384 frames.**
+
+At 512 × 512 with alpha that is 384 MB uncompressed; as compressed atlases,
+roughly 12–30 MB. **That is a significant download**, and it is the main
+reason to consider 8 directions or a smaller frame size. A decision on the
+total budget is needed.
+
+### Technical requirements
+
+| Property | Value |
+|---|---|
+| Format | PNG with straight (non-premultiplied) alpha |
+| Atlas layout | One file per animation state. Columns = frames, rows = directions, row 0 = direction 0. No padding between cells |
+| Transparency | Hard-edged alpha; `alphaTest` is 0.01, so semi-transparent fringes will show as a halo against the lavender sky |
+| Texture filtering | **Linear** magnification and minification, **no mipmaps** at authoring time (the engine generates none) |
+| Colour space | sRGB |
+| Background | Fully transparent. No baked shadow, no baked ground contact — the engine draws a separate contact ellipse |
+| Outline | If the style needs an ink outline, bake it into the frames; the engine has no outline pass for sprites |
+| Consistency | Gi fold placement, hair silhouette and limb proportion must be stable frame to frame. Over an 11-hour journey a 1 px hair jitter becomes the character's defining flaw |
+
+### Separate deliverables
+
+| Asset | Spec |
+|---|---|
+| Contact shadow | 256 × 256 px, soft ellipse, alpha only, drawn flat |
+| Reference sheet | Orthographic front / side / back / three-quarter at 2048 px tall, plus a hair silhouette from 8 angles. Needed to keep the 384 frames consistent |
+| Colour specification | Exact hex values for gi orange, undershirt blue, obi, wristbands, boots, skin, hair |
+
+### What the engine guarantees in return
+
+The integration point is unchanged and local: `PlayerView.createPlayerView`
+returns a `Group` plus a shadow mesh, and
+`DirectionalSpriteExperiment.update` already implements billboarding,
+direction selection, animation timing, feet anchoring and shadow placement.
+Swapping the debug atlas for real frames is a texture-loading change in one
+file.
+
+---
+
+## A4. Still not decided
+
+| # | Decision | Needed from the owner |
+|---|---|---|
+| D10a | Direction count: 8, 16 or 32 | Drive the fixture with each and say where the stepping stops being visible |
+| D10b | Whether the camera's depression angle is pinned (A2-2 option 1) | Approve, or choose a multi-tier atlas |
+| D10c | Total sprite download budget | A figure in MB |
+| D10d | Frame size: 512 px or smaller | Follows from D10c |
+| D10e | Whether Option A is now final, superseding the M0 Option B recommendation | Explicit confirmation |
+
+**No production artwork has been generated, and no rigged model has been
+procured.** The pipeline is still not finalised.

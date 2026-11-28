@@ -1,5 +1,10 @@
 /**
- * Developer-only panel (M0-I).
+ * Developer-only panel (M0-I, extended by M0.1).
+ *
+ * Excluded from production builds: `src/main.ts` reaches this module only
+ * through a dynamic import inside an `if (DEVTOOLS_ENABLED)` branch, which a
+ * production build evaluates to `false` and drops. `npm run check:production`
+ * asserts that no symbol from this file survives.
  *
  * Isolated from gameplay: it only calls documented developer APIs
  * (`Simulation.resetPrototype`, `Simulation.devJumpToStation`, renderer
@@ -12,22 +17,36 @@
  * "helping" the player along.
  */
 
+import './DevPanel.css';
 import type { GameConfig } from '../config/GameConfig.js';
 import type { Simulation } from '../core/Simulation.js';
 import type { Renderer } from '../rendering/Renderer.js';
+import { Route } from '../world/Route.js';
 import {
   DEFAULT_PROBE_STATIONS_KILOMETRES,
   formatPrecisionProbe,
   runPrecisionProbe,
 } from './PrecisionProbe.js';
+import {
+  buildFixture,
+  GEOMETRY_PRESETS,
+  SPEED_FIXTURES,
+  type FixtureId,
+  type GeometryPresetId,
+} from './SpeedFixtures.js';
 
 export interface DevPanelOptions {
   readonly simulation: Simulation;
   readonly renderer: Renderer;
   readonly getConfig: () => GameConfig;
   readonly setConfig: (config: GameConfig) => void;
+  /** The unmodified default config, used to restore the real route. */
+  readonly baseConfig: GameConfig;
+  readonly setFixtureLabel: (label: string | null) => void;
   readonly container: HTMLElement;
 }
+
+const SPRITE_DIRECTION_CHOICES = [8, 16, 32] as const;
 
 interface SliderSpec {
   readonly label: string;
@@ -143,6 +162,18 @@ export class DevPanel {
   private readonly root: HTMLElement;
   private readonly geometryReadout: HTMLElement;
   private readonly probeReadout: HTMLElement;
+  private fixtureReadout!: HTMLElement;
+  private presetButtons = new Map<GeometryPresetId, HTMLButtonElement>();
+  private presetId: GeometryPresetId = 'balanced';
+  private activeFixtureId: FixtureId | null = null;
+  private spriteDirectionIndex = 1;
+  /**
+   * Label refreshers for the toggle buttons.
+   *
+   * Loading a fixture replaces the entire configuration, so every toggle that
+   * displays a config value goes stale. `refresh()` re-runs these.
+   */
+  private readonly labelSyncs: (() => void)[] = [];
   private visible = false;
 
   constructor(options: DevPanelOptions) {
@@ -159,6 +190,7 @@ export class DevPanel {
     this.root.appendChild(header);
 
     this.root.appendChild(this.buildActions());
+    this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
     this.root.appendChild(this.buildSliders());
 
@@ -211,6 +243,120 @@ export class DevPanel {
     return row;
   }
 
+  /**
+   * Speed fixture and geometry preset selection (M0.1 §4, §5).
+   *
+   * Selecting a fixture REPLACES the route and the whole movement, camera and
+   * presentation configuration. It is not gameplay travel and it does not
+   * carry progress: a route position on one road geometry has no meaning on
+   * another.
+   */
+  private buildFixtureControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'speed fixtures (experimental, not part of the world)';
+    wrapper.appendChild(header);
+
+    const presetRow = document.createElement('div');
+    presetRow.className = 'dev-row';
+    const presetButtons = new Map<GeometryPresetId, HTMLButtonElement>();
+    for (const presetId of Object.keys(GEOMETRY_PRESETS) as GeometryPresetId[]) {
+      const preset = GEOMETRY_PRESETS[presetId];
+      const button = document.createElement('button');
+      button.textContent = preset.label;
+      button.dataset.testid = `dev-preset-${presetId}`;
+      button.addEventListener('click', () => {
+        this.presetId = presetId;
+        this.syncPresetButtons();
+        if (this.activeFixtureId !== null) {
+          this.loadFixture(this.activeFixtureId);
+        }
+      });
+      presetButtons.set(presetId, button);
+      presetRow.appendChild(button);
+    }
+    this.presetButtons = presetButtons;
+    wrapper.appendChild(presetRow);
+
+    const fixtureRow = document.createElement('div');
+    fixtureRow.className = 'dev-row';
+    for (const spec of SPEED_FIXTURES) {
+      const button = document.createElement('button');
+      button.textContent = `${spec.id} ${spec.targetSpeedKilometresPerHour.toLocaleString('en-US')} km/h`;
+      button.title = `${spec.label}${spec.stressExperiment ? ' (stress experiment)' : ''}`;
+      button.dataset.testid = `dev-fixture-${spec.id}`;
+      button.addEventListener('click', () => this.loadFixture(spec.id));
+      fixtureRow.appendChild(button);
+    }
+    wrapper.appendChild(fixtureRow);
+
+    const restoreRow = document.createElement('div');
+    restoreRow.className = 'dev-row';
+    const restore = document.createElement('button');
+    restore.textContent = 'Return to the real route';
+    restore.dataset.testid = 'dev-fixture-none';
+    restore.addEventListener('click', () => this.restoreRealRoute());
+    restoreRow.appendChild(restore);
+    wrapper.appendChild(restoreRow);
+
+    this.fixtureReadout = document.createElement('pre');
+    this.fixtureReadout.className = 'dev-pre';
+    this.fixtureReadout.dataset.testid = 'dev-fixture-geometry';
+    wrapper.appendChild(this.fixtureReadout);
+
+    this.syncPresetButtons();
+    return wrapper;
+  }
+
+  private syncPresetButtons(): void {
+    for (const [id, button] of this.presetButtons) {
+      button.textContent = `${id === this.presetId ? '> ' : ''}${GEOMETRY_PRESETS[id].label}`;
+    }
+  }
+
+  private loadFixture(id: FixtureId): void {
+    const bundle = buildFixture(id, this.presetId, this.options.baseConfig);
+    this.activeFixtureId = id;
+    this.options.setConfig(bundle.config);
+    this.options.simulation.loadRoute(bundle.route, bundle.config, bundle.spawnStationMetres);
+    this.options.setFixtureLabel(bundle.route.label);
+    this.options.renderer.invalidateChunks();
+
+    const g = bundle.geometry;
+    this.fixtureReadout.textContent = [
+      `fixture            ${g.spec.id} ${g.spec.label}`,
+      `target speed       ${g.spec.targetSpeedKilometresPerHour.toLocaleString('en-US')} km/h = ${g.spec.targetSpeedMetresPerSecond.toFixed(1)} m/s`,
+      `preset             ${g.preset.label}`,
+      `road width         ${g.roadWidthMetres.toFixed(2)} m`,
+      `reaction distance  ${g.reactionDistanceMetres.toFixed(1)} m (at 0.25 s)`,
+      `road at that range ${g.roadAngleAtReactionDistanceDegrees.toFixed(3)}° ~ ${g.roadPixelsAtReactionDistance.toFixed(0)} px at 1920 px`,
+      `min curve radius   ${g.minimumCurveRadiusMetres.toExponential(3)} m`,
+      `tight curve        ${g.tightCurveRadiusMetres.toExponential(3)} m, ${g.tightCurveTurnDegrees.toFixed(1)}° of turn`,
+      `lateral accel      ${(g.tightCurveLateralAccelerationMetresPerSecondSquared / 9.81).toExponential(2)} g through it`,
+      `stopping distance  ${g.stoppingDistanceMetres.toFixed(0)} m`,
+      `max yaw rate       ${g.maxYawRateRadiansPerSecond.toExponential(3)} rad/s`,
+      `per fixed step     ${g.metresPerFixedStepAtTargetSpeed.toFixed(1)} m, ${g.substepsPerFixedStepAtTargetSpeed} substeps`,
+      `fixture length     ${(g.totalLengthMetres / 1000).toFixed(1)} km in ${g.chunkCount} chunks of ${g.chunkLengthMetres} m`,
+      `camera look-ahead  ${g.lookAheadMetres.toFixed(0)} m, far plane ${g.farPlaneMetres.toFixed(0)} m`,
+    ].join('\n');
+  }
+
+  private restoreRealRoute(): void {
+    const base = this.options.baseConfig;
+    this.activeFixtureId = null;
+    this.options.setConfig(base);
+    this.options.simulation.loadRoute(
+      new Route(this.options.simulation.route.worldSeed, base.route),
+      base,
+      0,
+    );
+    this.options.setFixtureLabel(null);
+    this.options.renderer.invalidateChunks();
+    this.fixtureReadout.textContent = 'real route (Snake Way), 1,000,000 km';
+  }
+
   private buildToggles(): HTMLElement {
     const row = document.createElement('div');
     row.className = 'dev-row';
@@ -227,6 +373,7 @@ export class DevPanel {
       syncCentreline();
     });
     syncCentreline();
+    this.labelSyncs.push(syncCentreline);
     row.appendChild(centreline);
 
     const collision = document.createElement('button');
@@ -241,7 +388,112 @@ export class DevPanel {
       syncCollision();
     });
     syncCollision();
+    this.labelSyncs.push(syncCollision);
     row.appendChild(collision);
+
+    // M0.1 directional-sprite experiment.
+    const sprite = document.createElement('button');
+    sprite.dataset.testid = 'dev-toggle-sprite';
+    const syncSprite = (): void => {
+      const count = SPRITE_DIRECTION_CHOICES[this.spriteDirectionIndex] ?? 16;
+      sprite.textContent = this.options.renderer.spriteExperimentEnabled
+        ? `Sprite experiment: ${count} dirs`
+        : 'Sprite experiment: OFF';
+    };
+    sprite.addEventListener('click', () => {
+      const renderer = this.options.renderer;
+      if (!renderer.spriteExperimentEnabled) {
+        void renderer.setSpriteExperimentEnabled(true, {
+          directionCount: SPRITE_DIRECTION_CHOICES[this.spriteDirectionIndex] ?? 16,
+          framesPerState: 8,
+          framePixels: 64,
+          pixelated: false,
+        });
+      } else if (this.spriteDirectionIndex < SPRITE_DIRECTION_CHOICES.length - 1) {
+        this.spriteDirectionIndex += 1;
+        void renderer.setSpriteExperimentEnabled(true, {
+          directionCount: SPRITE_DIRECTION_CHOICES[this.spriteDirectionIndex] ?? 16,
+          framesPerState: 8,
+          framePixels: 64,
+          pixelated: false,
+        });
+      } else {
+        this.spriteDirectionIndex = 0;
+        void renderer.setSpriteExperimentEnabled(false);
+      }
+      // The atlas is built asynchronously; refresh the label once it lands.
+      setTimeout(syncSprite, 0);
+      syncSprite();
+    });
+    syncSprite();
+    this.labelSyncs.push(syncSprite);
+    row.appendChild(sprite);
+
+    // Speed-aware camera toggle.
+    const camera = document.createElement('button');
+    camera.dataset.testid = 'dev-toggle-speed-camera';
+    const syncCamera = (): void => {
+      camera.textContent = `Speed-aware camera: ${
+        this.options.getConfig().camera.speedAware ? 'ON' : 'OFF'
+      }`;
+    };
+    camera.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      this.options.setConfig({
+        ...current,
+        camera: { ...current.camera, speedAware: !current.camera.speedAware },
+      });
+      syncCamera();
+    });
+    syncCamera();
+    this.labelSyncs.push(syncCamera);
+    row.appendChild(camera);
+
+    // Speed transition model toggle (fixed rate vs constant time).
+    const braking = document.createElement('button');
+    braking.dataset.testid = 'dev-toggle-braking';
+    const syncBraking = (): void => {
+      braking.textContent = `Speed model: ${this.options.getConfig().movement.speedTransitionModel}`;
+    };
+    braking.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      this.options.setConfig({
+        ...current,
+        movement: {
+          ...current.movement,
+          speedTransitionModel:
+            current.movement.speedTransitionModel === 'fixedRate' ? 'constantTime' : 'fixedRate',
+        },
+      });
+      syncBraking();
+    });
+    syncBraking();
+    this.labelSyncs.push(syncBraking);
+    row.appendChild(braking);
+
+    // Steering model toggle.
+    const steering = document.createElement('button');
+    steering.dataset.testid = 'dev-toggle-steering';
+    const syncSteering = (): void => {
+      steering.textContent = `Steering model: ${this.options.getConfig().movement.steeringModel}`;
+    };
+    steering.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      this.options.setConfig({
+        ...current,
+        movement: {
+          ...current.movement,
+          steeringModel:
+            current.movement.steeringModel === 'fixedAuthority'
+              ? 'lateralAcceleration'
+              : 'fixedAuthority',
+        },
+      });
+      syncSteering();
+    });
+    syncSteering();
+    this.labelSyncs.push(syncSteering);
+    row.appendChild(steering);
 
     return row;
   }
@@ -323,6 +575,9 @@ export class DevPanel {
   refresh(): void {
     if (!this.visible) {
       return;
+    }
+    for (const sync of this.labelSyncs) {
+      sync();
     }
     const simulation = this.options.simulation;
     const route = simulation.route;

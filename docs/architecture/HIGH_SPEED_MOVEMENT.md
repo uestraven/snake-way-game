@@ -1,0 +1,421 @@
+# High-Speed Movement
+
+**Milestone:** M0.1
+**Status:** feasibility extension complete; human validation pending
+**Scope:** what changes about movement, collision, geometry and the camera when
+the character travels between 40 km/h and 100,000 km/h.
+
+Companion documents: `WORLD_SCALE_FEASIBILITY.md` (why these speeds are on the
+table at all), `docs/milestones/M01.md` (acceptance, defects, limitations).
+
+---
+
+## 1. Movement models
+
+M0's movement model was a constant acceleration, a constant deceleration and a
+constant yaw rate. All three fail at extreme speed in different ways. M0.1 adds
+a second model for each and keeps the first, so the two can be compared from
+the developer panel. **The M0 models remain the defaults on the real route, so
+M0 behaviour is unchanged.**
+
+### 1.1 Speed transitions
+
+| Model | Rates | Braking distance | Status |
+|---|---|---|---|
+| `fixedRate` (M0) | fixed m/s² | `v² / 2a` — **quadratic** | default on the real route |
+| `constantTime` (M0.1) | `runSpeed / time` | `v · T / 2` — **linear** | used by every fixture |
+
+Under `fixedRate` at 22 m/s², stopping from 27,778 m/s needs **17,500 km** of
+road. That is not a control scheme; it is a fact about the model. Under
+`constantTime` with a 0.7 s braking time the same stop needs **9.7 km**, and
+crucially the stopping *time* is the same at every speed, so the player can
+learn one number instead of ten.
+
+**These are physical abstractions, stated plainly.** `constantTime` braking at
+27,778 m/s implies a deceleration of about 39,700 m/s², roughly 4,000 g. It is
+not biomechanics and makes no attempt to be. The goal is responsive,
+understandable Dragon Ball movement.
+
+What is preserved exactly:
+
+- Releasing forward removes intentional acceleration and begins a predictable
+  decay to a stop. No input, no movement.
+- Releasing Shift while still holding forward decays toward walking speed,
+  using the braking rate because the target is lower in magnitude. Asserted in
+  `tests/integration/highSpeed.test.ts`.
+- **No automatic braking before curves.** Asserted: holding forward and run
+  through a fixture's tight curve loses no speed at all.
+
+### 1.2 Steering
+
+| Model | Yaw rate | Status |
+|---|---|---|
+| `fixedAuthority` (M0) | `rate · lerp(1, authorityAtRunSpeed, v/runSpeed)` | default on the real route |
+| `lateralAcceleration` (M0.1) | `min(rate, lateralLimit / v)` | used by every fixture |
+
+The second model has a property worth stating, because it is the one piece of
+good news in the whole speed problem:
+
+> The lateral acceleration needed to correct half a road width within one
+> reaction time is `roadWidth / reactionTime²`, which **does not depend on
+> speed at all.**
+
+So the steering limit can be derived from the road rather than guessed. The
+fixtures set `lateralLimit = 2 · roadWidth / reactionTime²`, and the
+consequence is an exact identity:
+
+```
+available yaw rate   = 2·w / (t² · v)
+yaw rate required to
+follow the tightest   = v / R_min  =  v·w / (v·t)²  =  w / (t² · v)
+curve
+
+ratio = exactly 2, at every speed, for every preset
+```
+
+Every fixture therefore gives the player exactly twice the turning authority
+the road demands. That is a design decision expressed as a constant, not an
+emergent accident, and it is why the fixtures are comparable to each other.
+
+---
+
+## 2. Substepping
+
+### Why
+
+At 27,778 m/s a 60 Hz step covers **463 m**. The road is 97 m wide. A single
+step therefore moves the character nearly five road widths, which breaks two
+things at once:
+
+1. The surface test `|lateral| ≤ halfWidth` is only evaluated at step
+   endpoints, so an excursion out and back inside one step is invisible.
+2. The Frenet factor `1 + lateral·κ` is only meaningful while
+   `|lateral·κ| ≪ 1`. At `lateral = 463 m` and `κ = 1/95` the factor is
+   **−3.87** — negative — and before M0.1 that drove **route position
+   backwards while the player held forward**.
+
+### How
+
+`stepPlayer` splits each fixed step into substeps so that no substep moves
+further than `min(maxSubstepDisplacementMetres, halfWidth / 2)`:
+
+```
+peakSpeed = max(|speed|, |targetSpeed|, |verticalSpeed|)
+substeps  = clamp(ceil(peakSpeed · dt / budget), 1, maxSubstepsPerStep)
+```
+
+The vertical speed is included so a fast descent cannot skip the landing
+window. The jump impulse fires only on the first substep, because it is an
+impulse and not a rate; accelerations and yaw rates are linear, so applying
+them n times with `dt/n` is identical to applying them once with `dt`.
+
+### Cost, measured
+
+| Fixture | m per fixed step | substeps (balanced preset) |
+|---|---|---|
+| F01 40 km/h | 0.2 | **1** |
+| F02 100 km/h | 0.5 | **1** |
+| F03 500 km/h | 2.3 | 4 |
+| F05 2,500 km/h | 11.6 | 17 |
+| F07 10,000 km/h | 46.3 | 68 |
+| F08–F10 | 116 – 463 | 77 |
+
+**At walking and prototype running speed the substep count is exactly 1**, so
+M0 behaviour is bit-for-bit unchanged — asserted in
+`tests/unit/collisionGuarantees.test.ts`. At the top fixture it is 77 substeps,
+i.e. 4,620 integration steps per second, each a handful of arithmetic
+operations and two route queries. It does not register in the frame budget.
+
+---
+
+## 3. Collision: what is guaranteed, what is tested, what is not
+
+M0 claimed the curvilinear inequality "cannot be tunnelled through at any
+speed". **That claim was too strong and is withdrawn.** The accurate version
+has three tiers.
+
+### 3.1 Guaranteed
+
+> If the half-width is constant or **linear** over a substep, and the lateral
+> offset moves linearly over that substep, then `|lateral| − halfWidth`
+> attains its maximum at an endpoint of the substep. Endpoints are exactly
+> where the test is evaluated, so no crossing can be skipped.
+
+This is a property of absolute values of linear functions, and it is
+property-tested over 20,000 random endpoint pairs in
+`tests/unit/collisionGuarantees.test.ts`. Substepping is what keeps the premise
+true: it bounds the per-substep lateral motion to a fraction of the half-width.
+
+The guarantee has two further consequences that *are* unconditional:
+
+- **Collision precision is independent of station.** The comparison involves
+  `lateralMetres`, a number of order 10, and never the station magnitude. A
+  collision test at 999,999 km is numerically identical to one at 0 km.
+- **There is no collision mesh to miss.** The rendered road is a consequence of
+  the centreline, not the authority for it.
+
+### 3.2 Empirically tested, not proved
+
+| Case | Evidence |
+|---|---|
+| Edge detection at every fixture speed, 11.1 → 27,778 m/s | detection occurs in the analytically correct fixed step |
+| Leaving and re-entering within one fixed step | 2,000 m/s with a 10° offset on a 2.5 m half-width road: detected |
+| Landing under fast descent | dropped from 2 m at −900 m/s: lands, does not pass through |
+| Linearly narrowing road | half-width shrinking 0.25 m/m: crossing detected at 120 m, within 1 m of the analytic answer |
+| Chunk-boundary transitions at speed | every fixture crosses boundaries with zero airborne steps under a competent controller |
+| Curvature and elevation changes | the fixtures contain both; route progress stays monotonic and finite |
+| Outside-of-curve arc length | a path 5 m outside a 95 m curve earns 0.95× the centreline's route progress, matching `1/(1+t/R)` |
+
+These are tested at specific values. They are not general proofs.
+
+### 3.3 Known limitations
+
+| # | Limitation |
+|---|---|
+| C-1 | **A half-width that varies non-linearly on a scale finer than one substep can hide a crossing.** Demonstrated with a 0.02 m notch in a 40 m road: the character walks over the gap. The fix is a constraint on the GENERATOR — the half-width profile must be piecewise linear at a resolution no finer than the substep budget — not on the integrator. Asserted as a limitation so it cannot be forgotten. |
+| C-2 | **The substep ceiling bounds how fast a landing can be caught.** At 10⁶ m/s the ceiling (64 by default, 256 for fixtures) still leaves hundreds of metres per substep, so a 1 m landing window is unresolvable. Far outside anything the game needs, but real. |
+| C-3 | Station freezes once the character is more than four half-widths off the road, so horizontal drift during a long fall is not reflected in route position. Deliberate (ADR-0004). |
+| C-4 | Nothing has been verified against a *banked* road. The curvilinear chart has no roll term. |
+
+---
+
+## 4. Geometry derivation
+
+Nothing is scaled by a single global factor, because the quantities do not
+scale together. Everything is derived from the one invariant — a 0.25 s
+reaction time — and each consequence has a different exponent:
+
+| Quantity | Formula | Scaling in speed |
+|---|---|---|
+| reaction distance | `v · t` | linear |
+| road width | `max(floor, v·t·θ_min)` | constant, then linear |
+| minimum curve radius | `(v·t)² / w` | **quadratic** |
+| lateral acceleration limit | `2w / t²` | **independent of speed** |
+| stopping distance | `v · T / 2` | linear |
+| metres per 60 Hz step | `v / 60` | linear |
+| substeps per step | `v / (60 · budget)` | linear |
+
+Three presets vary the floor width and the minimum visual angle the road must
+subtend at the reaction distance:
+
+| Preset | Floor width | Minimum visual angle | Radius multiplier |
+|---|---|---|---|
+| Narrow and demanding | 7 m | 0.3° | 0.8 |
+| Balanced | 11 m | 0.8° | 1.0 |
+| Broad and forgiving | 20 m | 2.0° | 1.6 |
+
+### 4.1 The balanced preset, in metres
+
+Full table for all three presets: `docs/evidence/fixture-geometry.txt`
+(regenerate with `npm run report:fixtures`).
+
+| Fix | Speed | Road width | React. dist. | Road at that range | R_min | Tight curve | Lateral accel | Stop | Max yaw |
+|---|---|---|---|---|---|---|---|---|---|
+| F01 | 40 km/h = 11.1 m/s | 11.0 m | 2.8 m | 126° / 3112 px | 60 m | 32° | 0.21 g | 3.9 m | 2.40 rad/s |
+| F02 | 100 km/h = 27.8 m/s | 11.0 m | 6.9 m | 77° / 1889 px | 60 m | 80° | 1.3 g | 9.7 m | 2.40 rad/s |
+| F03 | 500 km/h = 138.9 m/s | 11.0 m | 34.7 m | 18.0° / 443 px | 110 m | 218° | 18 g | 48.6 m | 2.40 rad/s |
+| F04 | 1,000 km/h = 277.8 m/s | 11.0 m | 69.4 m | 9.1° / 223 px | 438 m | 109° | 18 g | 97 m | 1.27 rad/s |
+| F05 | 2,500 km/h = 694.4 m/s | 11.0 m | 173.6 m | 3.6° / 89 px | 2.74 km | 44° | 18 g | 243 m | 0.51 rad/s |
+| F06 | 5,000 km/h = 1,389 m/s | 11.0 m | 347.2 m | 1.8° / 45 px | 11.0 km | 22° | 18 g | 486 m | 0.25 rad/s |
+| F07 | 10,000 km/h = 2,778 m/s | 11.0 m | 694.4 m | **0.91° / 22 px** | 43.8 km | 11° | 18 g | 972 m | 0.127 rad/s |
+| F08 | 25,000 km/h = 6,944 m/s | 24.2 m | 1,736 m | **0.80° / 20 px** | 124 km | 9.6° | 40 g | 2.43 km | 0.112 rad/s |
+| F09 | 50,000 km/h = 13,889 m/s | 48.5 m | 3,472 m | **0.80° / 20 px** | 249 km | 9.6° | 79 g | 4.86 km | 0.112 rad/s |
+| F10 | 100,000 km/h = 27,778 m/s | 97.0 m | 6,944 m | **0.80° / 20 px** | 497 km | 9.6° | 158 g | 9.72 km | 0.112 rad/s |
+
+Pixels are at 1920 px across the camera's ~78° horizontal field of view.
+
+### 4.2 What this table says
+
+1. **Widening the road genuinely works.** Above F07 the preset's width floor is
+   replaced by the visual-angle rule, and the road holds a constant ~20 px at
+   the reaction distance all the way to Mach 80. The station-dependent-width
+   hypothesis is therefore *viable* — the geometry can be made legible at any
+   speed by making the road wider.
+2. **F07 is the pinch point of a fixed-width road.** At 10,000 km/h an 11 m
+   road is 22 px wide when the player must act. Below that, width is not the
+   binding constraint; above it, the road must grow.
+3. **20 px is still thin.** The visual-angle rule keeps the road from
+   vanishing, but 20 px out of 1920 is about 1% of the screen. Whether that is
+   enough is a human question, which is why the presets exist and why F07–F10
+   are the fixtures that matter most in validation.
+4. **Stopping distance becomes the dominant hazard.** At F10 the character
+   needs 9.7 km to stop and can only turn at 6.4°/s. "Brake before the curve"
+   is unavailable; the only tactic is "do not be going this fast here".
+5. **Curves become almost imperceptible as curves.** The tight curve at F10 has
+   a 497 km radius and turns 9.6° over 83 km of road. At human scale it is a
+   straight line.
+6. **Past about F08 the road stops reading as a road.** This came out of
+   reviewing the generated screenshots rather than the arithmetic. On the broad
+   preset at F10 the road is 242 m wide with a 318 km minimum radius and a far
+   plane of 139 km; the cloud layer sits 5.8 km below and is outside the view
+   entirely. The result (`docs/evidence/screenshots/16-fixture-F10-broad-preset.png`)
+   is a featureless brown plane filling the lower half of the screen. **Snake
+   Way stops looking like a suspended pathway above an ocean of golden clouds
+   and starts looking like a desert.** No edge is visible, because at 242 m
+   wide and 139 km of view distance the edges are off-screen.
+
+   The balanced preset at the same speed
+   (`15-fixture-F10-100000kmh.png`, 97 m road) looks **the same**: the
+   difference between 97 m and 242 m is invisible when the view distance is
+   139 km. So this is not an argument against the broad preset specifically —
+   it is a property of the regime. Past roughly F08, no road width preserves
+   the game's visual identity, because the camera has to see so far that the
+   road's edges leave the frame entirely. That is a threat to what the game
+   *is*, not merely to how legible it is, and it is independent of the pixel
+   metric that says these regimes are fine.
+
+### 4.3 Fixture layout
+
+Every fixture is the same sequence, sized in *seconds at the target speed*, so
+all ten take about 26.5 s to traverse:
+
+| Segment | Duration |
+|---|---|
+| safe spawn pad (straight) | 1.5 s |
+| acceleration straightaway | 6 s |
+| sweeping curve (4 × R_min) | 5 s |
+| recovery straight | 2.5 s |
+| tight curve (R_min) | 3 s |
+| gradual elevation change (6% grade) | 4 s |
+| final straight | 4 s |
+
+Lengths therefore run from 0.5 km (F01) to 740 km (F10). Chunk length and
+sample spacing scale with the fixture so each has a sane number of chunks
+(2–37) with ~400–500 samples each.
+
+Fixtures are authored, not procedural: `src/world/AuthoredProfile.ts` converts
+a segment list into a curvature/pitch profile and slices it into the same
+`ChunkProfile` the procedural generator produces. A fixture therefore exercises
+exactly the same integration, chunking, caching, frame composition, floating
+origin and collision code as the real route. **They are not canonical portions
+of Snake Way** and are reachable only from the developer panel.
+
+---
+
+## 5. Camera
+
+The speed-aware camera (`camera.speedAware`) derives follow distance, follow
+height, field of view, look-ahead, far plane and smoothing half-life from the
+current speed, interpolated in **log space** because the range spans four
+orders of magnitude. With the flag off, the M0 camera is unchanged — asserted.
+
+| Setting | Slow (≤12 m/s) | Fast (reference speed) |
+|---|---|---|
+| follow distance | 8 m | × 3 |
+| follow height | 6.5 m | × 2.6 |
+| vertical field of view | 55° | 34° |
+| look-ahead | 30 m | `v · 0.25 s · 8`, capped at 120 km |
+| far plane | 4 km | `lookAhead × 2.5` |
+| smoothing half-life | 0.12 s | 0.05 s |
+
+Two choices are deliberately counter-intuitive:
+
+- **The field of view narrows, not widens.** At F10 the road subtends 0.8° at
+  the reaction distance, so pixels-per-degree is the scarce resource. Narrowing
+  from 55° to 34° vertical buys about 1.6× the pixels across the road. The cost
+  is a weaker sense of speed, which is a genuine trade and is why it is a
+  preset rather than a constant.
+- **Follow distance grows only sub-linearly** (×3 across a 2,500× speed
+  range). Look-ahead must reach kilometres; the camera must not, or the
+  character becomes a few pixels tall.
+
+Supporting changes:
+
+- `logarithmicDepthBuffer` is enabled. At F10 the far plane is 139 km with a
+  near plane under 2 m — a 10⁵ depth range that a linear 24-bit buffer cannot
+  resolve.
+- The look target's vertical offsets scale with the follow height, so a 97 m
+  wide road does not get a 1.2 m aim point.
+- Fog near/far and the cloud-layer depth scale with the fixture, so a 97 m road
+  does not appear to float just above the clouds.
+
+**The camera still cannot steer the character.** `manualSteering.test.ts` runs
+two identical simulations, one with a real `CameraController` driven between
+every step, and asserts the states stay bit-identical.
+
+**Unresolved camera risks** are listed in `docs/milestones/M01.md`. The
+headline one: nobody has looked at F07–F10 for more than a few seconds.
+
+---
+
+## 6. Simulation validation results
+
+`tests/integration/highSpeed.test.ts`, 120 assertions across all ten regimes.
+Per regime, over 8 simulated seconds with a centre-seeking controller:
+
+| Property | Result |
+|---|---|
+| Non-finite state (NaN/Infinity) in station, lateral, speed or render pose | none, any regime |
+| Reaches target speed within 2% | yes, all ten |
+| Route position ever runs backward | never, any regime |
+| Per-step route progress within the kinematic bound `v/60 × 1.01` | yes, all ten |
+| Distance ≈ speed × elapsed (less the acceleration ramp) | yes, all ten |
+| Airborne steps with a competent controller | zero, all ten |
+| Rebase count equals chunk boundaries crossed | exact, all ten |
+| Local render coordinates bounded by the render window | yes, all ten |
+| Chunk cache never exceeds its configured size | yes, all ten |
+| Substeps within the ceiling | yes, all ten |
+| Edge detection when steering off deliberately | yes, all ten |
+
+Frame schedules, on F07 (10,000 km/h):
+
+| Schedule | Behaviour |
+|---|---|
+| steady 60 fps | baseline |
+| steady 30 fps | same distance, no non-finite state |
+| intermittent 220 ms frames | **fewer** steps and **less** distance than the baseline |
+
+That last row is the important one. A stuttering schedule exceeds the
+five-steps-per-frame budget, so the loop **discards simulated time** rather
+than inventing distance. Distance always comes from simulated steps, never from
+wall-clock time, and the failure direction is "you covered less ground", never
+"you were given ground". No offline or background movement is possible.
+
+Generation throughput (`docs/evidence/fixture-geometry.txt`): the worst case is
+F10 at 0.33 ms per chunk and 1.39 new chunks per second of travel — about
+**0.46 ms of generation per second of play**, under 0.05% of a frame budget.
+Chunk generation is not the bottleneck at any speed.
+
+---
+
+## 7. Defects found during the pre-implementation review
+
+| ID | Defect | Severity | Found by |
+|---|---|---|---|
+| D-08 | **The character's rendered facing was mirrored relative to its motion.** The lateral velocity was `+sin(headingOffset)` and steering right *increased* the offset. The two errors cancelled for the motion (D moved you right) but not for the facing: increasing yaw rotates the forward vector away from the road's right in this frame convention, so the character faced left while moving right. | high — visible, and it would have broken every future animation and the sprite direction selection | writing the REV-01 world-heading test, then confirming the Frenet decomposition numerically |
+| D-09 | **The Frenet arc-length correction had the wrong sign.** `1 − lateral·κ` instead of `1 + lateral·κ`. Because `dN/ds = +κT` under this frame convention, being on the *outside* of a curve must make your path longer than the centreline; M0 made it shorter. Hugging the outside of a 95 m curve over-reported route progress by up to 5.8%. | medium — a correctness error in the authoritative journey measurement | deriving the departure point in closed form and finding it did not match |
+| D-10 | **At extreme speed the inverted factor went negative and drove route position backwards while the player held forward.** `1 − 463 × (1/95) = −3.87`. | high at fixture speeds, unreachable at M0 speeds | the F10 regime test |
+| D-11 | **The full-route accumulation drift was misreported** as 8.7 m; it is 131 m realistic / 299 m worst case. See §REV-04 in `docs/milestones/M01.md`. | low in gameplay, high in documentation integrity | reconciling the two M0 figures |
+| D-12 | **Developer tools shipped in the production bundle** (M0 limitation L-08). | medium | writing the production-build check |
+
+All five are fixed. D-08 and D-09 have dedicated regression tests that assert
+the *geometric* relationships rather than the implementation, so they cannot
+silently return.
+
+---
+
+## 8. Regimes that are technically functional but not reasonably playable
+
+This is the judgement the brief asks for explicitly. **It is engineering
+judgement from the numbers, not a playtest finding** — no human has driven any
+of these, which is precisely what M0.1 validation is for.
+
+| Fixture | Technically functional | Engineering judgement on playability |
+|---|---|---|
+| F01 40 km/h | yes | **Playable.** This is roughly M0's regime. |
+| F02 100 km/h | yes | **Playable.** Road is 1889 px at the reaction distance. |
+| F03 500 km/h | yes | **Probably playable.** 443 px, 49 m stopping distance, full yaw authority. |
+| F04 1,000 km/h | yes | **Probably playable.** 223 px, 97 m stopping distance. |
+| F05 2,500 km/h | yes | **Marginal.** 89 px; a 2.7 km minimum radius means curves are gentle, but a 243 m stopping distance is already beyond the reaction distance. |
+| F06 5,000 km/h | yes | **Doubtful.** 45 px. The road is a thin line at the moment of decision. |
+| F07 10,000 km/h | yes | **Not reasonably playable on an 11 m road.** 22 px, 972 m stopping distance, 0.127 rad/s yaw. This is the regime that forces the road to widen. |
+| F08 25,000 km/h | yes | **Not playable without further help.** Width grows to 24 m to hold 20 px, but the stopping distance is 2.4 km and the yaw rate 6.4°/s. Any error is unrecoverable within the reaction distance. |
+| F09 50,000 km/h | yes | **Not playable.** 48.5 m road, 4.9 km stopping distance. |
+| F10 100,000 km/h | yes, including 77 substeps and a 139 km far plane | **Not playable; it is the stress experiment the brief labels it.** 97 m road at 20 px, 9.7 km to stop, 9.6° of turn spread over 83 km. The simulation is perfectly well behaved. The human is the part that fails. |
+
+**The engineering conclusion:** the simulation is sound from 40 km/h to
+100,000 km/h — no tunnelling, no precision loss, no non-finite state, no
+generation bottleneck, 60 Hz sufficient throughout. The ceiling on playable
+speed is set by human reaction time and screen resolution, and the only lever
+that moves it is road width. Which regimes actually *feel* right is the
+question only the project owner can answer.

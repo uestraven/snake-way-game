@@ -45,7 +45,11 @@ const ZERO_POSE: RenderPose = {
 };
 
 export class Simulation {
-  readonly route: Route;
+  /**
+   * The active route. Mutable because the M0.1 developer speed fixtures
+   * replace it wholesale (`loadRoute`). Gameplay never changes it.
+   */
+  route: Route;
   readonly floatingOrigin = new FloatingOrigin(0);
   state: GameState = createGameState();
   config: GameConfig;
@@ -58,6 +62,7 @@ export class Simulation {
   private resetCountValue = 0;
   private rebaseQueue: Frame[] = [];
   private snapRequested = true;
+  private lastSubsteps = 1;
 
   constructor(worldSeed: string, config: GameConfig) {
     this.config = config;
@@ -85,6 +90,33 @@ export class Simulation {
     return this.intent;
   }
 
+  /** Last physics step's substep count. Developer diagnostic. */
+  get lastSubstepCount(): number {
+    return this.lastSubsteps;
+  }
+
+  /**
+   * Replaces the route and the configuration, and places the character at
+   * `spawnStationMetres`.
+   *
+   * DEVELOPER ONLY. This is how the M0.1 speed fixtures are selected, and how
+   * the main route is restored afterwards. It resets the attempt rather than
+   * carrying progress across, because carrying a route position from one road
+   * geometry to another would be meaningless.
+   */
+  loadRoute(route: Route, config: GameConfig, spawnStationMetres = 0): void {
+    this.route = route;
+    this.config = config;
+    this.state = createGameState();
+    this.state.player.stationMetres = route.clampStationMetres(spawnStationMetres);
+    this.state.distances.routePositionMetres = this.state.player.stationMetres;
+    this.floatingOrigin.resetAnchor(route.chunkIndexForStation(this.state.player.stationMetres));
+    this.rebaseQueue = [];
+    this.snapRequested = true;
+    this.lastSubsteps = 1;
+    this.refreshPoses(true);
+  }
+
   setInput(snapshot: InputSnapshot): void {
     this.input = snapshot;
     this.intent = intentFromInput(snapshot);
@@ -97,6 +129,7 @@ export class Simulation {
   /** Advances the simulation by exactly one fixed step. */
   step(fixedDeltaSeconds: number): void {
     const result = stepPlayer(this.state, this.route, this.intent, this.config, fixedDeltaSeconds);
+    this.lastSubsteps = result.substeps;
     this.state.tick += 1;
 
     if (result.fellBelowThreshold) {
@@ -175,6 +208,7 @@ export class Simulation {
   devJumpToStation(stationMetres: number): void {
     const player = this.state.player;
     player.stationMetres = this.route.clampStationMetres(stationMetres);
+    player.stationCompensationMetres = 0;
     player.lateralMetres = 0;
     player.heightMetres = 0;
     player.headingOffsetRadians = 0;

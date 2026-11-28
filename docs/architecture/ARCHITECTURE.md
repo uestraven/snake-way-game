@@ -1,7 +1,18 @@
 # Architecture — Dragon Ball Z: Snake Way
 
-**Milestone:** M0. This describes what exists plus the planned shape of what
-does not exist yet. Anything not yet implemented is marked **(planned)**.
+**Milestone:** M0, extended by M0.1. This describes what exists plus the
+planned shape of what does not exist yet. Anything not yet implemented is
+marked **(planned)**.
+
+> **M0.1 supersedes parts of this document.** High-speed movement, adaptive
+> substepping, the two movement models, the speed-aware camera, the corrected
+> sign conventions and the accurate statement of the collision guarantees are
+> in **`HIGH_SPEED_MOVEMENT.md`**. Where §6 below claims collision "cannot be
+> tunnelled through at any speed", that claim was too strong and has been
+> withdrawn; see `HIGH_SPEED_MOVEMENT.md` §3 for the guaranteed / tested /
+> limited breakdown. §4's drift figure is corrected in
+> `docs/milestones/M01.md` REV-04: the full-route drift is 131 m, not 8.7 m,
+> and compensated summation is now applied.
 
 Architecture decision records: `docs/architecture/decisions/`
 

@@ -26,6 +26,16 @@ export type MovementState = 'idle' | 'walking' | 'running' | 'reversing' | 'airb
 export interface PlayerState {
   /** Authoritative route position: arc length along the centreline, metres. */
   stationMetres: number;
+  /**
+   * Compensation residual for Kahan summation of `stationMetres` (REV-04).
+   *
+   * Naive repeated addition drifts ~0.3 ppm of distance travelled. Measured
+   * over the full 1,000,000 km route that is 131 m when accumulating from
+   * zero, and 299 m if the whole journey happens near station 1e9. Carrying
+   * this residual removes the drift for three extra operations per substep.
+   * It is part of the authoritative state and must be persisted with it.
+   */
+  stationCompensationMetres: number;
   /** Signed offset from the centreline. Positive is the player's right. */
   lateralMetres: number;
   /** Height above the road surface, metres. Zero when grounded. */
@@ -65,6 +75,7 @@ export interface GameState {
 export function createPlayerState(): PlayerState {
   return {
     stationMetres: 0,
+    stationCompensationMetres: 0,
     lateralMetres: 0,
     heightMetres: 0,
     headingOffsetRadians: 0,

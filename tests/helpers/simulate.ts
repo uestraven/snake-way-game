@@ -16,18 +16,25 @@ export function held(overrides: Partial<InputSnapshot>): InputSnapshot {
   return { ...EMPTY_INPUT, ...overrides };
 }
 
-/** A simple proportional controller that aims the character at the centreline. */
+/**
+ * A simple proportional controller that aims the character at the centreline.
+ *
+ * Signs matter here. The lateral velocity is `-speed * sin(headingOffset)`, so
+ * reducing a POSITIVE lateral offset needs a POSITIVE heading offset. Steering
+ * right LOWERS the heading offset, so an offset that is too low is corrected
+ * by steering left.
+ */
 export function centreSeekingInput(
   simulation: Simulation,
   base: Partial<InputSnapshot> = {},
 ): InputSnapshot {
   const player = simulation.state.player;
-  const desiredHeading = Math.atan2(-player.lateralMetres, 12);
+  const desiredHeading = Math.atan2(player.lateralMetres, 12);
   const error = desiredHeading - player.headingOffsetRadians;
   return held({
     ...base,
-    steerLeft: error < -0.01,
-    steerRight: error > 0.01,
+    steerLeft: error > 0.01,
+    steerRight: error < -0.01,
   });
 }
 

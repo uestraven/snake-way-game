@@ -11,10 +11,26 @@
  *  - when the anchor chunk changes, the smoothed state is transformed by the
  *    exact rebase transform rather than snapped, so a rebase is invisible.
  *
- * Open risk, recorded rather than solved: these settings were tuned at walking
- * and prototype running speed (4-11 m/s). They are very unlikely to remain
- * comfortable at the speeds the million-kilometre route implies. See
- * docs/architecture/WORLD_SCALE_FEASIBILITY.md.
+ * M0.1 adds an optional SPEED-AWARE mode (`camera.speedAware`). When it is on,
+ * follow distance, follow height, field of view, look-ahead distance, far
+ * plane and smoothing half-life are all derived from the current speed,
+ * interpolated in LOG space because the speed range spans four orders of
+ * magnitude. When it is off the camera behaves exactly as it did in M0.
+ *
+ * Two of those choices are counter-intuitive and deliberate:
+ *
+ *  - the field of view NARROWS as speed rises, rather than widening. At
+ *    27,778 m/s the road subtends under a degree at the distance the player
+ *    must react to, so pixels-per-degree is the scarce resource. The cost is a
+ *    weaker sense of speed, which is why it is a tunable preset.
+ *  - the follow distance grows only sub-linearly. Look-ahead has to reach
+ *    kilometres, but the camera must stay close enough for the character to
+ *    remain more than a few pixels tall.
+ *
+ * The camera never influences steering: it reads the player pose and the route
+ * and writes nothing. `tests/unit/manualSteering.test.ts` asserts that driving
+ * a real CameraController between simulation steps leaves the simulation
+ * bit-identical.
  */
 
 import { PerspectiveCamera, Vector3 } from 'three';
@@ -23,9 +39,25 @@ import type { RenderPose } from '../core/Simulation.js';
 import type { Frame, Vector3Like } from '../world/Frames.js';
 import { transformPoint } from '../world/Frames.js';
 
+/** Everything the camera derives from the current speed. */
+export interface CameraSettings {
+  readonly followDistanceMetres: number;
+  readonly followHeightMetres: number;
+  readonly fieldOfViewDegrees: number;
+  readonly lookAheadMetres: number;
+  readonly farPlaneMetres: number;
+  readonly smoothingHalfLifeSeconds: number;
+  readonly lookTargetHeightMetres: number;
+  readonly lookTargetMaxRiseMetres: number;
+  readonly lookTargetMinRiseMetres: number;
+  /** 0 at the base speed, 1 at the reference speed. Log-interpolated. */
+  readonly speedFraction: number;
+}
+
 export class CameraController {
   readonly camera: PerspectiveCamera;
-  private readonly config: CameraConfig;
+  private config: CameraConfig;
+  private lastSettings: CameraSettings;
   private readonly smoothedPosition = new Vector3();
   private readonly smoothedTarget = new Vector3();
   private initialised = false;
@@ -38,6 +70,91 @@ export class CameraController {
       config.nearPlaneMetres,
       config.farPlaneMetres,
     );
+    this.lastSettings = this.settingsForSpeed(0);
+  }
+
+  setConfig(config: CameraConfig): void {
+    this.config = config;
+    this.camera.near = config.nearPlaneMetres;
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** The settings used on the most recent update. Developer diagnostic. */
+  get settings(): CameraSettings {
+    return this.lastSettings;
+  }
+
+  /**
+   * Derives the camera settings for a speed.
+   *
+   * Log-space interpolation: `t = 0` at or below the base speed and `t = 1` at
+   * or above the reference speed. Linear interpolation would leave the camera
+   * on its slow settings for almost the whole useful range, because 11 m/s and
+   * 27,778 m/s differ by a factor of 2,500.
+   */
+  settingsForSpeed(speedMetresPerSecond: number): CameraSettings {
+    const config = this.config;
+    const lookAhead = Math.min(
+      config.maxLookAheadMetres,
+      Math.max(
+        config.minLookAheadMetres,
+        Math.abs(speedMetresPerSecond) *
+          config.reactionTimeSeconds *
+          config.lookAheadReactionMultiple,
+      ),
+    );
+
+    if (!config.speedAware) {
+      return {
+        followDistanceMetres: config.followDistanceMetres,
+        followHeightMetres: config.followHeightMetres,
+        fieldOfViewDegrees: config.fieldOfViewDegrees,
+        lookAheadMetres: config.lookAheadMetres,
+        farPlaneMetres: config.farPlaneMetres,
+        smoothingHalfLifeSeconds: config.positionSmoothingHalfLifeSeconds,
+        lookTargetHeightMetres: config.lookTargetHeightMetres,
+        lookTargetMaxRiseMetres: config.lookTargetMaxRiseMetres,
+        lookTargetMinRiseMetres: config.lookTargetMinRiseMetres,
+        speedFraction: 0,
+      };
+    }
+
+    const base = Math.max(1, config.speedAwareBaseSpeedMetresPerSecond);
+    const reference = Math.max(base * 1.001, config.speedAwareReferenceSpeedMetresPerSecond);
+    const speed = Math.max(base, Math.abs(speedMetresPerSecond));
+    const t = Math.min(
+      1,
+      Math.max(0, (Math.log(speed) - Math.log(base)) / (Math.log(reference) - Math.log(base))),
+    );
+
+    const followDistance =
+      config.followDistanceMetres * (1 + (config.fastFollowDistanceMultiplier - 1) * t);
+    const followHeight =
+      config.followHeightMetres * (1 + (config.fastFollowHeightMultiplier - 1) * t);
+    // The look target's vertical offsets are expressed relative to the follow
+    // height, so a 97 m wide road does not get a 1.2 m aim point.
+    const heightScale = followHeight / Math.max(1e-3, config.followHeightMetres);
+
+    return {
+      followDistanceMetres: followDistance,
+      followHeightMetres: followHeight,
+      fieldOfViewDegrees:
+        config.fieldOfViewDegrees + (config.fastFieldOfViewDegrees - config.fieldOfViewDegrees) * t,
+      lookAheadMetres: lookAhead,
+      farPlaneMetres: Math.max(config.farPlaneMetres, lookAhead * config.farPlaneLookAheadMultiple),
+      smoothingHalfLifeSeconds:
+        config.positionSmoothingHalfLifeSeconds +
+        (config.fastPositionSmoothingHalfLifeSeconds - config.positionSmoothingHalfLifeSeconds) * t,
+      lookTargetHeightMetres: config.lookTargetHeightMetres * heightScale,
+      lookTargetMaxRiseMetres: config.lookTargetMaxRiseMetres * heightScale,
+      lookTargetMinRiseMetres: config.lookTargetMinRiseMetres * heightScale,
+      speedFraction: t,
+    };
+  }
+
+  /** How far ahead the renderer should sample the centreline for this speed. */
+  lookAheadMetresFor(speedMetresPerSecond: number): number {
+    return this.settingsForSpeed(speedMetresPerSecond).lookAheadMetres;
   }
 
   setAspect(aspect: number): void {
@@ -45,6 +162,10 @@ export class CameraController {
     this.camera.updateProjectionMatrix();
   }
 
+  /**
+   * Overrides the field of view directly. Only meaningful when the
+   * speed-aware mode is off; otherwise `update` recomputes it every frame.
+   */
   setFieldOfView(degrees: number): void {
     this.camera.fov = degrees;
     this.camera.updateProjectionMatrix();
@@ -72,16 +193,28 @@ export class CameraController {
   /**
    * @param pose            interpolated player pose, anchor-local
    * @param lookAheadPoint  centreline point ahead of the player, anchor-local
-   * @param followDistance  current configured follow distance, metres
-   * @param followHeight    current configured follow height, metres
+   * @param speedMetresPerSecond  current speed; drives the speed-aware mode
    */
   update(
     pose: RenderPose,
     lookAheadPoint: Vector3Like,
     deltaSeconds: number,
-    followDistance: number,
-    followHeight: number,
+    speedMetresPerSecond: number,
   ): void {
+    const settings = this.settingsForSpeed(speedMetresPerSecond);
+    this.lastSettings = settings;
+
+    if (
+      this.camera.fov !== settings.fieldOfViewDegrees ||
+      this.camera.far !== settings.farPlaneMetres
+    ) {
+      this.camera.fov = settings.fieldOfViewDegrees;
+      this.camera.far = settings.farPlaneMetres;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const followDistance = settings.followDistanceMetres;
+    const followHeight = settings.followHeightMetres;
     const yaw = pose.yawRadians;
     // Behind the character: minus the forward horizontal direction.
     const desiredX = pose.x - Math.cos(yaw) * followDistance;
@@ -107,11 +240,11 @@ export class CameraController {
     // character, so that a steep road grade tilts the view without throwing
     // the character out of frame.
     const rawRise = pose.grounded
-      ? (lookAheadPoint.y - pose.y) * blend + this.config.lookTargetHeightMetres
+      ? (lookAheadPoint.y - pose.y) * blend + settings.lookTargetHeightMetres
       : this.config.airborneLookTargetHeightMetres;
     const rise = Math.min(
-      this.config.lookTargetMaxRiseMetres,
-      Math.max(this.config.lookTargetMinRiseMetres, rawRise),
+      settings.lookTargetMaxRiseMetres,
+      Math.max(settings.lookTargetMinRiseMetres, rawRise),
     );
     const targetY = pose.y + rise;
 
@@ -119,7 +252,7 @@ export class CameraController {
       this.smoothedPosition.set(desiredX, desiredY, desiredZ);
       this.initialised = true;
     } else {
-      const halfLife = Math.max(1e-4, this.config.positionSmoothingHalfLifeSeconds);
+      const halfLife = Math.max(1e-4, settings.smoothingHalfLifeSeconds);
       const alpha = 1 - Math.pow(2, -deltaSeconds / halfLife);
       this.smoothedPosition.x += (desiredX - this.smoothedPosition.x) * alpha;
       this.smoothedPosition.y += (desiredY - this.smoothedPosition.y) * alpha;

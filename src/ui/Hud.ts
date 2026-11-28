@@ -1,16 +1,24 @@
 /**
- * Minimal technical HUD (M0-I).
+ * Technical HUD (M0-I, extended by M0.1 §9).
  *
  * This is instrumentation, not the production journey interface (M10). It
- * exists so that a human validator can see the authoritative numbers without
- * reading the source.
+ * exists so a human validator can see the authoritative numbers without
+ * reading the source. Every value states its units.
  */
 
 import type { GameConfig } from '../config/GameConfig.js';
 import { ROUTE_LENGTH_METRES, WORLD_GENERATION_VERSION } from '../config/GameConfig.js';
 import type { FixedTimestepStats } from '../core/GameLoop.js';
 import type { Simulation } from '../core/Simulation.js';
+import {
+  maxYawRateRadiansPerSecond,
+  stoppingDistanceMetres,
+  targetSpeedFor,
+} from '../player/PlayerPhysics.js';
+import type { CameraSettings } from '../rendering/CameraController.js';
+import type { DirectionalSpriteDiagnostics } from '../rendering/DirectionalSpriteExperiment.js';
 import type { RendererStats } from '../rendering/Renderer.js';
+import { float32UlpMetres } from '../core/FloatPrecision.js';
 
 export interface HudInputs {
   readonly simulation: Simulation;
@@ -22,6 +30,11 @@ export interface HudInputs {
   readonly paused: boolean;
   readonly inputClearedCount: number;
   readonly lastInputClearReason: string;
+  /** Null when the speed-aware camera has not run yet. */
+  readonly cameraSettings: CameraSettings | null;
+  /** Label of the selected developer fixture, or null on the real route. */
+  readonly fixtureLabel: string | null;
+  readonly spriteDiagnostics: DirectionalSpriteDiagnostics | null;
 }
 
 function formatMetresAsKilometres(metres: number, fractionDigits = 3): string {
@@ -43,7 +56,7 @@ export class Hud {
 
     const title = document.createElement('div');
     title.className = 'hud-title';
-    title.textContent = 'SNAKE WAY — M0 TECHNICAL PROTOTYPE';
+    title.textContent = 'SNAKE WAY — M0.1 TECHNICAL PROTOTYPE';
     this.root.appendChild(title);
 
     for (const key of [
@@ -60,9 +73,16 @@ export class Hud {
       'seed',
       'localPosition',
       'routeCoordinates',
+      'geometry',
+      'braking',
+      'cameraView',
+      'precision',
+      'chunks',
       'rebases',
       'inputCleared',
       'attempt',
+      'fixture',
+      'sprite',
     ]) {
       const row = document.createElement('div');
       row.className = 'hud-row';
@@ -96,12 +116,16 @@ export class Hud {
         player.stationFrozen ? '  [station frozen]' : ''
       }`,
     );
+    const movement = inputs.config.movement;
+    const targetSpeed = targetSpeedFor(simulation.currentIntent, movement);
     this.set(
       'speed',
       'speed',
-      `${player.speedMetresPerSecond.toFixed(2)} m/s  (vert ${player.verticalSpeedMetresPerSecond.toFixed(
-        2,
-      )} m/s)`,
+      `${player.speedMetresPerSecond.toFixed(2)} m/s = ${(
+        player.speedMetresPerSecond * 3.6
+      ).toFixed(1)} km/h   target ${targetSpeed.toFixed(1)} m/s = ${(targetSpeed * 3.6).toFixed(
+        0,
+      )} km/h   vert ${player.verticalSpeedMetresPerSecond.toFixed(2)} m/s`,
     );
     this.set('routePosition', 'route position', formatMetresAsKilometres(player.stationMetres, 6));
     this.set(
@@ -171,6 +195,77 @@ export class Hud {
       `chunk ${chunkIndex} / ${simulation.route.chunkCount}  local s ${localStation.toFixed(
         3,
       )} m  curvature ${simulation.route.curvatureAtStation(player.stationMetres).toExponential(2)} 1/m`,
+    );
+    const curvature = simulation.route.curvatureAtStation(player.stationMetres);
+    const radius = curvature === 0 ? Number.POSITIVE_INFINITY : 1 / Math.abs(curvature);
+    const halfWidth = simulation.route.halfWidthAtStation(player.stationMetres);
+    this.set(
+      'geometry',
+      'road geometry',
+      `width ${(halfWidth * 2).toFixed(2)} m   curvature ${curvature.toExponential(
+        3,
+      )} 1/m   radius ${Number.isFinite(radius) ? `${radius.toExponential(3)} m` : 'straight'}   ${
+        curvature > 0 ? 'left' : curvature < 0 ? 'right' : '-'
+      }`,
+    );
+    this.set(
+      'braking',
+      'braking / steering',
+      `stop in ${stoppingDistanceMetres(player.speedMetresPerSecond, movement).toFixed(
+        1,
+      )} m   model ${movement.speedTransitionModel}   max yaw ${maxYawRateRadiansPerSecond(
+        player.speedMetresPerSecond,
+        movement,
+      ).toExponential(
+        2,
+      )} rad/s (${movement.steeringModel})   substeps ${simulation.lastSubstepCount}`,
+    );
+
+    const camera = inputs.cameraSettings;
+    this.set(
+      'cameraView',
+      'camera / visibility',
+      camera === null
+        ? 'not initialised'
+        : `look-ahead ${camera.lookAheadMetres.toFixed(0)} m   visible road ${camera.farPlaneMetres.toFixed(
+            0,
+          )} m   fov ${camera.fieldOfViewDegrees.toFixed(1)}° vert   dist ${camera.followDistanceMetres.toFixed(
+            1,
+          )} m   height ${camera.followHeightMetres.toFixed(1)} m`,
+    );
+
+    const localMagnitude = Math.max(1, Math.abs(pose.x), Math.abs(pose.y), Math.abs(pose.z));
+    this.set(
+      'precision',
+      'local precision',
+      `float32 resolution ${float32UlpMetres(localMagnitude).toExponential(3)} m at |local| ${localMagnitude.toFixed(
+        0,
+      )} m   station float64 step ${(Math.abs(player.stationMetres) < 1
+        ? 0
+        : 2 ** (Math.floor(Math.log2(player.stationMetres)) - 52)
+      ).toExponential(3)} m`,
+    );
+    this.set(
+      'chunks',
+      'chunk load',
+      `window ${-inputs.config.render.chunksBehind}..+${inputs.config.render.chunksAhead}   meshes ${
+        rendererStats.chunkVisualCount
+      }   cached ${simulation.route.cachedChunkCount}/${
+        simulation.route.config.chunkCacheSize
+      }   built ${simulation.route.builtChunkCount}   chunk length ${simulation.route.config.chunkLengthMetres} m`,
+    );
+    this.set('fixture', 'test fixture', inputs.fixtureLabel ?? 'none — real route (Snake Way)');
+    const sprite = inputs.spriteDiagnostics;
+    this.set(
+      'sprite',
+      'sprite experiment',
+      sprite === null
+        ? 'off (primitive placeholder)'
+        : `${sprite.directionCount} directions   step ${sprite.quantisationStepDegrees.toFixed(
+            1,
+          )}°   error ${sprite.directionErrorDegrees.toFixed(1)}°   ${sprite.state} f${
+            sprite.frame
+          }   atlas ${sprite.atlasFrameCount} frames`,
     );
     this.set(
       'rebases',

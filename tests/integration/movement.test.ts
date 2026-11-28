@@ -13,6 +13,7 @@ import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/confi
 import { FixedTimestepLoop } from '../../src/core/GameLoop.js';
 import { EMPTY_INPUT, InputManager, type InputSnapshot } from '../../src/core/InputManager.js';
 import { Simulation } from '../../src/core/Simulation.js';
+import { centreSeekingInput } from '../helpers/simulate.js';
 
 const SPEED_RELATIVE_TOLERANCE = 0.02;
 
@@ -47,18 +48,6 @@ function run(
     }
   }
   return loop;
-}
-
-/** Keeps the character near the centreline, the way a competent player would. */
-function centreSeekingInput(simulation: Simulation, base: Partial<InputSnapshot>): InputSnapshot {
-  const player = simulation.state.player;
-  const desiredHeading = Math.atan2(-player.lateralMetres, 12);
-  const error = desiredHeading - player.headingOffsetRadians;
-  return held({
-    ...base,
-    steerLeft: error < -0.01,
-    steerRight: error > 0.01,
-  });
 }
 
 describe('walking', () => {

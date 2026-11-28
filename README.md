@@ -3,9 +3,10 @@
 A third-person endurance adventure: a virtual pilgrimage along the entire
 1,000,000 kilometres of Snake Way, on foot, held key by held key.
 
-**Status: M0 — technical foundation. Development complete, human validation
-pending.** This is not a game yet. It is a prototype that answers "can this be
-built", and a set of documents that answer "what would it cost".
+**Status: M0.1 — technical foundation plus high-speed validation. Development
+complete, human validation pending.** This is not a game yet. It is a
+prototype that answers "can this be built", and a set of documents that answer
+"what would it cost".
 
 ---
 
@@ -37,7 +38,10 @@ To play through it properly, follow
 - Physical road edges with no invisible barriers, and a temporary reset on
   falling.
 - A technical HUD and a developer panel.
-- 96 unit and integration tests, 10 browser tests, a production build.
+- Ten developer speed fixtures from 40 km/h to 100,000 km/h, each in three
+  geometry presets, with a speed-aware camera and two movement models.
+- 244 unit and integration tests, 19 browser tests, a production build, and an
+  automated check that no developer code reaches it.
 
 ## What M0 does not contain
 
@@ -54,7 +58,10 @@ Two documents contain decisions that only the project owner can make.
 | Document | What it asks |
 |---|---|
 | [`docs/architecture/WORLD_SCALE_FEASIBILITY.md`](docs/architecture/WORLD_SCALE_FEASIBILITY.md) | A literal 1,000,000 km takes 2.9 years at prototype running speed. Finishing in a day needs roughly Mach 30, at which an 11 m road is about six pixels wide when you need to react to it. Four options; one recommendation; your call. |
-| [`docs/art/CHARACTER_RENDERING_FEASIBILITY.md`](docs/art/CHARACTER_RENDERING_FEASIBILITY.md) | How Goku should be rendered. The recommended option needs a rigged 3D model, which neither agent on this project can produce. |
+| [`docs/art/CHARACTER_RENDERING_FEASIBILITY.md`](docs/art/CHARACTER_RENDERING_FEASIBILITY.md) | How Goku should be rendered. A working directional-sprite experiment now exists; the direction count, camera depression angle and download budget are waiting on you. |
+| [`docs/milestones/M01.md`](docs/milestones/M01.md) | M0.1: four review findings, five defects fixed, ten speed fixtures, and the one new blocker — **the generated route passes through itself about 6,000 times.** |
+
+Then play it: [`docs/playtests/M01_HIGH_SPEED_VALIDATION.md`](docs/playtests/M01_HIGH_SPEED_VALIDATION.md).
 
 Twelve further open design decisions: [`docs/design/GAME_DESIGN.md`](docs/design/GAME_DESIGN.md) §10.
 
@@ -69,7 +76,10 @@ docs/architecture/ARCHITECTURE.md                systems, coordinates, collision
 docs/architecture/WORLD_SCALE_FEASIBILITY.md     what 1,000,000 km actually costs
 docs/architecture/decisions/ADR-*.md             consequential technical decisions
 docs/art/CHARACTER_RENDERING_FEASIBILITY.md      sprite vs rigged 3D vs hybrid
+docs/architecture/HIGH_SPEED_MOVEMENT.md         movement models, substepping, collision tiers, fixture geometry
 docs/milestones/M0.md                            objectives, deliverables, acceptance matrix, defects
+docs/milestones/M01.md                           M0.1 review findings, defects, acceptance matrix
+docs/playtests/M01_HIGH_SPEED_VALIDATION.md      how to drive the ten speed fixtures
 docs/playtests/M0_HUMAN_VALIDATION.md            how to play it and what to report
 docs/evidence/                                   generated reports and screenshots
 ```
@@ -88,6 +98,10 @@ docs/evidence/                                   generated reports and screensho
 | `npm run verify` | format, lint, type-check, test, build |
 | `npm run report:precision` | regenerate `docs/evidence/precision-report.txt` |
 | `npm run report:generation` | regenerate `docs/evidence/generation-benchmark.txt` |
+| `npm run report:fixtures` | regenerate the speed fixture geometry tables |
+| `npm run report:topology` | route self-intersection experiment |
+| `npm run report:drift` | full-route accumulation drift (~50 s) |
+| `npm run check:production` | assert no developer code in a production build |
 | `npm run find:seed` | re-derive the default world seed from its criteria |
 
 A specific stretch of road can be reproduced with `?seed=snake-way-0003`.

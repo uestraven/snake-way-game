@@ -5,6 +5,13 @@
  * Division of responsibility: everything the simulation needs is computed from
  * fixed steps and the input snapshot. The render loop may run at any rate; it
  * only decides how often `FixedTimestepLoop.advance` is called.
+ *
+ * Developer-tools isolation (M0.1 §11): the developer panel, the speed
+ * fixtures and the `window.__snakeWay` debug bridge are all behind
+ * `DEVTOOLS_ENABLED`, which a production build replaces with a literal
+ * `false`. The developer module is reached through a DYNAMIC import inside
+ * that branch, so the bundler drops it entirely rather than merely never
+ * calling it. `npm run check:production` asserts that.
  */
 
 import {
@@ -16,7 +23,7 @@ import {
 import { FixedTimestepLoop } from './core/GameLoop.js';
 import { InputManager } from './core/InputManager.js';
 import { Simulation } from './core/Simulation.js';
-import { DevPanel } from './devtools/DevPanel.js';
+import { DEVTOOLS_ENABLED } from './devtools/devtoolsEnabled.js';
 import { Renderer } from './rendering/Renderer.js';
 import { Hud } from './ui/Hud.js';
 
@@ -50,7 +57,8 @@ function boot(): void {
     throw new Error('Expected #viewport, #overlay and #pause-overlay in the document');
   }
 
-  let config: GameConfig = cloneConfig(DEFAULT_CONFIG);
+  const baseConfig: GameConfig = cloneConfig(DEFAULT_CONFIG);
+  let config: GameConfig = baseConfig;
   const simulation = new Simulation(resolveSeed(), config);
 
   let renderer: Renderer;
@@ -82,24 +90,39 @@ function boot(): void {
   });
   const detachInput = input.attach(window);
 
-  const devPanel = new DevPanel({
-    simulation,
-    renderer,
-    container: overlay,
-    getConfig: () => config,
-    setConfig: (next) => {
-      config = next;
-      simulation.config = next;
-      renderer.setConfig(next);
-    },
-  });
+  const applyConfig = (next: GameConfig): void => {
+    config = next;
+    simulation.config = next;
+    renderer.setConfig(next);
+  };
 
-  window.addEventListener('keydown', (event) => {
-    if (event.code === 'F1') {
-      event.preventDefault();
-      devPanel.toggle();
-    }
-  });
+  /** Set by the developer panel when a speed fixture is active. */
+  let fixtureLabel: string | null = null;
+  let refreshDevPanel: () => void = () => undefined;
+
+  if (DEVTOOLS_ENABLED) {
+    void (async () => {
+      const { DevPanel } = await import('./devtools/DevPanel.js');
+      const devPanel = new DevPanel({
+        simulation,
+        renderer,
+        container: overlay,
+        baseConfig,
+        getConfig: () => config,
+        setConfig: applyConfig,
+        setFixtureLabel: (label) => {
+          fixtureLabel = label;
+        },
+      });
+      refreshDevPanel = () => devPanel.refresh();
+      window.addEventListener('keydown', (event) => {
+        if (event.code === 'F1') {
+          event.preventDefault();
+          devPanel.toggle();
+        }
+      });
+    })();
+  }
 
   window.addEventListener('resize', () => renderer.resize());
 
@@ -147,49 +170,62 @@ function boot(): void {
         paused: loop.isPaused,
         inputClearedCount: input.inputClearedCount,
         lastInputClearReason: input.lastInputClearReason,
+        cameraSettings: renderer.cameraSettings,
+        fixtureLabel,
+        spriteDiagnostics: renderer.spriteDiagnostics,
       });
-      devPanel.refresh();
+      refreshDevPanel();
     }
 
     requestAnimationFrame(frame);
   };
 
-  globalThis.__snakeWay = {
-    simulation,
-    renderer,
-    loop,
-    input,
-    getConfig: () => config,
-    isPaused: () => loop.isPaused,
-    setPaused,
-    snapshot: () => ({
-      tick: simulation.state.tick,
-      paused: loop.isPaused,
-      movementState: simulation.state.player.movementState,
-      speedMetresPerSecond: simulation.state.player.speedMetresPerSecond,
-      stationMetres: simulation.state.player.stationMetres,
-      lateralMetres: simulation.state.player.lateralMetres,
-      heightMetres: simulation.state.player.heightMetres,
-      grounded: simulation.state.player.grounded,
-      routePositionMetres: simulation.state.distances.routePositionMetres,
-      actualMovementMetres: simulation.state.distances.actualMovementMetres,
-      lifetimeRunningMetres: simulation.state.distances.lifetimeRunningMetres,
-      furthestRoutePositionMetres: simulation.state.distances.furthestRoutePositionMetres,
-      attemptNumber: simulation.state.attemptNumber,
-      fallCount: simulation.state.fallCount,
-      resetCount: simulation.resetCount,
-      rebaseCount: simulation.floatingOrigin.rebaseCount,
-      anchorChunkIndex: simulation.floatingOrigin.anchorChunkIndex,
-      totalSteps: loop.stats.totalSteps,
-      inputClearedCount: input.inputClearedCount,
-      worldSeed: simulation.route.worldSeed,
-      localPosition: {
-        x: simulation.currentPose.x,
-        y: simulation.currentPose.y,
-        z: simulation.currentPose.z,
-      },
-    }),
-  };
+  if (DEVTOOLS_ENABLED) {
+    globalThis.__snakeWay = {
+      simulation,
+      renderer,
+      loop,
+      input,
+      getConfig: () => config,
+      isPaused: () => loop.isPaused,
+      setPaused,
+      snapshot: () => ({
+        tick: simulation.state.tick,
+        paused: loop.isPaused,
+        movementState: simulation.state.player.movementState,
+        speedMetresPerSecond: simulation.state.player.speedMetresPerSecond,
+        stationMetres: simulation.state.player.stationMetres,
+        lateralMetres: simulation.state.player.lateralMetres,
+        heightMetres: simulation.state.player.heightMetres,
+        grounded: simulation.state.player.grounded,
+        routePositionMetres: simulation.state.distances.routePositionMetres,
+        actualMovementMetres: simulation.state.distances.actualMovementMetres,
+        lifetimeRunningMetres: simulation.state.distances.lifetimeRunningMetres,
+        furthestRoutePositionMetres: simulation.state.distances.furthestRoutePositionMetres,
+        attemptNumber: simulation.state.attemptNumber,
+        fallCount: simulation.state.fallCount,
+        resetCount: simulation.resetCount,
+        rebaseCount: simulation.floatingOrigin.rebaseCount,
+        anchorChunkIndex: simulation.floatingOrigin.anchorChunkIndex,
+        totalSteps: loop.stats.totalSteps,
+        substeps: simulation.lastSubstepCount,
+        inputClearedCount: input.inputClearedCount,
+        worldSeed: simulation.route.worldSeed,
+        routeLabel: simulation.route.label,
+        routeLengthMetres: simulation.route.lengthMetres,
+        halfWidthMetres: simulation.route.halfWidthAtStation(simulation.state.player.stationMetres),
+        runSpeedMetresPerSecond: config.movement.runSpeedMetresPerSecond,
+        cameraLookAheadMetres: renderer.cameraSettings.lookAheadMetres,
+        cameraFarPlaneMetres: renderer.cameraSettings.farPlaneMetres,
+        spriteDirectionCount: renderer.spriteDiagnostics?.directionCount ?? null,
+        localPosition: {
+          x: simulation.currentPose.x,
+          y: simulation.currentPose.y,
+          z: simulation.currentPose.z,
+        },
+      }),
+    };
+  }
 
   window.addEventListener('beforeunload', () => {
     detachInput();

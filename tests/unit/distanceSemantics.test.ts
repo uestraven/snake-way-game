@@ -77,7 +77,9 @@ describe('backward route progression', () => {
 describe('lateral movement does not create false forward progress', () => {
   it('produces exactly zero route progress when facing exactly sideways', () => {
     const state = createGameState();
-    state.player.headingOffsetRadians = Math.PI / 2;
+    // -90 degrees of heading offset points along the road's +lateral (right)
+    // direction, because the lateral velocity is -speed * sin(headingOffset).
+    state.player.headingOffsetRadians = -Math.PI / 2;
     state.player.speedMetresPerSecond = config.movement.walkSpeedMetresPerSecond;
     // Three steps only, so the character stays on the road.
     drive({
@@ -93,7 +95,7 @@ describe('lateral movement does not create false forward progress', () => {
 
   it('walking the full width of the road yields negligible route progress', () => {
     const state = createGameState();
-    state.player.headingOffsetRadians = Math.PI / 2;
+    state.player.headingOffsetRadians = -Math.PI / 2;
     const road = syntheticRoad({ curvaturePerMetre: 0, halfWidthMetres: 5.5 });
     drive({ road, snapshot: input({ forward: true }), seconds: 2, state });
     expect(Math.abs(state.player.stationMetres)).toBeLessThan(1e-9);

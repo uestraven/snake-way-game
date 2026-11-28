@@ -142,4 +142,88 @@ test.describe('visual evidence', () => {
     await page.waitForTimeout(800);
     await shoot(page, '10-station-999999km');
   });
+
+  // -------------------------------------------------------------------------
+  // M0.1 evidence
+  // -------------------------------------------------------------------------
+  test('captures the speed fixture screenshots', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.keyboard.press('F1');
+
+    /** Loads a fixture, drives it for a while, and shoots it at speed. */
+    const shootFixture = async (
+      fixture: string,
+      preset: 'narrow' | 'balanced' | 'broad',
+      name: string,
+      driveMs: number,
+    ): Promise<void> => {
+      await page.getByTestId(`dev-preset-${preset}`).click();
+      await page.getByTestId(`dev-fixture-${fixture}`).click();
+      await page.waitForTimeout(300);
+      await page.keyboard.down('w');
+      await page.keyboard.down('Shift');
+      await page.waitForTimeout(driveMs);
+      await shoot(page, name);
+      await page.keyboard.up('Shift');
+      await page.keyboard.up('w');
+      await page.waitForTimeout(200);
+    };
+
+    // The fixture geometry readout, before driving anywhere.
+    await page.getByTestId('dev-preset-balanced').click();
+    await page.getByTestId('dev-fixture-F07').click();
+    await expect(page.getByTestId('dev-fixture-geometry')).toContainText('F07');
+    await shoot(page, '11-fixture-geometry-readout');
+
+    await shootFixture('F02', 'balanced', '12-fixture-F02-100kmh', 2500);
+    await shootFixture('F04', 'balanced', '13-fixture-F04-1000kmh', 3000);
+    await shootFixture('F07', 'balanced', '14-fixture-F07-10000kmh', 3000);
+    await shootFixture('F10', 'balanced', '15-fixture-F10-100000kmh', 3000);
+    await shootFixture('F10', 'broad', '16-fixture-F10-broad-preset', 3000);
+
+    // The sprite experiment, at a speed where the character is visible.
+    await page.getByTestId('dev-preset-balanced').click();
+    await page.getByTestId('dev-fixture-F02').click();
+    await page.waitForTimeout(300);
+    // The sprite experiment is a dynamically imported chunk, so enabling it
+    // requires a fetch. Under software rendering on a loaded machine that can
+    // take a while, so the click is retried rather than waited on once.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const enabled = await page.evaluate(
+        () => (window.__snakeWay?.snapshot().spriteDirectionCount ?? 0) > 0,
+      );
+      if (enabled) {
+        break;
+      }
+      await page.getByTestId('dev-toggle-sprite').click();
+      await page.waitForTimeout(1500);
+    }
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().spriteDirectionCount ?? 0) > 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+    // A short steer burst only, so the character is still on the road and the
+    // billboard is shown grounded with a non-zero heading offset.
+    await page.keyboard.down('w');
+    await page.waitForTimeout(900);
+    await page.keyboard.down('d');
+    await page.waitForTimeout(250);
+    await page.keyboard.up('d');
+    await page.waitForTimeout(150);
+    await shoot(page, '17-sprite-experiment-16-directions');
+    await page.keyboard.up('w');
+
+    // Collision boundary on a wide fixture, to show the edge test at scale.
+    await page.getByTestId('dev-toggle-sprite').click();
+    await page.waitForTimeout(200);
+    await page.getByTestId('dev-toggle-sprite').click();
+    await page.waitForTimeout(200);
+    await page.getByTestId('dev-fixture-F09').click();
+    await page.getByTestId('dev-toggle-collision').click();
+    await page.getByTestId('dev-toggle-centreline').click();
+    await page.waitForTimeout(400);
+    await shoot(page, '18-fixture-F09-collision-boundary');
+  });
 });

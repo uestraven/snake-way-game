@@ -26,6 +26,15 @@ export interface Snapshot {
   inputClearedCount: number;
   worldSeed: string;
   localPosition: { x: number; y: number; z: number };
+  // M0.1 additions.
+  substeps: number;
+  routeLabel: string;
+  routeLengthMetres: number;
+  halfWidthMetres: number;
+  runSpeedMetresPerSecond: number;
+  cameraLookAheadMetres: number;
+  cameraFarPlaneMetres: number;
+  spriteDirectionCount: number | null;
 }
 
 declare global {

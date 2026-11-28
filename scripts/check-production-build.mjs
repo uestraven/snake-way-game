@@ -1,0 +1,117 @@
+/**
+ * Asserts that a production build contains no developer-only code (M0.1 §11).
+ *
+ * Builds into a throwaway directory WITHOUT `VITE_ENABLE_DEVTOOLS`, then
+ * searches every emitted asset for symbols that only exist in developer
+ * modules. If any survives, the build is leaking the developer panel, the
+ * speed fixtures or the debug bridge.
+ *
+ *   npm run check:production
+ */
+
+import { execFileSync } from 'node:child_process';
+import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const OUT_DIR = 'dist-production-check';
+
+/**
+ * Strings that must not appear in a production bundle. Each is unique to a
+ * developer module and would not plausibly appear otherwise.
+ */
+const FORBIDDEN = [
+  '__snakeWay',
+  'DEVELOPER TOOLS',
+  'dev-panel',
+  'dev-fixture-',
+  'dev-jump-',
+  'dev-toggle-',
+  'Run precision probe',
+  'speed fixtures (experimental',
+  'Return to the real route',
+  'sprite-experiment',
+  'Narrow and demanding',
+  'stress experiment',
+];
+
+/** Strings that MUST appear, so a trivially broken build cannot pass. */
+const REQUIRED = ['SNAKE WAY', 'route position'];
+
+function collectFiles(directory) {
+  const found = [];
+  for (const entry of readdirSync(directory)) {
+    const full = join(directory, entry);
+    if (statSync(full).isDirectory()) {
+      found.push(...collectFiles(full));
+    } else {
+      found.push(full);
+    }
+  }
+  return found;
+}
+
+rmSync(OUT_DIR, { recursive: true, force: true });
+
+console.log(`Building production bundle into ${OUT_DIR} (devtools flag unset)...`);
+execFileSync(
+  process.platform === 'win32' ? 'npx.cmd' : 'npx',
+  ['vite', 'build', '--outDir', OUT_DIR, '--emptyOutDir'],
+  {
+    stdio: 'inherit',
+    env: { ...process.env, VITE_ENABLE_DEVTOOLS: '' },
+  },
+);
+
+const files = collectFiles(resolve(OUT_DIR)).filter((file) =>
+  /\.(js|mjs|css|html|map)$/.test(file),
+);
+if (files.length === 0) {
+  console.error('No build output found.');
+  process.exit(1);
+}
+
+// Source maps would contain the original source text of anything that was
+// bundled, so they are checked too — but only the non-map assets can prove
+// absence of code. Both are reported.
+const failures = [];
+const seenRequired = new Set();
+
+for (const file of files) {
+  const text = readFileSync(file, 'utf8');
+  for (const needle of FORBIDDEN) {
+    if (text.includes(needle)) {
+      failures.push(`${file}: contains "${needle}"`);
+    }
+  }
+  for (const needle of REQUIRED) {
+    if (text.includes(needle)) {
+      seenRequired.add(needle);
+    }
+  }
+}
+
+for (const needle of REQUIRED) {
+  if (!seenRequired.has(needle)) {
+    failures.push(`no asset contains the required string "${needle}" — build looks broken`);
+  }
+}
+
+const totalBytes = files
+  .filter((file) => !file.endsWith('.map'))
+  .reduce((sum, file) => sum + statSync(file).size, 0);
+
+rmSync(OUT_DIR, { recursive: true, force: true });
+
+if (failures.length > 0) {
+  console.error('\nPRODUCTION BUILD CHECK FAILED:');
+  for (const failure of failures) {
+    console.error(`  - ${failure}`);
+  }
+  process.exit(1);
+}
+
+console.log(
+  `\nPRODUCTION BUILD CHECK PASSED: ${files.length} assets, ${(totalBytes / 1024).toFixed(
+    1,
+  )} kB excluding source maps, no developer symbols found.`,
+);
