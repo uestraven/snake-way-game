@@ -46,6 +46,10 @@ lines.push('');
 lines.push('Per-station measurements');
 lines.push(formatPrecisionProbe(rows));
 lines.push('');
+lines.push('The accum drift column is measured at the configured run speed, which is currently');
+lines.push('30 m/s = 0.5 m per step and therefore drifts by exactly zero. See the accumulation');
+lines.push('section below for why that is a property of the step size, not of the accumulator.');
+lines.push('');
 
 lines.push('Interpretation');
 lines.push('--------------');
@@ -72,19 +76,61 @@ if (far !== undefined) {
 }
 lines.push('');
 
-lines.push('Step accumulation over longer horizons (station 999,999 km, run speed, 60 Hz)');
+/*
+ * Accumulation drift depends on the STEP SIZE, not just on the horizon, and
+ * the dependency is violent: a step that is exactly representable in binary
+ * accumulates with no error at all, so reporting a single step size can
+ * understate the problem to exactly zero.
+ *
+ * The M0.2 run speed of 30 m/s at 60 Hz is 0.5 m per step, which is a power of
+ * two and therefore exact. Quoting only that figure would claim this
+ * accumulator is perfect. It is not; it is lucky. The same trap made a unit
+ * assertion in `stationAccumulation.test.ts` vacuous (M02 section 11).
+ */
+lines.push('Step accumulation over longer horizons (station 999,999 km, 60 Hz)');
+lines.push('');
 const station = 999_999_000;
-const step =
-  DEFAULT_CONFIG.movement.runSpeedMetresPerSecond / DEFAULT_CONFIG.simulation.fixedStepHz;
-for (const hours of [1, 24, 24 * 30]) {
-  const steps = Math.round(hours * 3600 * DEFAULT_CONFIG.simulation.fixedStepHz);
-  const result = measureAccumulation(station, step, steps);
+const stepHz = DEFAULT_CONFIG.simulation.fixedStepHz;
+const speeds: readonly { readonly speed: number; readonly note: string }[] = [
+  { speed: DEFAULT_CONFIG.movement.walkSpeedMetresPerSecond, note: 'M0.2 walk' },
+  { speed: DEFAULT_CONFIG.movement.runSpeedMetresPerSecond, note: 'M0.2 run' },
+  { speed: 11, note: 'M0/M0.1 run' },
+  { speed: 60, note: 'early trained run' },
+  { speed: 300, note: 'high speed' },
+];
+for (const { speed, note } of speeds) {
+  const step = speed / stepHz;
+  // Zero drift happens when the step is a dyadic rational whose binary
+  // expansion is short enough that every partial sum stays representable at
+  // ~1e9 m. 0.5 m, 1 m and 5 m all are; 8/60 and 11/60 m are not.
+  const exact = Number.isInteger(step * 2 ** 20);
   lines.push(
-    `  ${String(hours).padStart(4)} h  ${String(steps).padStart(12)} steps  drift ${result.driftMetres.toExponential(
-      3,
-    )} m  (relative ${(result.driftMetres / Math.max(1, steps * step)).toExponential(3)})`,
+    `  ${String(speed).padStart(4)} m/s  step ${step
+      .toFixed(6)
+      .padStart(10)} m  (${note}${exact ? ', binary-exact' : ''})`,
   );
+  for (const hours of [1, 24, 24 * 30]) {
+    const steps = Math.round(hours * 3600 * stepHz);
+    const result = measureAccumulation(station, step, steps);
+    lines.push(
+      `    ${String(hours).padStart(4)} h  ${String(steps).padStart(12)} steps  drift ${result.driftMetres.toExponential(
+        3,
+      )} m  (relative ${(result.driftMetres / Math.max(1, steps * step)).toExponential(3)})`,
+    );
+  }
+  lines.push('');
 }
+lines.push('A drift of exactly zero means the step size happens to be exactly representable');
+lines.push('in binary, NOT that the accumulator is error-free. 30 m/s at 60 Hz is 0.5 m per');
+lines.push('step and 60 m/s is 1 m, both exact; 8 m/s is 0.13333... m and the old 11 m/s run');
+lines.push('speed was 0.18333... m, neither of which is. Those two are the honest figures:');
+lines.push('1.2 m of drift over 720 hours at walking pace, 8.7 m at the old run speed.');
+lines.push('');
+lines.push('The simulation applies compensated (Kahan) summation for exactly this reason.');
+lines.push('Speed is a gameplay parameter -- it changes with the progression curve and with');
+lines.push('any developer speed selection -- so the step size cannot be relied on to stay');
+lines.push('lucky, and a precision claim that rests on 30/60 being 0.5 is not a claim about');
+lines.push('the accumulator at all.');
 lines.push('');
 
 lines.push('Float ULP reference (metres)');

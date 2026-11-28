@@ -9,11 +9,15 @@ render window         -1 .. +2 chunks
 
 Per-station measurements
 station(km)     chunk   f64 ulp(m)  f32 ulp(m)  local max(m)  local f32 ulp(m)  accum drift(m)
-0                   0   4.941e-324   1.401e-45        1916.5          1.221e-4        8.715e-8
-100,000         50000     1.490e-8    8.000e+0        2824.8          2.441e-4        8.583e-4
-500,000        250000     5.960e-8    3.200e+1        4232.0          4.883e-4        8.583e-4
-999,999        499999     1.192e-7    6.400e+1         915.5          6.104e-5        1.202e-2
-1,000,000      499999     1.192e-7    6.400e+1         915.5          6.104e-5        1.202e-2
+0                   0   4.941e-324   1.401e-45        1916.5          1.221e-4        0.000e+0
+100,000         50000     1.490e-8    8.000e+0        2824.8          2.441e-4        0.000e+0
+500,000        250000     5.960e-8    3.200e+1        4232.0          4.883e-4        0.000e+0
+999,999        499999     1.192e-7    6.400e+1         915.5          6.104e-5        0.000e+0
+1,000,000      499999     1.192e-7    6.400e+1         915.5          6.104e-5        0.000e+0
+
+The accum drift column is measured at the configured run speed, which is currently
+30 m/s = 0.5 m per step and therefore drifts by exactly zero. See the accumulation
+section below for why that is a property of the step size, not of the accumulator.
 
 Interpretation
 --------------
@@ -22,10 +26,44 @@ but only 64.0 m in Float32. A character is ~1.75 m tall, so the station value ca
 be handed to the GPU directly. After rebasing, the largest rendered coordinate is
 915.5 m, where Float32 resolves 6.104e-5 m — about 0.06 mm.
 
-Step accumulation over longer horizons (station 999,999 km, run speed, 60 Hz)
-     1 h        216000 steps  drift 1.202e-2 m  (relative 3.034e-7)
-    24 h       5184000 steps  drift 2.884e-1 m  (relative 3.034e-7)
-   720 h     155520000 steps  drift 8.652e+0 m  (relative 3.034e-7)
+Step accumulation over longer horizons (station 999,999 km, 60 Hz)
+
+     8 m/s  step   0.133333 m  (M0.2 walk)
+       1 h        216000 steps  drift 1.717e-3 m  (relative 5.960e-8)
+      24 h       5184000 steps  drift 4.120e-2 m  (relative 5.960e-8)
+     720 h     155520000 steps  drift 1.236e+0 m  (relative 5.960e-8)
+
+    30 m/s  step   0.500000 m  (M0.2 run, binary-exact)
+       1 h        216000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+      24 h       5184000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+     720 h     155520000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+
+    11 m/s  step   0.183333 m  (M0/M0.1 run)
+       1 h        216000 steps  drift 1.202e-2 m  (relative 3.034e-7)
+      24 h       5184000 steps  drift 2.884e-1 m  (relative 3.034e-7)
+     720 h     155520000 steps  drift 8.652e+0 m  (relative 3.034e-7)
+
+    60 m/s  step   1.000000 m  (early trained run, binary-exact)
+       1 h        216000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+      24 h       5184000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+     720 h     155520000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+
+   300 m/s  step   5.000000 m  (high speed, binary-exact)
+       1 h        216000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+      24 h       5184000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+     720 h     155520000 steps  drift 0.000e+0 m  (relative 0.000e+0)
+
+A drift of exactly zero means the step size happens to be exactly representable
+in binary, NOT that the accumulator is error-free. 30 m/s at 60 Hz is 0.5 m per
+step and 60 m/s is 1 m, both exact; 8 m/s is 0.13333... m and the old 11 m/s run
+speed was 0.18333... m, neither of which is. Those two are the honest figures:
+1.2 m of drift over 720 hours at walking pace, 8.7 m at the old run speed.
+
+The simulation applies compensated (Kahan) summation for exactly this reason.
+Speed is a gameplay parameter -- it changes with the progression curve and with
+any developer speed selection -- so the step size cannot be relied on to stay
+lucky, and a precision claim that rests on 30/60 being 0.5 is not a claim about
+the accumulator at all.
 
 Float ULP reference (metres)
   at     1e+0 m:  f64   2.220e-16   f32    1.192e-7
