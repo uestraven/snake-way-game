@@ -65,7 +65,20 @@ export function syntheticWorld(options: SyntheticWorldOptions = {}): PhysicsWorl
 
   const clamp = (station: number): number => Math.min(length, Math.max(0, station));
 
-  /** Analytic nearest-station guess, then a local scan to refine it. */
+  /**
+   * Nearest station on the centreline.
+   *
+   * For a constant-curvature road the projection is closed form: the nearest
+   * point on a circle to any point is the one on the ray from the centre, so
+   * the `atan2` below is the exact answer, not an approximation. The refine
+   * pass exists only to absorb floating-point error in that evaluation and at
+   * the clamped ends of the road, so a fixed +/- 2 m window at 5 cm is
+   * sufficient and, unlike a window scaled to the half-width, its cost does
+   * not depend on the road's width. (The earlier version scanned
+   * +/- 3 * halfWidth at 25 cm, which on a 48.5 m half-width meant 1,164
+   * centreline evaluations per query -- about 60 million in one test, and 3.7 s
+   * of a 5 s timeout.)
+   */
   const nearestStation = (point: Vector3Like): number => {
     let guess: number;
     if (curvature === 0) {
@@ -76,10 +89,15 @@ export function syntheticWorld(options: SyntheticWorldOptions = {}): PhysicsWorl
     }
     guess = clamp(guess);
 
-    const window = Math.max(10, halfWidthAt(guess) * 3);
+    const refineWindowMetres = 2;
+    const refineStepMetres = 0.05;
     let best = guess;
     let bestDistance = Number.POSITIVE_INFINITY;
-    for (let offset = -window; offset <= window; offset += 0.25) {
+    for (
+      let offset = -refineWindowMetres;
+      offset <= refineWindowMetres;
+      offset += refineStepMetres
+    ) {
       const station = clamp(guess + offset);
       const sample = syntheticCentreline(station, curvature);
       const d = Math.hypot(point.x - sample.position.x, point.z - sample.position.z);

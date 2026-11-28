@@ -259,10 +259,14 @@ describe('airborne movement and landing', () => {
 });
 
 describe('curvature and route progression at extreme speed', () => {
-  it('never drives route position backward while forward is held', () => {
-    // Regression for the inverted Frenet factor. With `1 - lateral*k` a large
-    // lateral excursion made the factor negative and route position ran
-    // backwards while the player held forward.
+  it('never drives route position backward while forward is held and grounded', () => {
+    // Monotonic route progress at the highest validated speed, on geometry
+    // that is actually traversable at that speed. The curvature matters: the
+    // road turns under the player at `k * stationDelta` radians per step, so
+    // at 27,778 m/s a 95 m radius sweeps 4.9 rad in a single step and the
+    // character is pointed across the road before anything can be measured.
+    // A 20 km radius sweeps 0.023 rad/step, which is the regime the M0.1
+    // "broad" preset exists for.
     const base = cloneConfig(DEFAULT_CONFIG);
     const config = {
       ...base,
@@ -275,17 +279,62 @@ describe('curvature and route progression at extreme speed', () => {
     };
     const state = createGameState();
     state.player.speedMetresPerSecond = 27_778;
-    state.player.headingOffsetRadians = -0.4;
-    const road = roadWith({ halfWidth: () => 48.5, curvature: 1 / 95 });
+    const road = roadWith({ halfWidth: () => 500, curvature: 1 / 20_000 });
     const intent = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
 
     let previous = state.player.stationMetres;
-    for (let i = 0; i < 400; i += 1) {
+    let groundedSteps = 0;
+    for (let i = 0; i < 120 && state.player.grounded; i += 1) {
       stepPlayer(state, road, intent, config, FIXED_STEP);
+      if (!state.player.grounded) break;
+      groundedSteps += 1;
       expect(state.player.stationMetres).toBeGreaterThanOrEqual(previous);
       expect(Number.isFinite(state.player.stationMetres)).toBe(true);
       previous = state.player.stationMetres;
     }
+
+    // The assertions above prove nothing unless they ran on the GROUNDED
+    // integrator. Airborne motion freezes the station (ADR-0007), so a
+    // monotonicity assertion is trivially satisfied in flight -- which is
+    // exactly what the previous version of this test was doing for all 400 of
+    // its steps, at a cost of 3.7 s against a 5 s timeout.
+    //
+    // Eight steps is the honest ceiling here, not a weak assertion. With no
+    // steering input the road turns away at 0.023 rad/step, so after n steps
+    // the heading offset is 0.023n and the lateral rate is 27,778*sin(0.023n);
+    // the accumulated lateral offset is therefore about 5.3n^2 metres, which
+    // reaches this road's 500 m half-width at n = 10. Nothing stays grounded
+    // on any sane road for long at Mach 80 -- that is the same finding as
+    // "27,778 m/s is a fixture regime, not a gameplay one" (M02 section 14).
+    expect(groundedSteps).toBeGreaterThanOrEqual(8);
+    // Over real distance, not a few centimetres: 8 steps at 27,778 m/s is 3.7 km.
+    expect(state.player.stationMetres).toBeGreaterThan(3_000);
+  });
+
+  it('clamps the Frenet factor so even a degenerate lateral offset advances', () => {
+    // D-10 proper. The inverted factor `1 - lateral*k` goes negative only when
+    // `lateral * k > 1`, i.e. when the lateral offset exceeds the radius of
+    // curvature. That cannot happen on a sane road -- it needs a road WIDER
+    // than its own turning radius, whose inside edge folds through the centre
+    // of curvature -- so the regime is reached here by construction rather
+    // than by driving into it. The clamp `max(0.25, factor)` is what keeps
+    // route progress positive in that degenerate configuration; the factor's
+    // SIGN is pinned separately by the ratio test below.
+    const config = cloneConfig(DEFAULT_CONFIG);
+    const curvature = 1 / 95;
+    const lateralMetres = 300; // lateral * k = 3.16, so `1 - lateral*k` = -2.16
+    const state = createGameState();
+    state.player.speedMetresPerSecond = config.movement.runSpeedMetresPerSecond;
+    state.player.lateralMetres = lateralMetres;
+    expect(lateralMetres * curvature).toBeGreaterThan(1);
+
+    const road = roadWith({ halfWidth: () => 500, curvature });
+    const intent = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
+
+    const before = state.player.stationMetres;
+    stepPlayer(state, road, intent, config, FIXED_STEP);
+    expect(state.player.grounded).toBe(true);
+    expect(state.player.stationMetres).toBeGreaterThan(before);
   });
 
   it('makes the outside of a curve longer than the centreline, not shorter', () => {
