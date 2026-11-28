@@ -13,7 +13,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
+import {
+  cloneConfig,
+  DEFAULT_CONFIG,
+  DEFAULT_WORLD_SEED,
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+} from '../../src/config/GameConfig.js';
 import { EMPTY_INPUT, type InputSnapshot } from '../../src/core/InputManager.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { buildTestWorld } from '../../src/devtools/JumpTestWorld.js';
@@ -750,17 +755,39 @@ describe('developer speed configuration', () => {
     }
   });
 
-  it('lets progression carry the speed past 60 m/s without touching the config', () => {
+  it('lets progression carry the speed past 60 m/s, up to the production cap', () => {
+    // M0.2 asserted this reached 150 m/s. M1 caps normal gameplay at 100 m/s
+    // (owner decision, section 2), so the assertion now pins BOTH ends: the
+    // curve must still carry the player well past the 60 m/s they enjoyed, and
+    // it must stop exactly at the cap however much experience is granted.
     const base = cloneConfig(DEFAULT_CONFIG);
     const simulation = new Simulation('straight', base, straightWorld());
-    simulation.state.progression.experienceMetres = experienceForMaxRunSpeed(150, base.progression);
+    simulation.state.progression.experienceMetres = experienceForMaxRunSpeed(
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+      base.progression,
+    );
     stepFor(simulation, held({ forward: true, run: true }), 900);
-    expect(simulation.state.progression.maxRunSpeedMetresPerSecond).toBeGreaterThan(140);
-    expect(simulation.state.player.speedMetresPerSecond).toBeGreaterThan(100);
+    expect(simulation.state.progression.maxRunSpeedMetresPerSecond).toBe(
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+    );
+    expect(simulation.state.player.speedMetresPerSecond).toBeGreaterThan(99);
+    expect(simulation.state.player.speedMetresPerSecond).toBeLessThanOrEqual(
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND + 1e-9,
+    );
     // The configured value is untouched: progression is an override, not a
     // mutation.
     expect(simulation.config.movement.runSpeedMetresPerSecond).toBe(
       base.movement.runSpeedMetresPerSecond,
+    );
+  });
+
+  it('cannot be carried above the cap by an absurd amount of experience', () => {
+    const base = cloneConfig(DEFAULT_CONFIG);
+    const simulation = new Simulation('straight', base, straightWorld());
+    simulation.state.progression.experienceMetres = 1e15;
+    stepFor(simulation, held({ forward: true, run: true }), 900);
+    expect(simulation.state.progression.maxRunSpeedMetresPerSecond).toBe(
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
     );
   });
 });

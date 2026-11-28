@@ -16,6 +16,7 @@ import {
   DEFAULT_PROGRESSION,
   PROGRESSION_DISABLED,
   type ProgressionConfig,
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
 } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
 import {
@@ -23,6 +24,7 @@ import {
   experienceFromEligibleMetres,
   maxRunSpeedForExperience,
   progressTowardCap,
+  effectiveSpeedCeiling,
 } from '../../src/core/Progression.js';
 import { drive, input, syntheticWorld } from '../helpers/synthetic.js';
 
@@ -71,12 +73,46 @@ describe('the progression curve', () => {
     expect(progressTowardCap(1e15, DEFAULT_PROGRESSION)).toBe(1);
   });
 
-  it('inverts correctly', () => {
-    for (const target of [30, 45, 60, 120, 600]) {
+  it('inverts correctly below the production cap', () => {
+    // 120 and 600 m/s used to be in this list. They are now above the approved
+    // 100 m/s ceiling (M1 section 5), so the round trip cannot recover them --
+    // and must not. The clamping case is asserted separately below rather than
+    // dropped, because "the inverse stops inverting above the cap" is exactly
+    // the behaviour a future reader would otherwise find surprising.
+    for (const target of [30, 45, 60, 85, 100]) {
       const xp = experienceForMaxRunSpeed(target, DEFAULT_PROGRESSION);
       const speed = maxRunSpeedForExperience(xp, DEFAULT_PROGRESSION);
       expect(Math.abs(speed - target) / target).toBeLessThan(1e-9);
     }
+  });
+
+  it('clamps any target above the production cap to the cap', () => {
+    for (const target of [101, 150, 600, 27_778]) {
+      const xp = experienceForMaxRunSpeed(target, DEFAULT_PROGRESSION);
+      expect(maxRunSpeedForExperience(xp, DEFAULT_PROGRESSION)).toBe(
+        PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+      );
+    }
+  });
+
+  it('cannot be lifted above the cap by a larger configured maximum', () => {
+    // The cap is enforced in `effectiveSpeedCeiling`, not merely declared, so
+    // a configuration asking for 5,000 m/s still tops out at 100.
+    const greedy = { ...DEFAULT_PROGRESSION, maximumRunSpeedMetresPerSecond: 5_000 };
+    expect(effectiveSpeedCeiling(greedy)).toBe(PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND);
+    expect(maxRunSpeedForExperience(1e12, greedy)).toBe(PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND);
+  });
+
+  it('lets a declared developer experiment exceed the cap', () => {
+    // The only way past the cap, and it is named rather than numeric so the
+    // production build check can assert the configuration is absent.
+    const developer = {
+      ...DEFAULT_PROGRESSION,
+      maximumRunSpeedMetresPerSecond: 1_000,
+      developerExperimentAboveCap: true,
+    };
+    expect(effectiveSpeedCeiling(developer)).toBe(1_000);
+    expect(maxRunSpeedForExperience(1e12, developer)).toBe(1_000);
   });
 
   it('doubles the speed after three scales of experience, at exponent 0.5', () => {

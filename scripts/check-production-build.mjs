@@ -40,10 +40,22 @@ const FORBIDDEN = [
   'dev-progression-',
   'planet-debug-sphere',
   'not part of Snake Way',
+  // M1: the configurations that opt OUT of the production speed cap must not
+  // reach a production bundle. The cap's enforcement must, so the flag's own
+  // name is in REQUIRED below, not here.
+  'DEVELOPER (uncapped',
+  'above the 100 m/s production cap',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */
-const REQUIRED = ['SNAKE WAY', 'route position'];
+const REQUIRED = [
+  'SNAKE WAY',
+  'route position',
+  // The production speed cap is enforced in `effectiveSpeedCeiling`, which
+  // reads this flag. If the string is absent, the enforcement was eliminated
+  // and normal gameplay is no longer capped at 100 m/s.
+  'developerExperimentAboveCap',
+];
 
 function collectFiles(directory) {
   const found = [];

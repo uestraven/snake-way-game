@@ -24,17 +24,43 @@ export const ROUTE_LENGTH_METRES = ROUTE_LENGTH_KILOMETRES * 1000;
  * given seed. Saves recorded under an older version cannot be trusted to line
  * up with newly generated geometry.
  */
-export const WORLD_GENERATION_VERSION = 1;
+export const WORLD_GENERATION_VERSION = 2;
+
+/**
+ * Owner-approved maximum running speed for normal gameplay (M1 sections 2 and 5).
+ *
+ * This is a production decision, not a prototype guess: the owner played M0.2
+ * and reported that movement becomes unpredictable above 100 m/s and that
+ * 100 m/s is acceptable as the ceiling.
+ *
+ * It is enforced in `maxRunSpeedForExperience`, not merely declared here, so a
+ * progression configuration cannot raise the ceiling by setting a larger
+ * number. Exceeding it requires the explicit `developerExperimentAboveCap`
+ * flag, which only developer-only code sets and which the production build
+ * check greps for.
+ *
+ * At 100 m/s, 1,000,000 km of road is about 2,778 hours of active travel. That
+ * duration is the intended design, not an oversight: see
+ * `docs/architecture/WORLD_SCALE_FEASIBILITY.md`.
+ */
+export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 100;
 
 /**
  * Default universal world seed.
  *
  * Chosen by `scripts/find-seed.ts`, which searches for a seed whose opening
- * kilometres contain every geometry feature M0-E must demonstrate (a long
- * straight, a left sweep, a right sweep, a tight curve, and an elevation
- * change). The search is itself deterministic; see docs/milestones/M0.md.
+ * contains every geometry feature the demonstration needs (a long straight, a
+ * left sweep, a right sweep, a tight curve, and an elevation change). The
+ * search is itself deterministic.
+ *
+ * Re-derived for M1. The search window moved: the first 20 km is now the
+ * entrance reservation and is deliberately calm, so a seed can no longer be
+ * selected for what happens there. The window is the 60 km after it, and the
+ * first candidate satisfies it -- 9.5 km of straight, 22 curve alternations, a
+ * 36.9 m hairpin and a 4.9% grade. The M0 seed (`snake-way-0003`) was selected
+ * against the M0 generator and carries no meaning under this one.
  */
-export const DEFAULT_WORLD_SEED = 'snake-way-0003';
+export const DEFAULT_WORLD_SEED = 'snake-way-0001';
 
 export interface SimulationConfig {
   /** Authoritative simulation frequency. */
@@ -188,7 +214,13 @@ export interface ProgressionConfig {
   readonly label: string;
   /** Speed at zero experience. */
   readonly baseRunSpeedMetresPerSecond: number;
-  /** Hard ceiling on the prototype's achievable speed. */
+  /**
+   * Ceiling on achievable speed for this configuration.
+   *
+   * Clamped to `PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND` unless
+   * `developerExperimentAboveCap` is set, so a larger number here cannot
+   * raise the production ceiling on its own.
+   */
   readonly maximumRunSpeedMetresPerSecond: number;
   /** Experience, in metres, at which the multiplier reaches 2^exponent. */
   readonly experienceScaleMetres: number;
@@ -200,14 +232,29 @@ export interface ProgressionConfig {
    * feel the curve inside a short playtest. It is NOT balance.
    */
   readonly experienceGainMultiplier: number;
+  /**
+   * Opt out of the production speed cap. Developer-only.
+   *
+   * The M0.1 high-speed research fixtures (up to 27,778 m/s) still exist and
+   * still need to reach their target speeds. This flag is how they say so out
+   * loud. Normal gameplay never sets it, `DEFAULT_PROGRESSION` does not set
+   * it, and `scripts/check-production-build.mjs` asserts the string does not
+   * appear in a production bundle.
+   */
+  readonly developerExperimentAboveCap?: boolean;
 }
 
 /** Hypothesised normal pacing. Not approved balance. */
 export const DEFAULT_PROGRESSION: ProgressionConfig = {
   enabled: true,
-  label: 'normal (hypothesis)',
+  label: 'normal',
   baseRunSpeedMetresPerSecond: 30,
-  maximumRunSpeedMetresPerSecond: 1000,
+  maximumRunSpeedMetresPerSecond: PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  // Unchanged from M0.2 on purpose. M1 section 5 says to enforce the cap
+  // without silently changing the curve: 200 km still doubles nothing by
+  // itself, 600 km of running still reaches 60 m/s, and the curve now meets
+  // the 100 m/s ceiling at about 2,000 km instead of continuing to 1,000 m/s.
+  // Final progression timing is explicitly deferred to later balancing.
   experienceScaleMetres: 200_000,
   growthExponent: 0.5,
   experienceGainMultiplier: 1,
@@ -229,6 +276,21 @@ export const PROGRESSION_DISABLED: ProgressionConfig = {
   ...DEFAULT_PROGRESSION,
   enabled: false,
   label: 'disabled (fixed run speed)',
+};
+
+/**
+ * Developer-only progression that may exceed the production cap.
+ *
+ * This exists so that the M0.1 high-speed research fixtures keep working
+ * without weakening the cap for normal play, and so that the opt-out is a
+ * named, greppable thing rather than a large number in a config. M1 section 5:
+ * "Developer experiments above the cap remain isolated from normal gameplay."
+ */
+export const DEVELOPER_UNCAPPED_PROGRESSION: ProgressionConfig = {
+  ...DEFAULT_PROGRESSION,
+  label: 'DEVELOPER (uncapped, above the 100 m/s production cap)',
+  maximumRunSpeedMetresPerSecond: 27_778,
+  developerExperimentAboveCap: true,
 };
 
 export interface CharacterConfig {

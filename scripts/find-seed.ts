@@ -15,7 +15,18 @@ import {
 } from '../src/devtools/RouteFeatureAnalysis.js';
 import { Route } from '../src/world/Route.js';
 
-const DEMONSTRATION_SPAN_METRES = 6000;
+/**
+ * The demonstration window starts AFTER the entrance reservation.
+ *
+ * M1 reserves the first 20 km as deliberately calm road: it is where a new
+ * player learns to walk, run and steer, and section 14 asks for a clear
+ * beginning. So the opening kilometres can no longer contain a tight curve or
+ * an elevation change, and searching there would select a seed by a property
+ * the generator now forbids. The window is the 60 km immediately after it,
+ * which at the initial 30 m/s run speed is about half an hour of travel.
+ */
+const DEMONSTRATION_START_METRES = 20_000;
+const DEMONSTRATION_SPAN_METRES = 60_000;
 const MAX_CANDIDATES = 400;
 
 let found: string | null = null;
@@ -23,7 +34,11 @@ let found: string | null = null;
 for (let candidate = 1; candidate <= MAX_CANDIDATES; candidate += 1) {
   const seed = `snake-way-${String(candidate).padStart(4, '0')}`;
   const route = new Route(seed, DEFAULT_CONFIG.route);
-  const summary = analyseRouteFeatures(route, 0, DEMONSTRATION_SPAN_METRES);
+  const summary = analyseRouteFeatures(
+    route,
+    DEMONSTRATION_START_METRES,
+    DEMONSTRATION_START_METRES + DEMONSTRATION_SPAN_METRES,
+  );
   const result = checkM0FeatureRequirements(summary);
   if (result.satisfied) {
     found = seed;

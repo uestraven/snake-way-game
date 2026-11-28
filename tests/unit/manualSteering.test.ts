@@ -26,6 +26,7 @@ import { describe, expect, it } from 'vitest';
 import { PerspectiveCamera } from 'three';
 import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
+import { ENTRANCE_RESERVATION_LENGTH_METRES } from '../../src/world/MacroRoute.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
 import { stepPlayer, type PhysicsWorld } from '../../src/player/PlayerPhysics.js';
@@ -301,7 +302,13 @@ describe('manual steering across chunk boundaries', () => {
   });
 
   it('still departs the road on the procedural route when forward is held alone', () => {
+    // Started PAST the entrance reservation on purpose. M1 reserves the first
+    // 20 km as deliberately calm road, so holding forward there now stays on
+    // the road for minutes -- which is the reservation working, not the
+    // no-magnetism rule failing. Testing it at station 0 would assert that the
+    // entrance is dangerous, which is the opposite of what it is for.
     const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    simulation.devJumpToStation(ENTRANCE_RESERVATION_LENGTH_METRES + 40_000);
     let airborneOrReset = false;
     for (let i = 0; i < 6000 && !airborneOrReset; i += 1) {
       simulation.setInput(held({ forward: true, run: true }));
@@ -309,6 +316,19 @@ describe('manual steering across chunk boundaries', () => {
       airborneOrReset = !simulation.state.player.grounded || simulation.resetCount > 0;
     }
     expect(airborneOrReset).toBe(true);
+  });
+
+  it('holds the road through the entrance reservation with no steering', () => {
+    // The complement, and the reason the reservation exists: a new player who
+    // only knows how to hold W does not fall off in the first minute.
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    for (let i = 0; i < 6000; i += 1) {
+      simulation.setInput(held({ forward: true, run: true }));
+      simulation.step(FIXED_STEP_SECONDS);
+    }
+    expect(simulation.state.player.grounded).toBe(true);
+    expect(simulation.resetCount).toBe(0);
+    expect(simulation.state.player.stationMetres).toBeGreaterThan(2_500);
   });
 
   it('travels far with steering on the same procedural route', () => {

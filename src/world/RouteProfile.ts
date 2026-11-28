@@ -1,67 +1,45 @@
 /**
- * Procedural generation of the route's *shape*, as curvature and pitch
- * profiles expressed per unit of arc length.
+ * Per-chunk curvature and pitch profiles (micro scale, M1 section 7).
  *
- * Why a curvature profile rather than a spline through control points
- * (Catmull-Rom, cubic Hermite, Bezier):
+ * M0 generated each chunk's shape from hashes of (seed, chunk index), with the
+ * values at a shared boundary hashed identically by both neighbours so that
+ * continuity held without either chunk consulting the other. That worked, and
+ * it produced locally valid road with no global structure at all -- which is
+ * exactly the problem M1 exists to fix, and the reason the owner reported the
+ * route was "too spread apart for jumping between sections to matter".
  *
- *  - Arc length. The curvature profile's independent variable *is* arc length,
- *    so station is exact by definition. A spline's natural parameter is not
- *    arc length, so every distance query would need a per-segment lookup table
- *    plus root finding, and chunk start stations would have to be accumulated
- *    from chunk 0 — which is exactly the O(n) reconstruction we have to avoid
- *    over 500,000 chunks.
- *  - Curvature constraints. The design needs a hard minimum turn radius (so
- *    that the road stays traversable at speed). Here that is a clamp on a
- *    generated number. With control points it is an emergent property that can
- *    only be checked after the fact.
- *  - Chunk reconstruction. Boundary curvature and pitch are *stateless hashes*
- *    of (world seed, chunk index), so chunk i and chunk i+1 independently agree
- *    on the values they share. No neighbour needs to be generated to make a
- *    chunk continuous.
- *  - Long-distance stability. Nothing is accumulated over the whole route.
+ * M1 keeps the representation and replaces the source. Curvature and pitch are
+ * now *samples of continuous functions of global station*
+ * (`Formations.curvatureAtStation`, `Formations.pitchAtStation`), which are
+ * themselves driven by the meso formation occupying the station and the macro
+ * region occupying the formation. Three consequences, all of them wanted:
  *
- * The cost of this choice is that world *position* must be integrated from the
- * tangent, so absolute world position is only available by dead reckoning.
- * That is acceptable because absolute world position is never needed: chunks
- * are placed relative to a nearby anchor chunk (see FloatingOrigin), and the
- * authoritative journey coordinate is station, not position.
+ *  - **Boundary continuity is structural.** Chunk i's last keyframe and chunk
+ *    i+1's first keyframe are the same function evaluated at the same station,
+ *    so they agree bit-for-bit without a shared hash. `boundaryCurvature` and
+ *    `boundaryPitchRadians` are gone, and with them the M0 constraint that
+ *    chunk boundaries had to be comparatively gentle
+ *    (`BOUNDARY_CURVATURE_FRACTION`). A hairpin may now sit on a boundary.
+ *  - **The yaw budget solver is gone.** M0 enforced a per-chunk yaw cap by
+ *    binary-searching a shrink factor on interior keyframes. The formation
+ *    templates respect their own radius limits by construction, so there is
+ *    nothing left to solve; the cap survives as an assertion in the validator
+ *    rather than a correction applied during generation.
+ *  - **O(1) is preserved.** Evaluating the formation at a station is a hash
+ *    plus arithmetic. No chunk, region or formation is generated in order to
+ *    generate another (ADR-0002 still holds, one level up).
  *
- * Continuity achieved: position C0, tangent C1 (yaw is the integral of a
- * continuous curvature), curvature C0 across chunk boundaries. There is no
- * curvature discontinuity anywhere on the route, so the road has no visible
- * kinks.
+ * Why keep piecewise-linear keyframes at all, rather than integrating the
+ * continuous curvature directly? Because the keyframe form has an exact yaw
+ * integral -- curvature piecewise linear in station means yaw is piecewise
+ * quadratic and can be written down. The sampled interpolant IS the definition
+ * of the road's curvature, so nothing is approximated twice: the road is the
+ * interpolant, not the function it was sampled from.
  */
 
 import type { RouteConfig } from '../config/GameConfig.js';
-import { createChunkRng, hashUnitScalar } from '../core/Rng.js';
 import type { UnitSpeedCurve } from './ArcLength.js';
-
-const PURPOSE_BOUNDARY_CURVATURE = 0x101;
-const PURPOSE_BOUNDARY_PITCH = 0x102;
-const PURPOSE_INTERIOR_CURVATURE = 0x201;
-const PURPOSE_INTERIOR_PITCH = 0x202;
-
-/** Half-turn per chunk. Keeps the road snake-like without spiralling. */
-export const MAX_YAW_CHANGE_PER_CHUNK_RADIANS = 3.2;
-
-/**
- * Boundary curvature is capped well below the interior maximum.
- *
- * Reason: the yaw budget is enforced by shrinking a chunk's INTERIOR keyframes,
- * because the boundary values are shared with the neighbouring chunk and
- * cannot be touched without breaking continuity. A boundary curvature of
- * 1/95 m ramping across most of a 2 km chunk would contribute ~11 radians on
- * its own, which no amount of interior shrinking could offset. With this cap
- * the two boundaries together contribute at most
- * `fraction / minimumCurveRadius / 2 * chunkLength` radians, which is below
- * the budget, so the budget is always satisfiable.
- *
- * Consequence: tight curves occur in chunk interiors, and chunk boundaries are
- * always comparatively gentle. That is invisible in play but is a real
- * constraint on the generator and is recorded here deliberately.
- */
-export const BOUNDARY_CURVATURE_FRACTION = 0.25;
+import { curvatureAtStation, pitchAtStation } from './Formations.js';
 
 export interface Keyframe {
   /** Station within the chunk, metres. */
@@ -83,46 +61,41 @@ export interface ChunkProfile {
 }
 
 /**
- * Maps a uniform value in [0, 1) onto [-1, 1], biased toward zero.
+ * Spacing of curvature/pitch samples within a chunk, metres.
  *
- * A high exponent produces mostly-straight road with occasional strong curves,
- * which is both what Snake Way looks like and what makes the road readable.
+ * 100 m gives 20 segments per 2 km chunk. The bound that matters is how well
+ * the piecewise-linear interpolant tracks the tightest formation: a 20 m
+ * radius hairpin turns 5 radians over 100 m, so a 100 m sample spacing would
+ * describe it with two samples and lose its shape entirely. Tight formations
+ * are therefore sampled more finely -- see `sampleSpacingFor`.
  */
-function shapeSigned(unit: number, exponent: number): number {
-  const raw = unit * 2 - 1;
-  const sign = raw < 0 ? -1 : 1;
-  return sign * Math.pow(Math.abs(raw), exponent);
-}
-
-/** Curvature at the boundary *before* chunk `chunkIndex`. Stateless and O(1). */
-export function boundaryCurvature(
-  worldSeedWord: number,
-  chunkIndex: number,
-  route: RouteConfig,
-): number {
-  const maxCurvature = BOUNDARY_CURVATURE_FRACTION / route.minimumCurveRadiusMetres;
-  const unit = hashUnitScalar(worldSeedWord, chunkIndex, PURPOSE_BOUNDARY_CURVATURE);
-  return shapeSigned(unit, 2) * maxCurvature;
-}
+const BASE_SAMPLE_SPACING_METRES = 100;
 
 /**
- * Upper bound on the yaw change the two shared boundary values can contribute
- * to one chunk. Used by the budget solver and asserted by the tests.
+ * Per-chunk yaw advisory, radians.
+ *
+ * No longer enforced during generation (the formations respect their own radius
+ * limits), but still asserted by the offline validator, because a chunk that
+ * turns much more than this is a sign that a formation template is wrong rather
+ * than tight. A 20 m radius hairpin legitimately turns pi radians inside one
+ * chunk, so the advisory is well above M0's 3.2.
  */
-export function maximumBoundaryYawContributionRadians(route: RouteConfig): number {
-  return (
-    ((BOUNDARY_CURVATURE_FRACTION / route.minimumCurveRadiusMetres) * route.chunkLengthMetres) / 2
-  );
-}
+export const MAX_YAW_CHANGE_PER_CHUNK_RADIANS = 12;
 
-/** Pitch at the boundary *before* chunk `chunkIndex`. Stateless and O(1). */
-export function boundaryPitchRadians(
-  worldSeedWord: number,
-  chunkIndex: number,
-  route: RouteConfig,
-): number {
-  const unit = hashUnitScalar(worldSeedWord, chunkIndex, PURPOSE_BOUNDARY_PITCH);
-  return Math.atan(shapeSigned(unit, 3) * route.maximumGrade);
+/**
+ * Sample spacing fine enough to resolve the curvature actually present.
+ *
+ * Chosen so that no single segment turns more than ~0.25 rad: at curvature k
+ * the spacing must satisfy `k * spacing <= 0.25`. Sampling the curvature at a
+ * coarse probe first, then refining, keeps straight road cheap (20 samples per
+ * chunk) and tight road accurate (up to 400).
+ */
+export function sampleSpacingFor(peakCurvature: number): number {
+  const magnitude = Math.abs(peakCurvature);
+  if (magnitude <= 1e-9) {
+    return BASE_SAMPLE_SPACING_METRES;
+  }
+  return Math.min(BASE_SAMPLE_SPACING_METRES, Math.max(5, 0.25 / magnitude));
 }
 
 /** Exact prefix integrals of a piecewise-linear profile (trapezoid is exact). */
@@ -168,18 +141,13 @@ function totalAbsoluteIntegral(keyframes: readonly Keyframe[]): number {
   return total;
 }
 
-function scaleInterior(keyframes: readonly Keyframe[], factor: number): Keyframe[] {
-  return keyframes.map((keyframe, index) =>
-    index === 0 || index === keyframes.length - 1
-      ? keyframe
-      : { stationMetres: keyframe.stationMetres, value: keyframe.value * factor },
-  );
-}
-
 /**
  * Builds the curvature and pitch profiles for one chunk.
  *
- * O(1) in the chunk index: nothing about any other chunk is consulted.
+ * O(1) in the chunk index: nothing about any other chunk is consulted. The
+ * keyframes are samples of the continuous formation functions, so the first
+ * and last keyframe of adjacent chunks are the same function at the same
+ * station and agree exactly.
  */
 export function generateChunkProfile(
   worldSeedWord: number,
@@ -187,60 +155,36 @@ export function generateChunkProfile(
   route: RouteConfig,
 ): ChunkProfile {
   const length = route.chunkLengthMetres;
-  const maxCurvature = 1 / route.minimumCurveRadiusMetres;
+  const chunkStart = chunkIndex * length;
 
-  const curvatureRng = createChunkRng(worldSeedWord, chunkIndex, PURPOSE_INTERIOR_CURVATURE);
-  const pitchRng = createChunkRng(worldSeedWord, chunkIndex, PURPOSE_INTERIOR_PITCH);
-
-  const interiorStations = (rng: ReturnType<typeof createChunkRng>, count: number): number[] => {
-    const fractions: number[] = [];
-    for (let i = 0; i < count; i += 1) {
-      fractions.push(rng.nextRange(0.12, 0.88));
-    }
-    fractions.sort((a, b) => a - b);
-    return fractions.map((f) => f * length);
-  };
-
-  const curvatureCount = curvatureRng.nextInt(3) + 1;
-  const curvatureStations = interiorStations(curvatureRng, curvatureCount);
-  let curvatureKeyframes: Keyframe[] = [
-    { stationMetres: 0, value: boundaryCurvature(worldSeedWord, chunkIndex, route) },
-    ...curvatureStations.map((stationMetres) => ({
-      stationMetres,
-      value: shapeSigned(curvatureRng.nextFloat(), 2.2) * maxCurvature,
-    })),
-    { stationMetres: length, value: boundaryCurvature(worldSeedWord, chunkIndex + 1, route) },
-  ];
-
-  // Enforce the per-chunk yaw budget by shrinking the interior keyframes.
-  // Binary search keeps this deterministic and independent of chunk order.
-  if (totalAbsoluteIntegral(curvatureKeyframes) > MAX_YAW_CHANGE_PER_CHUNK_RADIANS) {
-    let low = 0;
-    let high = 1;
-    for (let iteration = 0; iteration < 24; iteration += 1) {
-      const mid = (low + high) / 2;
-      if (
-        totalAbsoluteIntegral(scaleInterior(curvatureKeyframes, mid)) >
-        MAX_YAW_CHANGE_PER_CHUNK_RADIANS
-      ) {
-        high = mid;
-      } else {
-        low = mid;
-      }
-    }
-    curvatureKeyframes = scaleInterior(curvatureKeyframes, low);
+  // Probe the curvature coarsely to find how finely this chunk needs sampling.
+  // A straight chunk gets 20 samples; a hairpin gets a few hundred.
+  let peak = 0;
+  const probeCount = 16;
+  for (let i = 0; i <= probeCount; i += 1) {
+    const station = chunkStart + (length * i) / probeCount;
+    peak = Math.max(peak, Math.abs(curvatureAtStation(worldSeedWord, station, route)));
   }
+  const spacing = sampleSpacingFor(peak);
+  const segments = Math.max(2, Math.ceil(length / spacing));
 
-  const pitchCount = pitchRng.nextInt(3);
-  const pitchStations = interiorStations(pitchRng, pitchCount);
-  const pitchKeyframes: Keyframe[] = [
-    { stationMetres: 0, value: boundaryPitchRadians(worldSeedWord, chunkIndex, route) },
-    ...pitchStations.map((stationMetres) => ({
-      stationMetres,
-      value: Math.atan(shapeSigned(pitchRng.nextFloat(), 1.6) * route.maximumGrade),
-    })),
-    { stationMetres: length, value: boundaryPitchRadians(worldSeedWord, chunkIndex + 1, route) },
-  ];
+  const curvatureKeyframes: Keyframe[] = [];
+  const pitchKeyframes: Keyframe[] = [];
+  for (let i = 0; i <= segments; i += 1) {
+    // Compute the local station first and add it to the chunk start, so the
+    // endpoints are exactly 0 and `length` and the global station of a shared
+    // boundary is exactly the same number from either side.
+    const localStation = (length * i) / segments;
+    const globalStation = chunkStart + localStation;
+    curvatureKeyframes.push({
+      stationMetres: localStation,
+      value: curvatureAtStation(worldSeedWord, globalStation, route),
+    });
+    pitchKeyframes.push({
+      stationMetres: localStation,
+      value: pitchAtStation(worldSeedWord, globalStation, route),
+    });
+  }
 
   const yawPrefixRadians = prefixIntegral(curvatureKeyframes);
   const totalYawChangeRadians = yawPrefixRadians[yawPrefixRadians.length - 1] ?? 0;
@@ -255,15 +199,36 @@ export function generateChunkProfile(
   };
 }
 
+/** Total absolute yaw turned inside a chunk. Used by the validator. */
+export function absoluteYawChangeRadians(profile: ChunkProfile): number {
+  return totalAbsoluteIntegral(profile.curvatureKeyframes);
+}
+
+/**
+ * Index of the keyframe segment containing a local station.
+ *
+ * Keyframes are uniformly spaced by construction, so this is arithmetic rather
+ * than a search. M0 scanned linearly because there were only three to five
+ * keyframes; a tightly sampled chunk now has up to 400, and this function is
+ * called from the collision inner loop.
+ */
 function findSegment(keyframes: readonly Keyframe[], stationMetres: number): number {
-  // Keyframe counts are tiny (3..5), so a linear scan beats a binary search.
-  for (let i = keyframes.length - 2; i >= 0; i -= 1) {
-    const keyframe = keyframes[i];
-    if (keyframe !== undefined && stationMetres >= keyframe.stationMetres) {
-      return i;
-    }
+  const count = keyframes.length;
+  if (count < 2) {
+    return 0;
   }
-  return 0;
+  const last = keyframes[count - 1];
+  const first = keyframes[0];
+  if (first === undefined || last === undefined) {
+    return 0;
+  }
+  const span = last.stationMetres - first.stationMetres;
+  if (span <= 0) {
+    return 0;
+  }
+  const fraction = (stationMetres - first.stationMetres) / span;
+  const index = Math.floor(fraction * (count - 1));
+  return Math.min(count - 2, Math.max(0, index));
 }
 
 function evaluatePiecewiseLinear(keyframes: readonly Keyframe[], stationMetres: number): number {

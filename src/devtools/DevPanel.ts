@@ -68,7 +68,13 @@ const SPRITE_DIRECTION_CHOICES = [8, 16, 32] as const;
 const MAX_VALIDATED_SPEED_METRES_PER_SECOND = 27_778;
 
 /** Speed presets the brief asks for in M0.2 §3. */
-const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100, 150, 300, 600, 1000] as const;
+/**
+ * Normal-gameplay presets stop at the approved 100 m/s cap (M1 section 5).
+ * Everything above it is a developer experiment and is listed separately so
+ * the boundary is visible in the panel itself.
+ */
+const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100] as const;
+const DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND = [150, 300, 600, 1000] as const;
 
 interface SliderSpec {
   readonly label: string;
@@ -359,6 +365,23 @@ export class DevPanel {
     }
     wrapper.appendChild(row);
 
+    const developerHeader = document.createElement('div');
+    developerHeader.className = 'dev-section';
+    developerHeader.textContent = 'above the 100 m/s production cap (developer research only)';
+    wrapper.appendChild(developerHeader);
+
+    const developerRow = document.createElement('div');
+    developerRow.className = 'dev-row';
+    for (const speed of DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND) {
+      const button = document.createElement('button');
+      button.textContent = `${speed} m/s`;
+      button.title = `${(speed * 3.6).toFixed(0)} km/h — above the production cap`;
+      button.dataset.testid = `dev-speed-${speed}`;
+      button.addEventListener('click', () => this.setManualRunSpeed(speed));
+      developerRow.appendChild(button);
+    }
+    wrapper.appendChild(developerRow);
+
     const customRow = document.createElement('div');
     customRow.className = 'dev-row';
     const label = document.createElement('span');
@@ -466,7 +489,7 @@ export class DevPanel {
     });
     xpRow.appendChild(clear);
 
-    for (const target of [60, 150, 600] as const) {
+    for (const target of [60, 100] as const) {
       const button = document.createElement('button');
       button.textContent = `Grant xp for ${target} m/s`;
       button.dataset.testid = `dev-progression-grant-${target}`;

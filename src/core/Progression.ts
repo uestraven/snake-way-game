@@ -24,7 +24,28 @@
  * are explicitly not being decided in M0.2.
  */
 
-import type { ProgressionConfig } from '../config/GameConfig.js';
+import {
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  type ProgressionConfig,
+} from '../config/GameConfig.js';
+
+/**
+ * The ceiling this configuration may actually reach.
+ *
+ * M1 section 5: 100 m/s is the maximum for normal gameplay, and no ordinary
+ * progression configuration may exceed it. Enforcing it here rather than
+ * trusting each config means a typo in a number cannot raise the ceiling --
+ * only the explicit developer flag can, and only developer code sets it.
+ */
+export function effectiveSpeedCeiling(config: ProgressionConfig): number {
+  if (config.developerExperimentAboveCap === true) {
+    return config.maximumRunSpeedMetresPerSecond;
+  }
+  return Math.min(
+    config.maximumRunSpeedMetresPerSecond,
+    PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  );
+}
 
 /** Maximum running speed for a given experience total, metres per second. */
 export function maxRunSpeedForExperience(
@@ -37,10 +58,7 @@ export function maxRunSpeedForExperience(
   const xp = Math.max(0, experienceMetres);
   const scale = Math.max(1e-6, config.experienceScaleMetres);
   const multiplier = Math.pow(1 + xp / scale, config.growthExponent);
-  return Math.min(
-    config.maximumRunSpeedMetresPerSecond,
-    config.baseRunSpeedMetresPerSecond * multiplier,
-  );
+  return Math.min(effectiveSpeedCeiling(config), config.baseRunSpeedMetresPerSecond * multiplier);
 }
 
 /**
@@ -58,7 +76,7 @@ export function experienceForMaxRunSpeed(
   if (targetSpeedMetresPerSecond <= base) {
     return 0;
   }
-  const capped = Math.min(targetSpeedMetresPerSecond, config.maximumRunSpeedMetresPerSecond);
+  const capped = Math.min(targetSpeedMetresPerSecond, effectiveSpeedCeiling(config));
   const multiplier = capped / base;
   return (Math.pow(multiplier, 1 / config.growthExponent) - 1) * config.experienceScaleMetres;
 }
@@ -76,7 +94,7 @@ export function experienceFromEligibleMetres(
 
 /** Progress toward the configured cap, 0..1. Purely for display. */
 export function progressTowardCap(experienceMetres: number, config: ProgressionConfig): number {
-  const span = config.maximumRunSpeedMetresPerSecond - config.baseRunSpeedMetresPerSecond;
+  const span = effectiveSpeedCeiling(config) - config.baseRunSpeedMetresPerSecond;
   if (span <= 0) {
     return 1;
   }

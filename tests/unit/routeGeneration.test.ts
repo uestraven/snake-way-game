@@ -6,6 +6,14 @@
  * above Float64 noise on coordinates of order 1e3 m.
  */
 
+import { ENTRANCE_RESERVATION_LENGTH_METRES } from '../../src/world/MacroRoute.js';
+import {
+  ABSOLUTE_MINIMUM_RADIUS_METRES,
+  curvatureAtStation,
+  formationForCell,
+  FORMATION_CELL_LENGTH_METRES,
+  YAW_RATE_AT_CAP_RADIANS_PER_SECOND,
+} from '../../src/world/Formations.js';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
 import { hashSeedString } from '../../src/core/Rng.js';
@@ -15,11 +23,9 @@ import {
 } from '../../src/devtools/RouteFeatureAnalysis.js';
 import { buildChunk, sampleChunk } from '../../src/world/PathGenerator.js';
 import {
-  boundaryCurvature,
   curvatureAtLocalStation,
   generateChunkProfile,
   MAX_YAW_CHANGE_PER_CHUNK_RADIANS,
-  maximumBoundaryYawContributionRadians,
   pitchAtLocalStation,
   yawAtLocalStation,
 } from '../../src/world/RouteProfile.js';
@@ -91,14 +97,40 @@ describe('chunk reconstruction without regenerating predecessors', () => {
 describe('chunk boundary continuity', () => {
   const seedWord = hashSeedString(DEFAULT_WORLD_SEED);
 
-  it('agrees on boundary curvature from both sides', () => {
-    for (const index of [0, 1, 5, 1000, 499_998]) {
+  it('agrees on boundary curvature EXACTLY, from the same function', () => {
+    // M0 made the two sides of a boundary agree by hashing the same value
+    // twice. M1 makes them agree structurally: both are
+    // `Formations.curvatureAtStation` evaluated at the same global station, so
+    // the assertion is bit equality rather than a tolerance. A tolerance here
+    // would hide a regression in which the two sides merely came close.
+    for (const index of [0, 1, 5, 1000, 11, 499_998]) {
       const left = generateChunkProfile(seedWord, index, route);
       const right = generateChunkProfile(seedWord, index + 1, route);
       const endOfLeft = curvatureAtLocalStation(left, left.lengthMetres);
       const startOfRight = curvatureAtLocalStation(right, 0);
-      expect(Math.abs(endOfLeft - startOfRight)).toBeLessThan(1e-15);
-      expect(endOfLeft).toBe(boundaryCurvature(seedWord, index + 1, route));
+      expect(endOfLeft).toBe(startOfRight);
+      expect(endOfLeft).toBe(
+        curvatureAtStation(seedWord, (index + 1) * route.chunkLengthMetres, route),
+      );
+    }
+  });
+
+  it('agrees across a FORMATION cell boundary too', () => {
+    // A cell is 20 km, a chunk is 2 km, so every tenth chunk boundary is also
+    // a formation boundary -- the place where a discontinuity would be most
+    // likely and most visible, since the two sides come from different
+    // formation plans entirely.
+    const chunksPerCell = FORMATION_CELL_LENGTH_METRES / route.chunkLengthMetres;
+    for (const cell of [1, 2, 3, 6, 9, 25]) {
+      const index = cell * chunksPerCell - 1;
+      const left = generateChunkProfile(seedWord, index, route);
+      const right = generateChunkProfile(seedWord, index + 1, route);
+      expect(curvatureAtLocalStation(left, left.lengthMetres)).toBe(
+        curvatureAtLocalStation(right, 0),
+      );
+      // Both are zero, because every formation plan begins and ends with a
+      // straight. That is the property that makes cells composable at all.
+      expect(curvatureAtLocalStation(right, 0)).toBe(0);
     }
   });
 
@@ -133,20 +165,34 @@ describe('chunk boundary continuity', () => {
     }
   });
 
-  it('respects the yaw budget and the minimum curve radius', () => {
-    const maxCurvature = 1 / route.minimumCurveRadiusMetres;
-    // Midpoint integration of a piecewise-linear profile is exact except
-    // across keyframes, where the 10 m sample step can misattribute at most
-    // maxCurvature * step per keyframe. With up to 4 segments that is well
-    // under 1%, so a 2% allowance is generous but still meaningful.
-    const allowance = 1.02;
+  it('never emits curvature tighter than the absolute minimum radius', () => {
+    // The minimum radius is now FORMATION-DEPENDENT, which is the substantive
+    // M1 change to geometry: a hairpin is allowed 20 m because its whole
+    // purpose is to be untraversable at the speed cap and jumpable instead,
+    // while a sweeping curve is held at 772 m so it can be run at 100 m/s.
+    // `route.minimumCurveRadiusMetres` is therefore no longer a global bound
+    // and asserting it would assert the old architecture. What IS global is
+    // the absolute floor.
+    const absoluteMax = 1 / ABSOLUTE_MINIMUM_RADIUS_METRES;
     for (let index = 0; index < 400; index += 1) {
       const profile = generateChunkProfile(seedWord, index, route);
       for (const keyframe of profile.curvatureKeyframes) {
-        expect(Math.abs(keyframe.value)).toBeLessThanOrEqual(maxCurvature + 1e-12);
+        expect(Math.abs(keyframe.value)).toBeLessThanOrEqual(absoluteMax + 1e-12);
       }
+    }
+  });
+
+  it('stays inside the per-chunk yaw advisory', () => {
+    // Midpoint integration of a piecewise-linear profile is exact except
+    // across keyframes, where a 10 m sample step can misattribute at most
+    // `curvature * step` per keyframe. At the absolute minimum radius that is
+    // 0.5 rad per keyframe crossed, so the 2% allowance is the integration
+    // error, not slack in the rule.
+    const allowance = 1.02;
+    for (let index = 0; index < 400; index += 1) {
+      const profile = generateChunkProfile(seedWord, index, route);
       let totalAbs = 0;
-      const step = 10;
+      const step = 2;
       for (let s = 0; s < profile.lengthMetres; s += step) {
         totalAbs += Math.abs(curvatureAtLocalStation(profile, s + step / 2)) * step;
       }
@@ -154,13 +200,14 @@ describe('chunk boundary continuity', () => {
     }
   });
 
-  it('keeps the budget satisfiable: the shared boundaries alone stay under it', () => {
-    // This is why boundary curvature is capped separately. The budget is
-    // enforced by shrinking interior keyframes only, so the boundary
-    // contribution must be below the budget on its own or no solution exists.
-    expect(maximumBoundaryYawContributionRadians(route)).toBeLessThan(
-      MAX_YAW_CHANGE_PER_CHUNK_RADIANS,
-    );
+  it('holds a sweeping curve at a radius runnable at the 100 m/s cap', () => {
+    // The geometry calibration that matters for AC02 and section 8: road the
+    // generator labels runnable at the cap must actually be followable with
+    // steering authority to spare.
+    const formation = { ...formationForCell(seedWord, 1, route) };
+    expect(formation.type).toBe('sweeping');
+    const requiredYawRate = 100 / formation.radiusMetres;
+    expect(requiredYawRate).toBeLessThan(YAW_RATE_AT_CAP_RADIANS_PER_SECOND * 0.2);
   });
 
   it('keeps the grade inside the configured maximum', () => {
@@ -218,10 +265,26 @@ describe('frame composition', () => {
   });
 });
 
-describe('M0-E demonstration features', () => {
-  it('the default seed shows every required feature within the first 6 km', () => {
+describe('demonstration features', () => {
+  it('the entrance reservation is deliberately calm', () => {
+    // M1 section 14 asks for a clear beginning, and the reservation is how the
+    // generator guarantees one. Asserting it here is what stops a future
+    // generator change from opening the journey onto a hairpin.
     const instance = new Route(DEFAULT_WORLD_SEED, route);
-    const summary = analyseRouteFeatures(instance, 0, 6000);
+    const summary = analyseRouteFeatures(instance, 0, ENTRANCE_RESERVATION_LENGTH_METRES);
+    // Nothing tighter than a 2 km radius, which at the 100 m/s cap needs 5% of
+    // the available steering authority.
+    expect(summary.tightestRadiusMetres).toBeGreaterThan(2_000);
+    expect(summary.longestStraightMetres).toBeGreaterThan(10_000);
+  });
+
+  it('the default seed shows every required feature just after the entrance', () => {
+    const instance = new Route(DEFAULT_WORLD_SEED, route);
+    const summary = analyseRouteFeatures(
+      instance,
+      ENTRANCE_RESERVATION_LENGTH_METRES,
+      ENTRANCE_RESERVATION_LENGTH_METRES + 60_000,
+    );
     const result = checkM0FeatureRequirements(summary);
     expect(result.missing).toEqual([]);
     expect(result.satisfied).toBe(true);
