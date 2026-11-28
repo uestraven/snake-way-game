@@ -24,6 +24,9 @@ import { FixedTimestepLoop } from './core/GameLoop.js';
 import { InputManager } from './core/InputManager.js';
 import { Simulation } from './core/Simulation.js';
 import { DEVTOOLS_ENABLED } from './devtools/devtoolsEnabled.js';
+import { hashSeedString } from './core/Rng.js';
+import { formationForStation } from './world/Formations.js';
+import { loadRouteManifest } from './world/RouteManifestLoader.js';
 import { Renderer } from './rendering/Renderer.js';
 import { Hud } from './ui/Hud.js';
 
@@ -60,6 +63,35 @@ function boot(): void {
   const baseConfig: GameConfig = cloneConfig(DEFAULT_CONFIG);
   let config: GameConfig = baseConfig;
   const simulation = new Simulation(resolveSeed(), config);
+
+  /**
+   * Cross-section collision on the generated route (M1 section 12).
+   *
+   * Loaded asynchronously and installed when it arrives. Until then the game
+   * is fully playable with collision against the chunk window, which is every
+   * surface a player can reach in the first seconds of a session; what the
+   * table adds is road that is near in space but far along the route, and a
+   * player cannot be airborne over such a place before this resolves.
+   *
+   * A missing or mismatched manifest is reported, not fatal. The HUD shows
+   * which state the world is in.
+   */
+  const worldSeedWord = hashSeedString(resolveSeed());
+  let devPanelTick: () => void = () => {};
+  let manifestStatus = 'loading...';
+  void (async () => {
+    const loaded = await loadRouteManifest(resolveSeed(), config.route);
+    if (loaded === null) {
+      manifestStatus = 'absent (run npm run build:manifest) — no cross-section collision';
+      return;
+    }
+    if (!loaded.verification.ok) {
+      manifestStatus = `MISMATCHED: ${loaded.verification.problems.join('; ')}`;
+      return;
+    }
+    simulation.world.setProximityIndex(loaded.foreignChunkIndex);
+    manifestStatus = `${loaded.manifest.proximityPairs.length} pairs, identity ${loaded.manifest.contentHash}`;
+  })();
 
   let renderer: Renderer;
   try {
@@ -115,6 +147,9 @@ function boot(): void {
         },
       });
       refreshDevPanel = () => devPanel.refresh();
+      // The route inspector describes where the player IS, so it has to
+      // refresh as they move, not only when a config value changes.
+      devPanelTick = () => devPanel.refreshLive();
       window.addEventListener('keydown', (event) => {
         if (event.code === 'F1') {
           event.preventDefault();
@@ -160,9 +195,16 @@ function boot(): void {
     hudAccumulator += frameDeltaSeconds;
     if (hudAccumulator >= 0.1) {
       hudAccumulator = 0;
+      devPanelTick();
       hud.update({
         simulation,
         config,
+        manifestStatus,
+        formationLabel: formationForStation(
+          worldSeedWord,
+          simulation.state.player.stationMetres,
+          config.route,
+        ).label,
         loopStats: loop.stats,
         rendererStats: renderer.stats,
         renderFps,

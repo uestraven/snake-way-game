@@ -130,13 +130,40 @@ interface ChunkBounds {
 /** Stride used when scanning a chunk's sample table for the nearest point. */
 const COARSE_SAMPLE_STRIDE = 8;
 
+const EMPTY_CHUNK_LIST: readonly number[] = [];
+
 export class World {
+  /**
+   * Chunks reachable from a given chunk despite being far away along the route.
+   *
+   * Empty unless a proximity table has been supplied. A world without one
+   * behaves exactly as it did in M0.2 -- the developer fixtures do not need a
+   * table, because their sections are short enough to search exhaustively.
+   */
+  private foreignChunkIndex: ReadonlyMap<number, readonly number[]> = new Map();
+
   readonly sections: readonly RouteSection[];
 
   /** Cache of chunk bounds in CHUNK-LOCAL coordinates, keyed "section:chunk". */
   private readonly boundsCache = new Map<string, ChunkBounds>();
   /** Cache of a chunk's frame within its own section, keyed "section:chunk". */
   private readonly sectionFrameCache = new Map<string, Frame>();
+
+  /**
+   * Supplies the proximity table that makes non-adjacent road collidable.
+   *
+   * Separate from the constructor because a world is useful without one -- the
+   * developer fixtures have no table, and the production world's table is
+   * loaded asynchronously as data.
+   */
+  setProximityIndex(index: ReadonlyMap<number, readonly number[]>): void {
+    this.foreignChunkIndex = index;
+  }
+
+  /** Chunks the proximity table says are reachable from this one. */
+  foreignChunksFor(chunkIndex: number): readonly number[] {
+    return this.foreignChunkIndex.get(chunkIndex) ?? EMPTY_CHUNK_LIST;
+  }
 
   constructor(sections: readonly RouteSection[]) {
     if (sections.length === 0) {
@@ -270,6 +297,22 @@ export class World {
       const indices: number[] = [];
       for (let i = first; i <= last; i += 1) {
         indices.push(i);
+      }
+      // M1 section 12: "A physically reachable road section must not disappear
+      // merely because its route station is far from the player's current
+      // station." A window around the anchor is exactly that failure -- a
+      // switchback's far leg can be 400 m away in space and 900 m away along
+      // the route, which is inside the window, but the far side of a
+      // vertically stacked deck is 2 km away along the route and would be
+      // missed.
+      //
+      // The proximity table says which chunks those are. It is keyed by chunk
+      // and holds only pairs that are close enough to land on or collide with,
+      // so this adds a handful of chunks, not a search.
+      for (const foreign of this.foreignChunksFor(anchor.chunkIndex)) {
+        if (foreign < first || foreign > last) {
+          indices.push(route.clampChunkIndex(foreign));
+        }
       }
       return indices;
     }

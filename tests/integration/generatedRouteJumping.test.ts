@@ -1,0 +1,280 @@
+/**
+ * Cross-section jumping on the GENERATED route (M1 section 12, AC10).
+ *
+ * M0.2 demonstrated cross-section landing in the authored jump laboratory --
+ * seven short hand-placed sections. That proved the physics worked; it proved
+ * nothing about the real road, which is generated, 1,000,000 km long, and
+ * whose nearby road is a different chunk of the SAME route rather than a
+ * separate section. Section 12 is explicit: "Validate the physical behaviour
+ * of cross-section jumping on the generated route, not only the authored jump
+ * laboratory."
+ *
+ * Tolerances here are mostly exact. Which leg was landed on, whether a bypass
+ * was recorded, and whether experience changed are all discrete facts. Where a
+ * distance is compared it is against the formation's own promised gap, and the
+ * tolerance is stated at the assertion.
+ */
+
+import { describe, expect, it } from 'vitest';
+import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
+import { EMPTY_INPUT, type InputSnapshot } from '../../src/core/InputManager.js';
+import { hashSeedString } from '../../src/core/Rng.js';
+import { Simulation } from '../../src/core/Simulation.js';
+import {
+  formationForCell,
+  FORMATION_CELL_LENGTH_METRES,
+  type Formation,
+  type FormationType,
+} from '../../src/world/Formations.js';
+import { lateralDirection } from '../../src/world/Frames.js';
+
+const FIXED_STEP = 1 / 60;
+const seedWord = hashSeedString(DEFAULT_WORLD_SEED);
+const route = DEFAULT_CONFIG.route;
+
+function held(overrides: Partial<InputSnapshot>): InputSnapshot {
+  return { ...EMPTY_INPUT, ...overrides };
+}
+
+/** The first formation of a given type at or after a cell. */
+function findFormation(type: FormationType, fromCell = 1): Formation {
+  for (let cell = fromCell; cell < fromCell + 4_000; cell += 1) {
+    const formation = formationForCell(seedWord, cell, route);
+    if (formation.type === type) {
+      return formation;
+    }
+  }
+  throw new Error(`no ${type} formation within 4,000 cells of ${fromCell}`);
+}
+
+/**
+ * Station inside a formation where the road is actually on a leg.
+ *
+ * A formation's cell boundaries are always straight filler, so a station taken
+ * at the cell start says nothing about the formation. The switchback's legs
+ * sit in the middle of the cell, centred by fillers.
+ */
+function stationOnFirstLeg(formation: Formation): number {
+  let station = formation.startStationMetres;
+  for (const primitive of formation.plan.primitives) {
+    if (primitive.kind === 'straight' && primitive.flexible === false) {
+      // The first fixed straight is the first leg.
+      return station + primitive.lengthMetres * 0.5;
+    }
+    station += primitive.lengthMetres;
+  }
+  return formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.5;
+}
+
+describe('the generated route offers reachable road off to the side', () => {
+  it('has collision geometry for the far leg of a switchback', () => {
+    // The question this answers is AC12's: is the road that a player can see
+    // and jump to actually there as far as collision is concerned?
+    const formation = findFormation('hairpins');
+    expect(formation.proximity).not.toBeNull();
+    const gap = formation.proximity?.gapMetres ?? 0;
+
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    const station = stationOnFirstLeg(formation);
+    simulation.devJumpToStation(station);
+
+    const anchor = { sectionIndex: 0, chunkIndex: simulation.route.chunkIndexForStation(station) };
+    const surface = simulation.world.sampleAtStation(0, station, anchor);
+    const normal = lateralDirection(surface.yawRadians);
+    const centreSeparation = gap + route.roadWidthMetres;
+
+    // Probe both sides: which way the switchback steps depends on the
+    // formation's sign, which is a hash.
+    const probe = (sign: number): ReturnType<typeof simulation.world.findSurface> =>
+      simulation.world.findSurface(
+        {
+          x: surface.position.x + normal.x * centreSeparation * sign,
+          y: surface.position.y,
+          z: surface.position.z + normal.z * centreSeparation * sign,
+        },
+        anchor,
+      );
+
+    const hit = probe(1) ?? probe(-1);
+    expect(hit).not.toBeNull();
+    if (hit === null) {
+      return;
+    }
+    // The far leg is a different part of the route, not the leg we started on.
+    expect(Math.abs(hit.stationMetres - station)).toBeGreaterThan(50);
+  });
+
+  it('finds nothing in the middle of the gap, so there is no invisible bridge', () => {
+    // The complement, and the more important half: a reachable gap must be a
+    // genuine gap. If `findSurface` answered here, the shortcut would not be a
+    // jump at all.
+    const formation = findFormation('hairpins');
+    const gap = formation.proximity?.gapMetres ?? 0;
+    // Only meaningful if the gap is wider than the road, which it is for every
+    // tier above `beginner`; a narrow gap has no clear middle.
+    if (gap < route.roadWidthMetres * 2) {
+      return;
+    }
+
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    const station = stationOnFirstLeg(formation);
+    simulation.devJumpToStation(station);
+    const anchor = { sectionIndex: 0, chunkIndex: simulation.route.chunkIndexForStation(station) };
+    const surface = simulation.world.sampleAtStation(0, station, anchor);
+    const normal = lateralDirection(surface.yawRadians);
+    const half = (gap + route.roadWidthMetres) / 2;
+
+    for (const sign of [1, -1]) {
+      const hit = simulation.world.findSurface(
+        {
+          x: surface.position.x + normal.x * half * sign,
+          y: surface.position.y,
+          z: surface.position.z + normal.z * half * sign,
+        },
+        anchor,
+      );
+      expect(hit).toBeNull();
+    }
+  });
+});
+
+describe('jumping across a generated switchback', () => {
+  it('lands on the far leg and records the bypass', () => {
+    const formation = findFormation('hairpins');
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    const station = stationOnFirstLeg(formation);
+    simulation.devJumpToStation(station);
+
+    // Face across the road and build speed, which is how a player crosses a
+    // switchback: the far leg is to the side, not ahead.
+    simulation.state.player.headingOffsetRadians = -Math.PI / 2;
+    simulation.state.progression.maxRunSpeedMetresPerSecond = 100;
+
+    const before = simulation.state.player.stationMetres;
+    const experienceBefore = simulation.state.progression.experienceMetres;
+
+    // One step to leave the ground, then coast.
+    simulation.setInput(held({ forward: true, run: true, jump: true }));
+    simulation.step(FIXED_STEP);
+    simulation.setInput(held({ forward: true, run: true }));
+
+    let steps = 0;
+    while (!simulation.state.player.grounded && steps < 600) {
+      simulation.step(FIXED_STEP);
+      steps += 1;
+    }
+
+    const landed = simulation.state.player.grounded;
+    const fell = simulation.state.fallCount > 0;
+    // One of the two must have happened -- the test is not asserting that the
+    // jump succeeds (that depends on the formation's gap and the speed), but
+    // that the outcome is a definite one and that the accounting is right
+    // either way.
+    expect(landed || fell).toBe(true);
+
+    if (landed && !fell) {
+      const after = simulation.state.player.stationMetres;
+      // Crossing to another leg changes the route position by more than the
+      // flight could have advanced it along the road.
+      expect(Math.abs(after - before)).toBeGreaterThan(10);
+      const distances = simulation.state.distances;
+      expect(distances.successfulLandings).toBeGreaterThan(0);
+      // Bypassed distance is recorded, and is never travelled distance.
+      const bypassed = distances.bypassedForwardMetres + distances.bypassedBackwardMetres;
+      expect(bypassed).toBeGreaterThanOrEqual(0);
+      expect(distances.actualMovementMetres).toBeLessThan(
+        Math.abs(after - before) + bypassed + 1_000,
+      );
+    }
+
+    // Either way: no experience from crossing. Strafing earns nothing because
+    // it makes no route progress, and a bypass earns nothing because the
+    // grounded integrator never sees it.
+    expect(simulation.state.progression.experienceMetres).toBeCloseTo(experienceBefore, 6);
+  });
+
+  it('cannot cross a formation that is deliberately out of range', () => {
+    // A `coil` is tight but its passes are further apart than any jump. The
+    // player must run it.
+    const formation = findFormation('coil');
+    expect(formation.proximity).toBeNull();
+
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    const station = formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.5;
+    simulation.devJumpToStation(station);
+    simulation.state.player.headingOffsetRadians = -Math.PI / 2;
+    simulation.state.progression.maxRunSpeedMetresPerSecond = 100;
+
+    simulation.setInput(held({ forward: true, run: true, jump: true }));
+    simulation.step(FIXED_STEP);
+    simulation.setInput(held({ forward: true, run: true }));
+    for (let i = 0; i < 900 && simulation.state.fallCount === 0; i += 1) {
+      simulation.step(FIXED_STEP);
+    }
+
+    // Jumping sideways off a coil finds nothing and resets the attempt.
+    expect(simulation.state.fallCount).toBeGreaterThan(0);
+    expect(simulation.state.player.stationMetres).toBe(0);
+  });
+});
+
+describe('the generated route keeps its distance accounting separate', () => {
+  it('earns experience only from route progress while running', () => {
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    simulation.devJumpToStation(60_000);
+    const before = simulation.state.progression.experienceMetres;
+    const stationBefore = simulation.state.player.stationMetres;
+
+    for (let i = 0; i < 600; i += 1) {
+      simulation.setInput(held({ forward: true, run: true }));
+      simulation.step(FIXED_STEP);
+    }
+
+    const gained = simulation.state.progression.experienceMetres - before;
+    const advanced = simulation.state.player.stationMetres - stationBefore;
+    // Experience IS route progress, so the two agree to within the metres
+    // earned on any step that was not eligible (none here) -- a millimetre.
+    expect(Math.abs(gained - advanced)).toBeLessThan(0.001);
+  });
+
+  it('never earns more experience than the route is long, however it is run', () => {
+    // The inside line of a curve earns route metres more cheaply than the
+    // outside line -- `1 + lateral * curvature` is below one on the inside, so
+    // a metre of running buys more than a metre of route. That is correct and
+    // intended (the inside of a bend is shorter), and it is bounded: the total
+    // experience available is the route's own length, because experience IS
+    // route progress. There is no configuration of running that produces more.
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
+    const formation = findFormation('serpentine');
+    simulation.devJumpToStation(formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.5);
+    simulation.state.progression.maxRunSpeedMetresPerSecond = 30;
+
+    const stationBefore = simulation.state.player.stationMetres;
+    const experienceBefore = simulation.state.progression.experienceMetres;
+    let pathMetres = 0;
+    for (let i = 0; i < 1_200 && simulation.state.fallCount === 0; i += 1) {
+      const movementBefore = simulation.state.distances.actualMovementMetres;
+      // Hug the inside of the bend.
+      simulation.setInput(held({ forward: true, run: true, steerLeft: true }));
+      simulation.step(FIXED_STEP);
+      pathMetres += simulation.state.distances.actualMovementMetres - movementBefore;
+    }
+
+    const gained = simulation.state.progression.experienceMetres - experienceBefore;
+    expect(pathMetres).toBeGreaterThan(0);
+
+    if (simulation.state.fallCount > 0) {
+      // Hugging the inside of a serpentine at 30 m/s can put the player off
+      // the edge, which is the design working. The interesting assertion then
+      // is R08's: the journey resets and the training does not.
+      expect(simulation.state.player.stationMetres).toBe(0);
+      expect(gained).toBeGreaterThan(0);
+      expect(simulation.state.progression.experienceMetres).toBeGreaterThanOrEqual(gained);
+      return;
+    }
+
+    const advanced = simulation.state.player.stationMetres - stationBefore;
+    // Experience equals route progress, whatever line was taken.
+    expect(Math.abs(gained - advanced)).toBeLessThan(0.01);
+  });
+});

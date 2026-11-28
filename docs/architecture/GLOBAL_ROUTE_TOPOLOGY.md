@@ -1,9 +1,45 @@
 # Global Route Topology
 
-**Milestone:** M0.2 (updating the M0.1 REV-03 findings)
-**Status:** analysis and costing complete; **no production implementation**
-**Scope:** what the production route needs once cross-section jumping exists,
-and what the endpoint investigation established.
+**Milestone:** M1 (superseding the M0.2 analysis below)
+**Status:** **implemented.** The architecture this document proposed in M0.2
+exists, with two substantive departures from the proposal, recorded in section 0.
+**Scope:** what the production route needs, what was built, and what the
+measurements say.
+
+---
+
+## 0. M1 outcome
+
+M0.2 proposed a route manifest plus a general spatial index, and listed six
+pieces of work (section 5 below). All six are done, and two of them came out
+differently from the proposal:
+
+| M0.2 proposal | What was built | Why it changed |
+| --- | --- | --- |
+| manifest at a 1,000 km stride, ~31 kB | **100 km stride, 10,000 anchors** | The walk cost is dominated by chunk *generation* (0.71 ms/chunk), so a 1,000 km stride means regenerating up to 499 chunks — ~350 ms — to answer one position query, against ~35 ms at 100 km. The anchors are a rounding error next to the proximity table, so the stride was chosen for query cost rather than file size. |
+| a hash grid over 500,000 chunk AABBs, shipped | **grid built offline only; a proximity TABLE ships** | The runtime never asks "what is near this arbitrary point". It asks "what else is near the chunk I am on", which is a lookup keyed by chunk index. The grid is still built, inside the builder, to *find* the pairs. |
+| "classify offline, then eliminate intersections by constraining the generator" | **made intersection unrepresentable instead** | Constraining the curvature budget reduces self-intersection without eliminating it, and the M0.2 note correctly said this "needs measuring, not assuming". Measuring it showed the real cause was that nothing bounded the route's heading at all. ADR-0010's macro trunk fixes that structurally: formations turn a net zero and the trunk heading is a bounded closed form, so every cell advances along the trunk axis and distant cells are necessarily distant in space. |
+
+Measured on the full route, with the committed manifest: see
+`docs/evidence/manifest-build.txt` and `docs/evidence/route-validation.txt`.
+The M0.2 figure of "~6,000 intersections" was an **extrapolation from a 1,000 km
+sample** and should not be quoted as a full-route measurement; the full-route
+number is in the evidence files.
+
+The tension M0.2 identified — "reducing the curvature budget to remove
+intersections also removes the natural hairpins that make shortcuts
+interesting" — was resolved the way that note suggested: shortcuts are
+**authored content** now, placed deliberately by shortcut-bearing formation
+types, not emergent geometry. Tight formations are deliberately kept out of
+jump range, which is what keeps the pilgrimage from becoming a ladder.
+
+---
+
+## 0.1 The M0.2 analysis, retained
+
+Everything below is the M0.2 document, unchanged. It is kept because its
+costings are what the M1 decisions were made against, and because its endpoint
+investigation (section 2) is still the record of that defect.
 
 ---
 

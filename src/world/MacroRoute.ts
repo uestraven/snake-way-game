@@ -114,6 +114,75 @@ export function regionForStation(worldSeedWord: number, stationMetres: number): 
 }
 
 // ---------------------------------------------------------------------------
+// The macro trunk (M1 section 3, items 1-3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Global heading of the route at a formation cell, radians.
+ *
+ * This is the mechanism that makes the route globally coherent, and it exists
+ * because the first M1 build did not have one. Formations were locally valid
+ * and the route still passed through itself: the manifest build found an
+ * intersection between cells 150 and 257 -- 2,140 km apart along the road and
+ * in the same cubic metre of space. No local template can prevent that,
+ * because neither formation knows the other exists.
+ *
+ * The fix has two halves, and both are needed:
+ *
+ *  1. **Every formation turns a net zero.** Hairpins and serpentine lobes come
+ *     in even counts that cancel; a sweeping curve's second sweep exactly
+ *     undoes its first; a coil's turns are whole multiples of 2*pi, which is
+ *     zero as a heading. So a formation changes where the road *is* without
+ *     changing where it is *going*.
+ *  2. **The trunk heading is a bounded, slowly-varying closed form.** Because
+ *     formations are net-zero, the heading at the start of cell i is exactly
+ *     `trunkHeadingRadians(i)` -- no accumulation, O(1), and bounded by
+ *     construction.
+ *
+ * With the heading bounded to +/-0.35 rad of the trunk axis, every cell
+ * advances the route monotonically along that axis, so two cells far apart in
+ * route distance are necessarily far apart in space. Global self-intersection
+ * stops being something to detect and becomes something the geometry cannot
+ * express.
+ *
+ * The cost, stated honestly: the route no longer doubles back at the largest
+ * scale, so the "another strand of Snake Way visible across the gap"
+ * phenomenon the owner saw at the M0.2 endpoint is gone. That was reported as
+ * a defect, so removing it is aligned -- but it does mean long-range visual
+ * drama now has to come from the formations rather than from accidental
+ * neighbours.
+ */
+const TRUNK_PRIMARY_AMPLITUDE_RADIANS = 0.22;
+const TRUNK_SECONDARY_AMPLITUDE_RADIANS = 0.11;
+/** Meander periods, in formation cells. Coprime, so the trunk never repeats. */
+const TRUNK_PRIMARY_PERIOD_CELLS = 137;
+const TRUNK_SECONDARY_PERIOD_CELLS = 331;
+
+/** Total heading excursion the trunk permits, radians. */
+export const TRUNK_MAX_HEADING_RADIANS =
+  TRUNK_PRIMARY_AMPLITUDE_RADIANS + TRUNK_SECONDARY_AMPLITUDE_RADIANS;
+
+export function trunkHeadingRadians(cellIndex: number): number {
+  return (
+    TRUNK_PRIMARY_AMPLITUDE_RADIANS *
+      Math.sin((2 * Math.PI * cellIndex) / TRUNK_PRIMARY_PERIOD_CELLS) +
+    TRUNK_SECONDARY_AMPLITUDE_RADIANS *
+      Math.sin((2 * Math.PI * cellIndex) / TRUNK_SECONDARY_PERIOD_CELLS)
+  );
+}
+
+/**
+ * Net yaw a cell must turn to leave the road on the trunk heading, radians.
+ *
+ * Small: with a 137-cell primary period and a 0.22 rad amplitude this is at
+ * most about 0.011 rad per cell, which is a 70 m arc at a 5 km radius. The
+ * trunk therefore costs almost nothing in road length.
+ */
+export function trunkTurnForCell(cellIndex: number): number {
+  return trunkHeadingRadians(cellIndex + 1) - trunkHeadingRadians(cellIndex);
+}
+
+// ---------------------------------------------------------------------------
 // Landmark reservations (M1 sections 14 and 15)
 // ---------------------------------------------------------------------------
 

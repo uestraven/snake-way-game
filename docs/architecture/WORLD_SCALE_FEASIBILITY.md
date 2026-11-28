@@ -1,7 +1,7 @@
 # World-Scale and Movement Feasibility
 
-**Milestone:** M0, extended by M0.1 (§10–§13 below)
-**Status:** findings complete; **one decision is blocked on the project owner**
+**Milestone:** M0, extended by M0.1 (§10–§13), **resolved by M1 (§0 below)**
+**Status:** findings complete; **the blocked decision has been made** — see §0
 **Scope:** what a literal 1,000,000 km route does to movement, geometry,
 collision, the camera and the simulation.
 
@@ -16,6 +16,14 @@ collision, the camera and the simulation.
 > **No distance multiplier has been introduced.** Simulated metres and route
 > metres are 1:1 everywhere in the M0 and M0.1 code.
 >
+> **M1 RESOLUTION.** The decision this document was blocked on is made:
+> **literal distance, a 100 m/s cap, an 11 m road everywhere, and a 2,778-hour
+> journey accepted as the design.** See §0 and
+> [ADR-0012](decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md). The
+> conflict identified below is resolved by *abandoning the premise that the
+> journey must finish in a plausible number of hours*, not by changing the
+> geometry or the distance mapping.
+>
 > **M0.1 update.** Ten speed regimes from 40 km/h to 100,000 km/h have now been
 > built and exercised. The engineering half of that headline is confirmed in
 > detail (§11). The human half is confirmed too, and sharpened: widening the
@@ -23,6 +31,71 @@ collision, the camera and the simulation.
 > geometry hypothesis is viable — but it costs the road its character, and
 > three new findings complicate the picture (§12). The corrected pixel figures
 > are in §10.
+
+---
+
+## 0. M1 resolution: the decision, and why the conflict dissolves
+
+This document's central finding was a genuine conflict:
+
+> the speeds needed to finish a literal 1,000,000 km in a plausible number of
+> hours make an 11 m road physiologically impossible to react to.
+
+Both halves were right. What was wrong was the unexamined premise in the
+middle — **"in a plausible number of hours"**. The owner removed it:
+
+> *"Do not prioritize conventional completion times over the pilgrimage's
+> identity."*
+> *"The intended experience is a long-term pilgrimage, consistent with ... Goku's
+> journey taking ten months."*
+
+With the completion time unconstrained, the conflict is not a conflict. The
+speed is set by what is **playable** — 100 m/s, from the owner's direct
+experience that movement becomes unpredictable above it — and the duration is
+whatever follows.
+
+| | |
+| --- | --- |
+| Route length | 1,000,000 km (R03, unchanged) |
+| Maximum normal speed | **100 m/s** (360 km/h) |
+| **Active travel time** | **10,000,000 s = 2,778 hours** |
+| | ≈ 116 days continuous, or 7.6 years at an hour a day |
+| Road width | **11 m throughout.** It does not widen. |
+| Minimum radius for road meant to be run at the cap | **772 m** (12% of available steering authority) |
+| Tightest radius anywhere | **12 m** — unfollowable above walking pace, by design |
+
+### What this costs, stated plainly
+
+- **No human will finish this journey before persistence exists** (M2), and
+  probably not for years afterwards. Every statement about the complete journey
+  is a statement about geometry and arithmetic.
+- The 2,778-hour figure has been endorsed as a *direction* by the owner. It has
+  not been validated as an *experience* by anyone who has played more than an
+  hour.
+- The ten high-speed fixtures (§11) remain real and remain useful as
+  engineering evidence. They are **no longer production requirements**: M1
+  section 4 says not to design the road around Mach 30–80 movement, and the
+  road is not designed around it.
+
+### What this buys
+
+- The road stays a narrow suspended pathway, which is Snake Way's identity and
+  the thing §12 found that widening destroys.
+- Jumping between nearby sections is meaningful: a 60 m gap matters on an 11 m
+  road and is meaningless on a 30 m one.
+- Shortcuts bound the journey's length by about 1% if every one is taken, which
+  against 2,778 hours is a skill expression rather than a route-planning
+  optimisation.
+
+### The high-speed regimes, reclassified
+
+| Regime | M0.1 verdict | M1 status |
+| --- | --- | --- |
+| 8–60 m/s | functional and enjoyable | **production** |
+| 60–100 m/s | functional, demanding | **production, and the ceiling** |
+| 100–300 m/s | functional; unpredictable per the owner | **developer research only** |
+| 300–1000 m/s | not reasonably playable on generated road | **developer research only** |
+| above 1000 m/s | fixture-only | **developer research only** |
 
 ---
 

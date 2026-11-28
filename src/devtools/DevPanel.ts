@@ -23,8 +23,23 @@ import {
   DEFAULT_PROGRESSION,
   PROGRESSION_DISABLED,
   type GameConfig,
+  ROUTE_LENGTH_METRES,
 } from '../config/GameConfig.js';
 import { experienceForMaxRunSpeed, maxRunSpeedForExperience } from '../core/Progression.js';
+import { hashSeedString } from '../core/Rng.js';
+import {
+  cellIndexForStation,
+  formationForCell,
+  formationForStation,
+  FORMATION_CELL_LENGTH_METRES,
+  type FormationType,
+} from '../world/Formations.js';
+import {
+  PRINCESS_SNAKE_NOMINAL_STATION_METRES,
+  regionForStation,
+  reservationForStation,
+  trunkHeadingRadians,
+} from '../world/MacroRoute.js';
 import { effectiveRunSpeed } from '../player/PlayerPhysics.js';
 import { buildTestWorld, type TestWorldId } from './JumpTestWorld.js';
 import { PlanetPlaceholder } from './PlanetPlaceholder.js';
@@ -252,6 +267,7 @@ export class DevPanel {
   private readonly probeReadout: HTMLElement;
   private fixtureReadout!: HTMLElement;
   private speedReadout!: HTMLElement;
+  private routeReadout?: HTMLElement;
   private worldReadout!: HTMLElement;
   private lastSpeedRequest: number | null = null;
   private readonly planet: PlanetPlaceholder;
@@ -285,6 +301,7 @@ export class DevPanel {
     this.root.appendChild(this.buildActions());
     this.root.appendChild(this.buildSpeedControls());
     this.root.appendChild(this.buildProgressionControls());
+    this.root.appendChild(this.buildRouteInspector());
     this.root.appendChild(this.buildTestWorldControls());
     this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
@@ -314,6 +331,86 @@ export class DevPanel {
   toggle(): void {
     this.visible = !this.visible;
     this.root.hidden = !this.visible;
+  }
+
+  /** Populates the route inspector readout. Called from `refresh`. */
+  private refreshRouteReadout(): void {
+    if (this.routeReadout === undefined) {
+      return;
+    }
+    const simulation = this.options.simulation;
+    const config = this.options.getConfig();
+    const player = simulation.state.player;
+    const seedWord = hashSeedString(simulation.route.worldSeed);
+    const station = player.stationMetres;
+    const formation = formationForStation(seedWord, station, config.route);
+    const region = regionForStation(seedWord, station);
+    const reservation = reservationForStation(station);
+    const chunkIndex = simulation.route.chunkIndexForStation(station);
+    const curvature = simulation.route.curvatureAtStation(station);
+    const foreign = simulation.world.foreignChunksFor(chunkIndex);
+    const distances = simulation.state.distances;
+
+    const lines: string[] = [];
+    lines.push(`station        ${(station / 1000).toFixed(3)} km of 1,000,000 km`);
+    lines.push(`chunk / cell   ${chunkIndex} / ${cellIndexForStation(station)}`);
+    lines.push(`region         ${region.label}`);
+    lines.push(`formation      ${formation.label}`);
+    lines.push(
+      `  spans        ${(formation.startStationMetres / 1000).toFixed(1)}..${(
+        (formation.startStationMetres + formation.lengthMetres) /
+        1000
+      ).toFixed(1)} km`,
+    );
+    lines.push(
+      `  trunk        heading ${(
+        (trunkHeadingRadians(formation.cellIndex) * 180) /
+        Math.PI
+      ).toFixed(
+        2,
+      )} deg, correction ${((formation.trunkCorrectionRadians ?? 0) * 1000).toFixed(2)} mrad`,
+    );
+    lines.push(
+      `  shortcut     ${
+        formation.proximity === null
+          ? 'none — this formation is not jumpable'
+          : `${formation.proximity.gapMetres.toFixed(1)} m ${formation.proximity.axis}, ${
+              formation.proximity.opportunities
+            } opportunities, skips ${formation.proximity.routeSeparationMetres.toFixed(0)} m each`
+      }`,
+    );
+    lines.push(`reservation    ${reservation === null ? 'none' : reservation.id}`);
+    lines.push(
+      `local geometry curvature ${curvature.toExponential(3)} /m = R ${
+        Math.abs(curvature) < 1e-9 ? 'straight' : `${(1 / Math.abs(curvature)).toFixed(0)} m`
+      }, width ${config.route.roadWidthMetres} m`,
+    );
+    lines.push(
+      `  followable   needs ${(player.speedMetresPerSecond * Math.abs(curvature)).toFixed(
+        3,
+      )} rad/s at the current speed`,
+    );
+    lines.push(
+      `nearby road    ${
+        foreign.length === 0
+          ? 'no non-adjacent chunks in collision range'
+          : foreign
+              .slice(0, 6)
+              .map(
+                (index) =>
+                  `chunk ${index} (${((index * config.route.chunkLengthMetres) / 1000).toFixed(1)} km)`,
+              )
+              .join(', ')
+      }`,
+    );
+    lines.push(
+      `distances      route ${(station / 1000).toFixed(3)} km, travelled ${(
+        distances.actualMovementMetres / 1000
+      ).toFixed(3)} km, bypassed +${(distances.bypassedForwardMetres / 1000).toFixed(3)}/-${(
+        distances.bypassedBackwardMetres / 1000
+      ).toFixed(3)} km`,
+    );
+    this.routeReadout.textContent = lines.join('\n');
   }
 
   private buildActions(): HTMLElement {
@@ -860,6 +957,107 @@ export class DevPanel {
     return wrapper;
   }
 
+  /**
+   * The M1 route inspector (section 18).
+   *
+   * Everything here is read from the live world rather than recomputed, so a
+   * disagreement between what this shows and what the player experiences is a
+   * real disagreement and not a second implementation drifting.
+   *
+   * Navigation uses `devJumpToStation`, which does not run the integrator, so
+   * it earns no experience and moves no distance counter. Section 18 requires
+   * that: "Developer navigation must not affect normal gameplay experience or
+   * lifetime statistics."
+   */
+  private buildRouteInspector(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'M1 route inspector';
+    wrapper.appendChild(header);
+
+    const navHeader = document.createElement('div');
+    navHeader.className = 'dev-row';
+    const navLabel = document.createElement('span');
+    navLabel.textContent = 'go to next:';
+    navHeader.appendChild(navLabel);
+    wrapper.appendChild(navHeader);
+
+    const typeRow = document.createElement('div');
+    typeRow.className = 'dev-row';
+    for (const type of [
+      'straightaway',
+      'sweeping',
+      'serpentine',
+      'coil',
+      'coil-gate',
+      'hairpins',
+      'vertical-stack',
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = type;
+      button.dataset.testid = `dev-goto-${type}`;
+      button.addEventListener('click', () => {
+        this.jumpToNextFormation(type);
+      });
+      typeRow.appendChild(button);
+    }
+    wrapper.appendChild(typeRow);
+
+    const landmarkRow = document.createElement('div');
+    landmarkRow.className = 'dev-row';
+    for (const [label, station] of [
+      ['entrance', 0],
+      ['palace site', PRINCESS_SNAKE_NOMINAL_STATION_METRES],
+      ['endpoint', ROUTE_LENGTH_METRES - 2_000],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = `dev-goto-${label.replace(' ', '-')}`;
+      button.addEventListener('click', () => {
+        this.options.simulation.devJumpToStation(station);
+      });
+      landmarkRow.appendChild(button);
+    }
+    wrapper.appendChild(landmarkRow);
+
+    this.routeReadout = document.createElement('pre');
+    this.routeReadout.className = 'dev-pre';
+    this.routeReadout.dataset.testid = 'dev-route-readout';
+    wrapper.appendChild(this.routeReadout);
+
+    return wrapper;
+  }
+
+  /**
+   * Walks forward through formation cells to the next one of a given type.
+   *
+   * Bounded: a type that does not occur within the search span leaves the
+   * player where they are and says so, rather than scanning 50,000 cells.
+   */
+  private jumpToNextFormation(type: FormationType): void {
+    const config = this.options.getConfig();
+    const seedWord = hashSeedString(this.options.simulation.route.worldSeed);
+    const current = cellIndexForStation(this.options.simulation.state.player.stationMetres);
+    const cellCount = Math.ceil(ROUTE_LENGTH_METRES / FORMATION_CELL_LENGTH_METRES);
+    for (let offset = 1; offset <= 600; offset += 1) {
+      const cell = (current + offset) % cellCount;
+      const formation = formationForCell(seedWord, cell, config.route);
+      if (formation.type !== type) {
+        continue;
+      }
+      // Land in the middle of the formation's first interesting primitive
+      // rather than at the cell boundary, which is always a straight.
+      this.options.simulation.devJumpToStation(
+        formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.42,
+      );
+      return;
+    }
+    if (this.routeReadout !== undefined) {
+      this.routeReadout.textContent = `no ${type} formation within 600 cells (12,000 km) ahead`;
+    }
+  }
+
   private buildStationJumps(): HTMLElement {
     const wrapper = document.createElement('div');
 
@@ -899,7 +1097,20 @@ export class DevPanel {
   }
 
   /** Called from the render loop while the panel is visible. */
+  /**
+   * Refreshes only the live readouts.
+   *
+   * Separate from `refresh()` because `refresh()` rebuilds label text from the
+   * config and is called on config changes, while this runs every HUD tick.
+   */
+  refreshLive(): void {
+    if (this.isVisible) {
+      this.refreshRouteReadout();
+    }
+  }
+
   refresh(): void {
+    this.refreshRouteReadout();
     if (!this.visible) {
       return;
     }

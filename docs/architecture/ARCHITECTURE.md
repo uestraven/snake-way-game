@@ -21,10 +21,13 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0003](decisions/ADR-0003-chunk-relative-floating-origin.md) — chunk-relative coordinates and a floating origin
 - [ADR-0004](decisions/ADR-0004-curvilinear-player-physics.md) — curvilinear player physics and collision (airborne motion superseded by ADR-0007)
 - [ADR-0005](decisions/ADR-0005-fixed-timestep-discard-excess.md) — fixed timestep that discards excess time
-- [ADR-0006](decisions/ADR-0006-literal-distance-no-multiplier.md) — literal distance, no multiplier (**proposed**, needs owner approval)
+- [ADR-0006](decisions/ADR-0006-literal-distance-no-multiplier.md) — literal distance, no multiplier (**superseded by ADR-0012**)
 - [ADR-0007](decisions/ADR-0007-hybrid-airborne-cartesian-physics.md) — airborne motion in Cartesian coordinates across the whole world
 - [ADR-0008](decisions/ADR-0008-cross-section-shortcut-accounting.md) — cross-section landings move route position, bypass recorded separately (**proposed**, needs owner approval)
 - [ADR-0009](decisions/ADR-0009-experience-is-route-metres-while-running.md) — running experience is route metres earned while running
+- [ADR-0010](decisions/ADR-0010-hierarchical-generation-and-macro-trunk.md) — three generation scales and a bounded macro trunk
+- [ADR-0011](decisions/ADR-0011-route-manifest-and-proximity-table.md) — a route manifest and proximity table shipped as built data
+- [ADR-0012](decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md) — literal distance at a 100 m/s cap, and a 2,778-hour journey
 
 ---
 

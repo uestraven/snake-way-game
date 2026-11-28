@@ -292,4 +292,61 @@ test.describe('visual evidence', () => {
     await page.waitForTimeout(400);
     await shoot(page, '25-endpoint-road-terminates');
   });
+
+  /**
+   * M1: one screenshot per generated formation type, plus the landmarks.
+   *
+   * Reproducible by construction: each shot is taken after the developer
+   * panel's "go to next <type>" button, which walks forward through formation
+   * cells to the first of that type. The same seed gives the same place.
+   */
+  test('captures each generated formation type', async ({ page }) => {
+    await page.goto('/');
+    await waitForBoot(page);
+    await page.keyboard.press('F1');
+    await expect(page.getByTestId('dev-panel')).toBeVisible();
+
+    // The inspector readout, at the entrance reservation.
+    await shoot(page, '26-route-inspector-entrance');
+
+    const types = [
+      ['straightaway', '27-formation-straightaway'],
+      ['sweeping', '28-formation-sweeping'],
+      ['serpentine', '29-formation-serpentine'],
+      ['coil', '30-formation-coil-not-jumpable'],
+      ['coil-gate', '31-formation-parallel-legs'],
+      ['hairpins', '32-formation-switchback'],
+      ['vertical-stack', '33-formation-vertical-stack'],
+    ] as const;
+
+    for (const [type, name] of types) {
+      await page.getByTestId(`dev-goto-${type}`).click();
+      // Let the renderer rebuild the chunk window at the new station.
+      await page.waitForTimeout(700);
+      await shoot(page, name);
+    }
+
+    // Landmarks.
+    await page.getByTestId('dev-goto-palace-site').click();
+    await page.waitForTimeout(700);
+    await shoot(page, '34-princess-snake-reservation');
+
+    await page.getByTestId('dev-goto-endpoint').click();
+    await page.waitForTimeout(700);
+    await shoot(page, '35-endpoint-reservation');
+
+    // A closely coiled section seen while moving, which is what the owner's
+    // feedback was about.
+    await page.getByTestId('dev-goto-hairpins').click();
+    await page.waitForTimeout(500);
+    await page.keyboard.down('w');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 7,
+      undefined,
+      { timeout: 20_000 },
+    );
+    await page.keyboard.up('w');
+    await page.waitForTimeout(300);
+    await shoot(page, '36-switchback-from-the-road');
+  });
 });

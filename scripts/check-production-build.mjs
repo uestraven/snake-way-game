@@ -45,6 +45,10 @@ const FORBIDDEN = [
   // name is in REQUIRED below, not here.
   'DEVELOPER (uncapped',
   'above the 100 m/s production cap',
+  // M1 developer route inspector and formation navigation.
+  'M1 route inspector',
+  'dev-goto-',
+  'dev-route-readout',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

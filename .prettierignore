@@ -7,3 +7,8 @@ docs/evidence
 
 # Prose is hand-wrapped; Prettier reflows it and breaks inline code spans.
 *.md
+
+# Generated route data. Written by scripts/build-manifest.ts as compact JSON on
+# purpose: pretty-printing 10,000 anchors and the proximity table would multiply
+# the shipped file size for no human benefit, and nobody reads it by hand.
+src/world/generated/

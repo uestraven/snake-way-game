@@ -36,6 +36,10 @@ export interface HudInputs {
   readonly cameraSettings: CameraSettings | null;
   /** Label of the selected developer fixture, or null on the real route. */
   readonly fixtureLabel: string | null;
+  /** State of the generated route manifest (M1 section 12). */
+  readonly manifestStatus: string;
+  /** The formation the player is currently on (M1 section 18). */
+  readonly formationLabel: string;
   readonly spriteDiagnostics: DirectionalSpriteDiagnostics | null;
 }
 
@@ -58,7 +62,7 @@ export class Hud {
 
     const title = document.createElement('div');
     title.className = 'hud-title';
-    title.textContent = 'SNAKE WAY — M0.2 TECHNICAL PROTOTYPE';
+    title.textContent = 'SNAKE WAY — M1 TECHNICAL PROTOTYPE';
     this.root.appendChild(title);
 
     for (const key of [
@@ -87,6 +91,8 @@ export class Hud {
       'inputCleared',
       'attempt',
       'fixture',
+      'formation',
+      'manifest',
       'sprite',
     ]) {
       const row = document.createElement('div');
@@ -297,6 +303,8 @@ export class Hud {
       }   built ${simulation.route.builtChunkCount}   chunk length ${simulation.route.config.chunkLengthMetres} m`,
     );
     this.set('fixture', 'test fixture', inputs.fixtureLabel ?? 'none — real route (Snake Way)');
+    this.set('formation', 'formation', inputs.formationLabel);
+    this.set('manifest', 'route manifest', inputs.manifestStatus);
     const sprite = inputs.spriteDiagnostics;
     this.set(
       'sprite',

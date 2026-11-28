@@ -39,7 +39,12 @@
 
 import type { RouteConfig } from '../config/GameConfig.js';
 import type { UnitSpeedCurve } from './ArcLength.js';
-import { curvatureAtStation, pitchAtStation } from './Formations.js';
+import {
+  breakpointsBetween,
+  curvatureAtStation,
+  peakCurvatureBetween,
+  pitchAtStation,
+} from './Formations.js';
 
 export interface Keyframe {
   /** Station within the chunk, metres. */
@@ -157,24 +162,51 @@ export function generateChunkProfile(
   const length = route.chunkLengthMetres;
   const chunkStart = chunkIndex * length;
 
-  // Probe the curvature coarsely to find how finely this chunk needs sampling.
-  // A straight chunk gets 20 samples; a hairpin gets a few hundred.
-  let peak = 0;
-  const probeCount = 16;
-  for (let i = 0; i <= probeCount; i += 1) {
-    const station = chunkStart + (length * i) / probeCount;
-    peak = Math.max(peak, Math.abs(curvatureAtStation(worldSeedWord, station, route)));
-  }
+  // Ask the formations for the exact peak curvature in this chunk's span, so
+  // the sample spacing is fine enough to resolve the tightest feature present.
+  // This used to probe the curvature at 17 points, which samples every 125 m
+  // and so missed turns shorter than that -- erasing exactly the tight
+  // formations the sampling was supposed to protect.
+  const peak = peakCurvatureBetween(worldSeedWord, chunkStart, chunkStart + length, route);
   const spacing = sampleSpacingFor(peak);
   const segments = Math.max(2, Math.ceil(length / spacing));
 
+  // Uniform samples, PLUS a keyframe at every station where the curvature
+  // profile changes slope. The breakpoints are what make the interpolant
+  // exactly equal to the profile instead of approximately equal: without them
+  // a 4.7 m clothoid ramp sampled at 5 m intervals integrates to 1.1% more
+  // than it should, and a half-circle turns 3.177 rad instead of pi.
+  const stations: number[] = [];
+  for (let i = 0; i <= segments; i += 1) {
+    stations.push((length * i) / segments);
+  }
+  for (const globalStation of breakpointsBetween(
+    worldSeedWord,
+    chunkStart,
+    chunkStart + length,
+    route,
+  )) {
+    const localStation = globalStation - chunkStart;
+    if (localStation > 0 && localStation < length) {
+      stations.push(localStation);
+    }
+  }
+  stations.sort((a, b) => a - b);
+
   const curvatureKeyframes: Keyframe[] = [];
   const pitchKeyframes: Keyframe[] = [];
-  for (let i = 0; i <= segments; i += 1) {
-    // Compute the local station first and add it to the chunk start, so the
-    // endpoints are exactly 0 and `length` and the global station of a shared
-    // boundary is exactly the same number from either side.
-    const localStation = (length * i) / segments;
+  let previous = Number.NEGATIVE_INFINITY;
+  for (const localStation of stations) {
+    // De-duplicate: a breakpoint can coincide with a uniform sample, and two
+    // zero-length ramps can coincide with each other. Duplicate keyframes
+    // would make a zero-length segment, which `findSegment`'s uniform-spacing
+    // assumption cannot represent.
+    if (localStation - previous < 1e-9) {
+      continue;
+    }
+    previous = localStation;
+    // The global station of a shared boundary must be exactly the same number
+    // from either side, so the local station is computed first and added.
     const globalStation = chunkStart + localStation;
     curvatureKeyframes.push({
       stationMetres: localStation,
@@ -207,28 +239,39 @@ export function absoluteYawChangeRadians(profile: ChunkProfile): number {
 /**
  * Index of the keyframe segment containing a local station.
  *
- * Keyframes are uniformly spaced by construction, so this is arithmetic rather
- * than a search. M0 scanned linearly because there were only three to five
- * keyframes; a tightly sampled chunk now has up to 400, and this function is
- * called from the collision inner loop.
+ * A binary search, because the keyframes are NOT uniformly spaced: breakpoints
+ * at the curvature profile's slope changes are inserted among the uniform
+ * samples, which is what makes the interpolant exact.
+ *
+ * This was briefly an arithmetic index computed from uniform spacing -- a
+ * reasonable optimisation when the keyframes were uniform, and silently wrong
+ * the moment breakpoints were added. It returned the wrong segment, so every
+ * curvature and yaw query in a chunk containing a tight turn evaluated the
+ * wrong piece of the profile: a switchback's legs came out 80 m apart instead
+ * of 73.8, and the error was invisible because the geometry still looked like
+ * a switchback.
+ *
+ * M0 scanned linearly because there were three to five keyframes. A tightly
+ * sampled chunk now has several hundred and this is called from the collision
+ * inner loop, so a scan is not an option either.
  */
 function findSegment(keyframes: readonly Keyframe[], stationMetres: number): number {
   const count = keyframes.length;
   if (count < 2) {
     return 0;
   }
-  const last = keyframes[count - 1];
-  const first = keyframes[0];
-  if (first === undefined || last === undefined) {
-    return 0;
+  let low = 0;
+  let high = count - 2;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    const keyframe = keyframes[mid];
+    if (keyframe !== undefined && stationMetres >= keyframe.stationMetres) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
   }
-  const span = last.stationMetres - first.stationMetres;
-  if (span <= 0) {
-    return 0;
-  }
-  const fraction = (stationMetres - first.stationMetres) / span;
-  const index = Math.floor(fraction * (count - 1));
-  return Math.min(count - 2, Math.max(0, index));
+  return low;
 }
 
 function evaluatePiecewiseLinear(keyframes: readonly Keyframe[], stationMetres: number): number {

@@ -2,15 +2,15 @@ SNAKE WAY — CHUNK GENERATION BENCHMARK
 node v22.23.3
 
 chunk len(m)  sample(m)  samples/chunk   ms/chunk   chunks/s   max speed (m/s)
-         500          1            501       0.450       2224           1.11e+5
-         500          2            251       0.278       3592           1.80e+5
-         500          5            101       0.091      10999           5.50e+5
-        2000          1           2001       1.378        726           1.45e+5
-        2000          2           1001       0.701       1427           2.85e+5
-        2000          5            401       0.293       3418           6.84e+5
-        8000          1           8001       5.600        179           1.43e+5
-        8000          2           4001       2.899        345           2.76e+5
-        8000          5           1601       1.230        813           6.51e+5
+         500          1            501       0.311       3213           1.61e+5
+         500          2            251       0.190       5274           2.64e+5
+         500          5            101       0.108       9222           4.61e+5
+        2000          1           2001       1.261        793           1.59e+5
+        2000          2           1001       0.714       1400           2.80e+5
+        2000          5            401       0.313       3198           6.40e+5
+        8000          1           8001       5.707        175           1.40e+5
+        8000          2           4001       3.060        327           2.61e+5
+        8000          5           1601       1.385        722           5.77e+5
 
 "max speed" is the travel speed at which chunk generation would consume 10% of a
 60 Hz frame budget, assuming one new chunk is needed per chunk length travelled.

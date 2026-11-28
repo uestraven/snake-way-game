@@ -38,7 +38,7 @@
  * `k` contributes `k * L / 2`, so the middle holds `R * theta - L`.
  */
 
-export type PrimitiveKind = 'straight' | 'arc';
+export type PrimitiveKind = 'straight' | 'arc' | 'spiral';
 
 export interface Primitive {
   readonly kind: PrimitiveKind;
@@ -53,6 +53,97 @@ export interface Primitive {
   readonly rampMetres: number;
   /** Signed grade (dy/ds) held across this primitive. */
   readonly grade: number;
+  /** Spiral only: radius at the primitive's start, metres. */
+  readonly startRadiusMetres?: number;
+  /** Spiral only: radius growth per radian of turn, metres. */
+  readonly growthPerRadian?: number;
+  /** Spiral only: total turn, radians (signed). */
+  readonly totalAngleRadians?: number;
+  /**
+   * Straight only: whether `fitPlanToLength` may change this length.
+   *
+   * Defaults to true, because the whole point of a straight is that its length
+   * is free. A formation pins a straight when its length is load-bearing --
+   * a coil's approach stub is 100 m because a longer one gets swept over by
+   * the coil's outer passes, and leaving it flexible silently scaled it back
+   * to 1,990 m and reinstated the intersection it was added to fix.
+   */
+  readonly flexible?: boolean;
+}
+
+/** A straight whose length `fitPlanToLength` must not change. */
+export function fixedStraight(lengthMetres: number, grade = 0): Primitive {
+  return { ...straight(lengthMetres, grade), flexible: false };
+}
+
+/**
+ * A zero-length flexible straight that absorbs a cell's spare length.
+ *
+ * Placed where the slack is geometrically safe. For a coil that is AFTER the
+ * spiral: a line leaving the outermost pass tangentially stays outside every
+ * inner pass, so it cannot cross the coil however long it is.
+ */
+export function filler(grade = 0): Primitive {
+  return straight(0, grade);
+}
+
+/**
+ * An Archimedean spiral: `r = r0 + b * theta`.
+ *
+ * This primitive exists because a coil built from constant-radius quarter arcs
+ * of increasing radius is NOT a spiral. Each quarter has its own centre of
+ * curvature, and the centre jumps at every step, so the curve drifts instead
+ * of expanding concentrically: consecutive passes end up nearly touching on
+ * one side and twice the intended distance apart on the other. The manifest
+ * build found exactly that -- coil-on-coil overlaps of -9 m inside a formation
+ * whose passes were supposed to be 276 m apart.
+ *
+ * The real thing has a closed form, which is what makes it usable here. Arc
+ * length satisfies `s = r0*theta + b*theta^2/2`, so inverting gives
+ * `theta(s) = (-r0 + sqrt(r0^2 + 2*b*s)) / b` and therefore
+ * `curvature(s) = 1 / sqrt(r0^2 + 2*b*s)`. No integration, no discretisation,
+ * and the radial separation between consecutive turns is exactly `2*pi*b`
+ * everywhere -- which is the property the whole shortcut design rests on.
+ */
+export function spiral(options: {
+  readonly startRadiusMetres: number;
+  readonly separationPerTurnMetres: number;
+  readonly turns: number;
+  readonly sign: number;
+  readonly grade?: number;
+}): Primitive {
+  const r0 = Math.max(1, options.startRadiusMetres);
+  const b = options.separationPerTurnMetres / (2 * Math.PI);
+  const wantedTurn = 2 * Math.PI * Math.max(0, options.turns);
+  const sign = Math.sign(options.sign || 1);
+
+  // Turn slightly MORE than the whole turns wanted, so that after the ramps
+  // give back `kappa * ramp / 2` at each end the NET turn is exactly whole
+  // turns -- which is zero as a heading, which is what the macro trunk needs.
+  // `arc()` does the same thing by shortening its constant-curvature middle.
+  // Three fixed-point iterations: the loss depends on the end radius, which
+  // depends on the length, which depends on the angle.
+  let theta = wantedTurn;
+  let length = r0 * theta + (b * theta * theta) / 2;
+  for (let iteration = 0; iteration < 3; iteration += 1) {
+    const ramp = Math.min(length / 3, MAX_RAMP_METRES);
+    const endRadius = Math.sqrt(r0 * r0 + 2 * b * length);
+    const loss = (ramp / 2) * (1 / r0 + 1 / endRadius);
+    theta = wantedTurn + loss;
+    length = r0 * theta + (b * theta * theta) / 2;
+  }
+  return {
+    kind: 'spiral',
+    lengthMetres: length,
+    curvature: sign / r0,
+    // Ramp in and out so the curvature is continuous with the straights at
+    // either end, same as an arc.
+    rampMetres: Math.min(length / 3, MAX_RAMP_METRES),
+    grade: options.grade ?? 0,
+    startRadiusMetres: r0,
+    growthPerRadian: b,
+    totalAngleRadians: sign * theta,
+  };
 }
 
 export interface FormationPlan {
@@ -104,9 +195,29 @@ export function arcTotalLength(radiusMetres: number, angleRadians: number): numb
   return arc(radiusMetres, angleRadians).lengthMetres;
 }
 
+/**
+ * Largest turn a single arc primitive may make, radians.
+ *
+ * One full circle. Beyond that an arc crosses itself, and a formation built
+ * from it is self-intersecting by construction rather than by accident. Two
+ * separate templates hit this -- a straightaway drift arc of 0.78 rad at
+ * R = 31 km (32 km long, inside a 20 km cell) and a "sweeping curve" given
+ * 6 km of arc at R = 840 m, which is 7.1 radians, a loop and a bit. Both were
+ * specified by LENGTH with the angle left implicit. The guard makes the third
+ * instance a thrown error instead of a line in an intersection report.
+ */
+export const MAX_ARC_ANGLE_RADIANS = Math.PI * 2;
+
 export function arc(radiusMetres: number, angleRadians: number, grade = 0): Primitive {
   const radius = Math.max(1, radiusMetres);
   const angle = angleRadians;
+  if (Math.abs(angle) > MAX_ARC_ANGLE_RADIANS + 1e-9) {
+    throw new Error(
+      `arc of ${angle.toFixed(2)} rad at R=${radius.toFixed(
+        0,
+      )} m turns more than a full circle and so crosses itself. Specify the angle, or bound the length by R * angle.`,
+    );
+  }
   const length = radius * Math.abs(angle);
   const ramp = Math.min(length / 3, MAX_RAMP_METRES);
   // Each ramp contributes k*ramp/2 of turn; the middle must supply the rest.
@@ -170,17 +281,24 @@ export function fitPlanToLength(
   targetLengthMetres: number,
 ): FormationPlan {
   const arcLength = primitives
-    .filter((primitive) => primitive.kind === 'arc')
+    .filter((primitive) => primitive.kind !== 'straight')
     .reduce((sum, primitive) => sum + primitive.lengthMetres, 0);
-  const straights = primitives.filter((primitive) => primitive.kind === 'straight');
+  const straights = primitives.filter(
+    (primitive) => primitive.kind === 'straight' && primitive.flexible !== false,
+  );
+  const fixedLength = primitives
+    .filter((primitive) => primitive.kind === 'straight' && primitive.flexible === false)
+    .reduce((sum, primitive) => sum + primitive.lengthMetres, 0);
   const straightLength = straights.reduce((sum, primitive) => sum + primitive.lengthMetres, 0);
-  const available = targetLengthMetres - arcLength;
+  const available = targetLengthMetres - arcLength - fixedLength;
 
   if (available < 0) {
     throw new Error(
-      `formation does not fit its cell: arcs total ${arcLength.toFixed(
+      `formation does not fit its cell: curved primitives total ${arcLength.toFixed(
         1,
-      )} m, cell is ${targetLengthMetres} m. Reduce the repeat count (size it with arcTotalLength, not R*theta).`,
+      )} m plus ${fixedLength.toFixed(
+        1,
+      )} m of fixed straights, cell is ${targetLengthMetres} m. Reduce the repeat count (size it with arcTotalLength, not R*theta).`,
     );
   }
   if (straights.length === 0) {
@@ -189,7 +307,7 @@ export function fitPlanToLength(
 
   const scale = straightLength > 0 ? available / straightLength : 0;
   const fitted = primitives.map((primitive) =>
-    primitive.kind === 'straight'
+    primitive.kind === 'straight' && primitive.flexible !== false
       ? {
           ...primitive,
           lengthMetres:
@@ -233,18 +351,103 @@ export function planCurvatureAt(plan: FormationPlan, localStationMetres: number)
   }
   const start = index === 0 ? 0 : (plan.ends[index - 1] ?? 0);
   const within = localStationMetres - start;
+
+  // A spiral's curvature varies along it: 1 / sqrt(r0^2 + 2*b*s).
+  const base =
+    primitive.kind === 'spiral'
+      ? Math.sign(primitive.curvature) /
+        Math.sqrt(
+          (primitive.startRadiusMetres ?? 1) ** 2 +
+            2 * (primitive.growthPerRadian ?? 0) * Math.max(0, within),
+        )
+      : primitive.curvature;
+
   const ramp = primitive.rampMetres;
   if (ramp <= 0) {
-    return primitive.curvature;
+    return base;
   }
   if (within < ramp) {
-    return primitive.curvature * (within / ramp);
+    return base * (within / ramp);
   }
   const fromEnd = primitive.lengthMetres - within;
   if (fromEnd < ramp) {
-    return primitive.curvature * Math.max(0, fromEnd / ramp);
+    return base * Math.max(0, fromEnd / ramp);
   }
-  return primitive.curvature;
+  return base;
+}
+
+/**
+ * Stations where the plan's curvature profile changes slope.
+ *
+ * These are the only places the profile is not linear, so a keyframe at each
+ * of them makes the piecewise-linear interpolant EXACTLY equal to the profile
+ * rather than approximately equal. That matters more than it sounds.
+ *
+ * With uniform 5 m keyframes that do not align with a 4.7 m clothoid ramp, the
+ * interpolant cuts the ramp's corner outward and integrates to slightly more
+ * than the true profile: a half-circle turned 3.177 rad instead of pi, an
+ * overshoot of 1.1%. Two of those per switchback left the formation's net turn
+ * 0.07 rad from zero, which (a) defeated the macro trunk, whose whole premise
+ * is that formations are net-zero, and (b) left the switchback's legs 4 degrees
+ * off parallel, so instead of running 25 m apart they converged and crossed
+ * about 700 m along. That accounted for all 20 of the full route's remaining
+ * intersections.
+ *
+ * Breakpoints are cheap -- four per arc -- and they make the built road's
+ * curvature profile identical to the plan's by construction.
+ */
+export function planBreakpointsBetween(
+  plan: FormationPlan,
+  fromStationMetres: number,
+  toStationMetres: number,
+): number[] {
+  const breakpoints: number[] = [];
+  let start = 0;
+  for (const primitive of plan.primitives) {
+    const end = start + primitive.lengthMetres;
+    if (end >= fromStationMetres && start <= toStationMetres) {
+      const ramp = primitive.rampMetres;
+      for (const station of [start, start + ramp, end - ramp, end]) {
+        if (station >= fromStationMetres && station <= toStationMetres) {
+          breakpoints.push(station);
+        }
+      }
+    }
+    start = end;
+  }
+  return breakpoints;
+}
+
+/**
+ * Largest |curvature| the plan reaches between two stations, exactly.
+ *
+ * Replaces probing the curvature at a fixed number of points per chunk, which
+ * is how tight turns came to be silently erased. A 2 km chunk probed at 17
+ * points samples every 125 m, and a half-circle at R = 23 m is 95 m long -- so
+ * the probe missed it entirely, reported a peak of zero, and the chunk was
+ * then sampled at the 100 m spacing used for straight road. The 95 m turn was
+ * smeared across one segment and the road barely turned: a switchback whose
+ * legs should have been 36 m apart came out 4 m apart, which the validator
+ * reported as a self-intersection.
+ *
+ * Reading the primitives is exact and costs a loop over a handful of entries,
+ * so there is no reason to sample at all.
+ */
+export function planPeakCurvatureBetween(
+  plan: FormationPlan,
+  fromStationMetres: number,
+  toStationMetres: number,
+): number {
+  let peak = 0;
+  let start = 0;
+  for (const primitive of plan.primitives) {
+    const end = start + primitive.lengthMetres;
+    if (end >= fromStationMetres && start <= toStationMetres) {
+      peak = Math.max(peak, Math.abs(primitive.curvature));
+    }
+    start = end;
+  }
+  return peak;
 }
 
 /** Grade at a station within the plan, ramped the same way. */
@@ -274,10 +477,85 @@ export function planGradeAt(plan: FormationPlan, localStationMetres: number): nu
   return primitive.grade;
 }
 
+/**
+ * Yaw a spiral actually turns, radians, with its ramps accounted for.
+ *
+ * The ideal spiral turns `totalAngleRadians`, but the clothoid ramps at each
+ * end scale curvature from zero, so each ramp gives up about half of what it
+ * would otherwise have contributed: `kappa * ramp / 2`. For a 3-turn coil from
+ * R = 284 m to R = 1,403 m with 150 m ramps that is 0.26 + 0.05 = 0.31 rad,
+ * which matched the measured shortfall (18.55 integrated against 18.86 ideal)
+ * to two decimals.
+ *
+ * It matters because the trunk correction is computed from the net yaw. Using
+ * the ideal figure left every coil cell about 0.3 rad off the trunk heading --
+ * small per cell, and exactly the sort of per-cell bias that accumulates into
+ * a route that wanders where it is not supposed to.
+ */
+function spiralNetYaw(primitive: Primitive): number {
+  const ideal = primitive.totalAngleRadians ?? 0;
+  const ramp = primitive.rampMetres;
+  if (ramp <= 0) {
+    return ideal;
+  }
+  const r0 = primitive.startRadiusMetres ?? 1;
+  const b = primitive.growthPerRadian ?? 0;
+  const endRadius = Math.sqrt(r0 * r0 + 2 * b * primitive.lengthMetres);
+  const loss = (ramp / 2) * (1 / r0 + 1 / endRadius);
+  return ideal - Math.sign(ideal) * loss;
+}
+
+/** Signed net yaw the plan turns, radians. */
+export function planNetYawRadians(plan: FormationPlan): number {
+  let total = 0;
+  for (const primitive of plan.primitives) {
+    if (primitive.kind === 'spiral') {
+      total += spiralNetYaw(primitive);
+      continue;
+    }
+    if (primitive.kind !== 'arc') {
+      continue;
+    }
+    const middle = primitive.lengthMetres - 2 * primitive.rampMetres;
+    total += primitive.curvature * (middle + primitive.rampMetres);
+  }
+  return total;
+}
+
+/**
+ * Perpendicular offset a single primitive displaces the road by, metres.
+ *
+ * Measured by integrating the primitive's own curvature, because the obvious
+ * closed form is wrong. A 180-degree turn of radius R displaces the road by
+ * 2R only if it is a pure circular arc; with clothoid ramps at both ends the
+ * shape differs and so does the offset. At R = 12 m with the ramp capped at a
+ * third of the arc, a turn that should have offset 24 m offset 5.8 m -- so a
+ * "switchback with a 13 m gap" actually had its legs overlapping by 5 m, which
+ * the validator duly reported as an intersection.
+ *
+ * Anything that promises a gap has to measure it. This is the measurement.
+ */
+export function primitiveLateralOffsetMetres(primitive: Primitive): number {
+  const plan = planOf([primitive]);
+  const steps = 240;
+  const step = primitive.lengthMetres / steps;
+  let lateral = 0;
+  let yaw = 0;
+  for (let i = 0; i < steps; i += 1) {
+    lateral += Math.sin(yaw) * step;
+    yaw += planCurvatureAt(plan, i * step + step / 2) * step;
+  }
+  return Math.abs(lateral);
+}
+
 /** Total absolute yaw the plan turns, radians. Exact. */
 export function planAbsoluteYawRadians(plan: FormationPlan): number {
   let total = 0;
   for (const primitive of plan.primitives) {
+    if (primitive.kind === 'spiral') {
+      total += Math.abs(spiralNetYaw(primitive));
+      continue;
+    }
     if (primitive.kind !== 'arc') {
       continue;
     }

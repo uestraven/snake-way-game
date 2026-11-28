@@ -1,15 +1,19 @@
 # ADR-0006: Keep route distance literal (1 simulated metre = 1 route metre)
 
-Status: **proposed — requires project-owner approval before it can be relied on**
+Status: superseded by ADR-0012
 Date: 2026-11-28
 Milestone: M0
 
+> **Superseded.** The owner approved the literal 1:1 mapping and REJECTED the
+> recommendation below (Mach 30–70 late game, curve radii in hundreds of
+> kilometres, road widening to 20–30 m). See
+> [ADR-0012](ADR-0012-literal-distance-at-a-100-metre-cap.md), which records
+> the approved decision: literal distance, a 100 m/s cap, an 11 m road
+> throughout, and a 2,778-hour journey accepted as the design. This document
+> is kept for the reasoning and the alternatives it rules out.
+>
 > This ADR records what M0 **implemented** (a strict 1:1 mapping) and what the
-> coding agent **recommends** for the production game. The recommendation
-> touches the meaning of approved requirement R03 and the game's completion
-> time, so it is `proposed`, not `accepted`. The alternative in §Alternatives
-> ("distance multiplier") has **not** been implemented and will not be
-> introduced without explicit approval.
+> coding agent **recommended** for the production game.
 
 ## Context
 

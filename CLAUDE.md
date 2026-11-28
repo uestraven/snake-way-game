@@ -64,7 +64,7 @@ not silently change the design to make the code easier.
 | Milestone | Scope                                | Status                                         |
 | --------- | ------------------------------------ | ---------------------------------------------- |
 | M0        | Foundation and technical feasibility | development complete, human validation pending |
-| M1        | Procedural Snake Way                 | not started                                    |
+| M1        | Procedural Snake Way                 | development complete, human validation pending |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |

@@ -63,8 +63,23 @@ speech.
 `routePositionMetres`, from 0 to 1,000,000,000. All distance semantics derive
 from it. See `docs/architecture/ARCHITECTURE.md` §4.
 
-**Open and unresolved.** The literal distance creates a genuine design
-problem, quantified in `docs/architecture/WORLD_SCALE_FEASIBILITY.md`:
+**[APPROVED — M1]** **Distance stays literal and the maximum normal running
+speed is 100 m/s**, which makes the journey **2,778 hours of active travel**.
+The owner's decision, recorded in
+[ADR-0012](../architecture/decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md),
+and the duration is the intended design rather than a problem to be engineered
+away: *"Do not prioritize conventional completion times over the pilgrimage's
+identity."*
+
+The road therefore stays **11 m wide everywhere** and is calibrated to 100 m/s
+(minimum 772 m radius where it is meant to be run at the cap, down to 12 m in
+hairpins that must be walked or jumped). It does not widen and the later
+portions are not straighter.
+
+**The analysis below is retained as the record of the conflict this resolved.**
+It was quantified in `docs/architecture/WORLD_SCALE_FEASIBILITY.md`, and what
+turned out to be wrong was not either half of it but the unexamined premise in
+the middle — "in a plausible number of play-hours".
 
 - At the prototype's 11 m/s, the journey takes **2.9 years** of continuously
   held input.
@@ -77,14 +92,11 @@ problem, quantified in `docs/architecture/WORLD_SCALE_FEASIBILITY.md`:
   only subtends a fraction of a degree at the distance the player would need
   to see it.
 
-The coding agent's recommendation is to keep the distance literal (1 simulated
-metre = 1 route metre, no multiplier) and to resolve the tension in the
-_geometry and the speed curve_ rather than by abstracting the distance. **The
-project owner must decide.** No distance multiplier has been introduced, and
-none will be introduced silently.
-
-**[APPROVED]** The intended real-world completion time is explicitly NOT being
-finalised during M0.
+The coding agent's M0 recommendation — keep the distance literal, and resolve
+the tension with late-game speeds of 10,000–25,000 m/s plus a widening road —
+was **half accepted and half rejected**. The literal mapping stands; the
+mechanism does not. No distance multiplier has been introduced, and none will
+be introduced silently.
 
 ---
 
@@ -144,6 +156,13 @@ system, the improvement curve and persistence are M3 and M4.
 ---
 
 ## 6. Procedural world design
+
+**[IMPLEMENTED — M1]** The world is generated at three scales — 100 regions of
+10,000 km, 50,000 formation cells of 20 km, and per-chunk micro geometry — with
+proximity between non-adjacent road placed **deliberately** rather than
+emerging by accident. See `docs/architecture/PROCEDURAL_GENERATION.md` and
+[ADR-0010](../architecture/decisions/ADR-0010-hierarchical-generation-and-macro-trunk.md).
+
 
 **[APPROVED]** Deterministic procedural generation from one universal world
 seed. Road geometry is identical across attempts.
@@ -223,11 +242,14 @@ Each of these is unresolved and needs the project owner.
 
 | #   | Decision                                                             | Why it matters                                                    | Owner input needed                                             |
 | --- | -------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
-| D1  | Intended real-world completion time                                  | Sets the entire speed curve and therefore the geometry            | A target range in hours or days                                |
-| D2  | Whether late-game speeds may reach ~10,000+ m/s                      | The only way to finish a literal 1e9 m in plausible time          | Accept, or choose an alternative from the world-scale document |
-| D3  | Whether a distance abstraction is acceptable at all                  | Would change the meaning of R03                                   | Explicit yes/no                                                |
-| D4  | Road width                                                           | Currently 11 m; readability at speed depends on it                | A value, or a decision to vary it along the route              |
-| D5  | Whether curvature may vary by station (winding early, sweeping late) | Resolves the speed/readability conflict without touching distance | Approve or reject                                              |
+| ~~D1~~ | ~~Intended real-world completion time~~ | **RESOLVED (M1):** not a target. 2,778 hours follows from literal distance at 100 m/s and is accepted as the design (ADR-0012). | — |
+| ~~D2~~ | ~~Whether late-game speeds may reach ~10,000+ m/s~~ | **RESOLVED (M1): no.** 100 m/s is the ceiling for normal gameplay; higher speeds are developer research only. | — |
+| ~~D3~~ | ~~Whether a distance abstraction is acceptable~~ | **RESOLVED (M1): no.** 1 simulated metre = 1 route metre, enforced. | — |
+| ~~D4~~ | ~~Road width~~ | **RESOLVED (M1):** 11 m everywhere; it does not vary along the route. | — |
+| ~~D5~~ | ~~Whether curvature may vary by station~~ | **RESOLVED (M1):** curvature varies by FORMATION, not by station. Tight and open road are mixed throughout rather than tight-early and open-late. | — |
+| D13 | What progression means after the 100 m/s cap is reached, at ~2,200 km of 1,000,000 km | A player spends 99.8% of the journey with nothing further to earn | Direction |
+| D14 | Whether ~1% of the route being bypassable by shortcuts is the right magnitude | Sets how much shortcuts matter against the pilgrimage | A direction, after playing |
+| D15 | Whether the macro trunk's bounded heading is acceptable aesthetically | The route no longer doubles back at the largest scale, which removed a visual effect the owner had noticed | Direction, after playing |
 | D6  | Whether edge forgiveness (coyote time) is permitted                  | Affects whether R07 feels fair or cruel                           | Approve or reject in principle                                 |
 | D7  | Whether the game has a jump                                          | Changes level grammar and the failure model                       | Keep, cut, or defer to playtesting                             |
 | D8  | Whether stamina is a resource bar or an improvement curve            | M3's whole shape                                                  | Direction                                                      |

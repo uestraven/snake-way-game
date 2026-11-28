@@ -1,0 +1,297 @@
+# Procedural Generation
+
+**Milestone:** M1
+**Status:** implemented
+**Scope:** how Snake Way is generated at three scales, why it is addressed the
+way it is, and the geometric claims the design rests on — including the ones
+that turned out to be false.
+
+---
+
+## 1. What M1 changed, and why
+
+M0 generated each 2 km chunk from hashes of `(worldSeed, chunkIndex)`. Boundary
+curvature and pitch were hashed identically by both neighbours, so continuity
+held without either chunk consulting the other, and any chunk could be built in
+O(1) without building its predecessors. All of that still holds.
+
+What it could not do was produce **structure above the chunk**. Every chunk was
+an independent roll of the dice, so the road had texture but no geography: no
+regions, no formations, no intent. The owner's playtest named the consequence
+exactly:
+
+> *"The generated pathway is too spread apart for jumping between sections to
+> matter."*
+
+That is not a tuning problem. Chunks rolled independently cannot be arranged to
+fold back near themselves at a chosen distance, because nothing in the system
+is aware of two places at once.
+
+M1 keeps the chunk representation and replaces the source of its values.
+
+---
+
+## 2. Three scales
+
+### Macro — `src/world/MacroRoute.ts`
+
+The route is divided into **100 fixed regions of 10,000 km**. A region is a
+hash of `(worldSeed, regionIndex)` and carries:
+
+- a **density**: `open`, `mixed` or `coiled`, which weights the formation mix;
+- an **elevation band** centre, so the road drifts within ±3 km rather than
+  wandering without bound;
+- (by station) any **landmark reservation** that overlaps it.
+
+Region 0 is forced to `mixed`, so the start of the journey is representative
+rather than whatever the hash rolled.
+
+The macro scale also owns the **trunk heading** (section 4), which is the
+mechanism that makes global self-intersection unrepresentable.
+
+### Meso — `src/world/Formations.ts`
+
+The route is divided into **50,000 fixed formation cells of 20 km**. A cell's
+formation is a hash of `(worldSeed, cellIndex)` weighted by its region's
+density. Eight types:
+
+| Type | Character | Jumpable? |
+| --- | --- | --- |
+| `straightaway` | a very long radius drift and back; long isolated road | no |
+| `sweeping` | two opposed sweeps at ≥ 772 m radius, runnable at the 100 m/s cap | no |
+| `serpentine` | many alternating lobes at ≥ 348 m radius; demanding to run | no, by construction |
+| `coil` | a wide fold: 5–9 parallel legs 230–400 m apart | no, by construction |
+| `coil-gate` | three parallel legs at a tier gap | **yes**, 2 opportunities |
+| `hairpins` | a switchback of 3–5 legs at a tier gap | **yes**, 2–4 opportunities |
+| `vertical-stack` | 2–3 decks 18–40 m apart vertically | **yes**, downward only |
+| `reserved` | near-straight; where handcrafted content attaches | no |
+
+### Micro — `src/world/RouteProfile.ts`
+
+A chunk's curvature and pitch keyframes are **samples of the formation's
+continuous functions of global station**. Three consequences:
+
+1. **Boundary continuity is structural.** Chunk *i*'s last keyframe and chunk
+   *i+1*'s first keyframe are the same function evaluated at the same station,
+   so they agree bit-for-bit. The M0 shared-boundary hashing is gone, and with
+   it the M0 constraint that chunk boundaries had to be gentle — a hairpin may
+   now sit on one.
+2. **The yaw budget solver is gone.** M0 binary-searched a shrink factor on
+   interior keyframes to enforce a per-chunk yaw cap. Formations respect their
+   own radius limits by construction, so there is nothing to solve. The cap
+   survives as a validator assertion rather than a correction.
+3. **Sample spacing is derived from the exact peak curvature in the chunk**
+   (`Formations.peakCurvatureBetween`), not probed. See section 6.
+
+O(1) is preserved throughout: station → region, station → cell, and cell →
+formation are all division and hashing. No chunk, cell or region is generated
+in order to generate another.
+
+---
+
+## 3. Formations are sequences of primitives
+
+`src/world/FormationPlan.ts` defines a formation as a list of:
+
+- `straight(length, grade)` — flexible by default;
+- `fixedStraight(length, grade)` — length is load-bearing, never rescaled;
+- `filler(grade)` — a zero-length flexible straight that absorbs the cell's
+  spare length, placed where slack is geometrically safe;
+- `arc(radius, angle, grade)` — turns **exactly** `angle`, with a clothoid ramp
+  at each end for curvature continuity. Its length is `R·|angle| + ramp`.
+
+### Why primitives rather than a curvature formula
+
+The first M1 build defined each formation as a closed-form curvature function
+of the cell-local station. Two bugs fell straight out, and they were the same
+mistake — specifying curvature and hoping the shape came out right:
+
+- a hairpin's turn was given a third of each repeat's **length**, but a
+  half-circle of radius R is exactly `πR` metres long. At R = 22 m the template
+  handed the turn 2,267 m and it turned **103 radians instead of π**;
+- a serpentine's curvature amplitude `1/R` was paired with an unrelated
+  wavelength. The yaw amplitude of a sinusoidal curvature is `(1/R)·(λ/π)`, so
+  three lobes over 20 km turned **11 radians per half-lobe** instead of one.
+
+Road geometry has been specified the other way round since railways: tangents,
+circular arcs, and transition spirals between them. A primitive that says "turn
+π radians at radius R" is `πR` metres long whatever R is, so a hairpin cannot
+silently become a coil.
+
+`fitPlanToLength` scales flexible straights to make a plan exactly one cell
+long, and **throws** if the curved primitives alone already exceed the cell. An
+earlier version returned the oversized plan, which silently broke the cell
+addressing: a formation longer than its cell gets evaluated past its end, the
+next cell starts regardless, and curvature jumps from mid-arc to zero at the
+boundary — a kink, in the one place the architecture promises there are none.
+
+---
+
+## 4. The macro trunk, and why global self-intersection is now unrepresentable
+
+M0.1 found that the generated route **passes through itself**, and M0.2
+estimated about 6,000 times over the full length. The first M1 build still did:
+the manifest build found an intersection between cells 150 and 257, **2,140 km
+apart along the road and in the same cubic metre of space**. No local template
+can prevent that, because neither formation knows the other exists.
+
+The fix has two halves and needs both:
+
+1. **Every formation turns a net zero.** Hairpins and serpentine lobes come in
+   even counts that cancel; a sweeping curve's second sweep exactly undoes its
+   first; a coil's legs cancel pairwise. So a formation changes where the road
+   *is* without changing where it is *going*. This is enforced, not assumed:
+   `withTrunkTurn` computes each plan's net yaw and **throws** if the
+   correction needed exceeds 0.08 rad.
+2. **The trunk heading is a bounded closed form.** Because formations are
+   net-zero, the heading at the start of cell *i* is exactly
+   `trunkHeadingRadians(i)` — two sines with coprime periods (137 and 331
+   cells), bounded to ±0.33 rad. O(1), no accumulation.
+
+With the heading never leaving ±0.33 rad of the trunk axis, every cell advances
+the route monotonically along that axis, so two cells far apart in route
+distance are necessarily far apart in space.
+
+**The cost, stated plainly:** the route no longer doubles back at the largest
+scale, so the "another strand of Snake Way visible across the gap" effect the
+owner saw at the M0.2 endpoint is gone. That was reported as a defect, so
+removing it is aligned with the feedback — but long-range visual drama now has
+to come from the formations rather than from accidental neighbours.
+
+---
+
+## 5. Intentional proximity
+
+Proximity is an **input** to the geometry, not a measurement taken afterwards.
+
+For a shortcut-bearing formation the generator starts from a shortcut tier's
+gap, derives the radius whose half-circle turn offsets the road by
+`gap + roadWidth`, and builds from that. The gap the formation promises is the
+gap the geometry has, and `tests/unit/formations.test.ts` asserts the two agree
+to within 0.1 m.
+
+Tightness and jumpability are **separate properties**, and separating them was
+the single most important constraint discovered during M1. The first version
+gave every fold a jumpable gap, and the arithmetic is brutal: a 20 km coil of
+13 turns with a jumpable gap between every pass is not a shortcut, it is a
+**12-rung ladder that skips 86% of the formation**. A route made of those is
+precisely the "sequence of trivial shortcuts" M1 section 10 forbids.
+
+So `coil` and `serpentine` are tight and deliberately out of range — the
+serpentine's radius floor of 348 m is *derived* from that requirement
+(`2R(1 − cos(θ/2)) − width > 200 m` at θ = 1.6 rad), not chosen for looks.
+
+### Three geometric claims that were wrong
+
+Each of these was believed, implemented, and then measured:
+
+| Claim | Why it is false | How it was found |
+| --- | --- | --- |
+| "A full circle returns to its start, so a straight of `g` before the next circle offsets that pass by `g`." | True of the displacement, false of the result: two circles of radius R whose centres are `g` apart **intersect** whenever `g < 2R`. At R = 223 m with g = 280 m they cross twice per turn. | 257 coil-on-coil approaches inside jump range in the first 8,000 km |
+| "An Archimedean spiral's passes are `2πb` apart, so a spiral coil is safe." | The passes are. The **approach** is not: a 3-turn coil reaches a 1.4 km radius, so its outer pass sweeps across everything within 2.8 km of its start, including the straight the road arrived on. Shortening that straight does not help — the cell's spare length has to go somewhere. | a 3.4 m approach between the leading straight and the third turn, found by integrating the plan directly |
+| "Turning the same way each time steps the road monotonically sideways." | The travel direction reverses between legs, so a left turn steps one way and the next left turn steps back. Legs one and three coincide. | measured both ways: alternating puts 5 legs at lateral 0, −303, −606, −908, −1211 m with a 303 m closest approach; same-direction puts them at 0, −303, 0, −303, 0 and approaches to **0.1 m** |
+
+The surviving construction is the **boustrophedon**: alternating half-circles
+with fixed-length legs, centred in the cell by fillers at both ends. It is the
+one shape whose separation is both guaranteed and insensitive to the ramp
+geometry, and all three jumpable formations now use it.
+
+Legs are a **fixed** length for a reason too: leaving them flexible let them
+absorb the cell's spare length and grow to 4 km, at which point the switchback
+reached back across the cell boundary and collided with its neighbour.
+
+---
+
+## 6. Two sampling traps
+
+### The curvature probe
+
+`generateChunkProfile` needs a sample spacing fine enough to resolve the
+curvature present. It used to probe curvature at 17 points across the chunk —
+every 125 m. The tightest features are 42–95 m long, so **the probe missed
+them entirely**, reported a peak of zero, and the chunk was then sampled at the
+100 m spacing used for straight road. A 95 m turn was smeared across one
+segment and the road barely turned: a switchback whose legs should have been
+36 m apart came out **4 m apart**, which the validator reported as a
+self-intersection.
+
+The fix is to stop sampling: `planPeakCurvatureBetween` reads the primitives
+and returns the exact peak, which costs a loop over a handful of entries.
+
+### The lateral offset of a turn
+
+A 180° turn of radius R offsets the road by 2R **only if it is a pure circular
+arc**. With clothoid ramps the shape differs and so does the offset: at R = 12 m
+with the ramp capped at a third of the arc, a turn that should have offset 24 m
+offset **5.8 m** — so a "switchback with a 13 m gap" had its legs overlapping
+by 5 m.
+
+Two changes: the ramp is now capped at an eighth of the arc rather than a
+third, and the offset is **measured** (`primitiveLateralOffsetMetres`) with the
+radius solved by bisection against the wanted offset. Anything that promises a
+gap measures it.
+
+---
+
+## 7. Geometry calibrated to 100 m/s
+
+To follow curvature `k` at speed `v` the character must sustain a yaw rate of
+`v·k`. The available rate is
+`steeringRadiansPerSecond · (1 + (authorityAtRunSpeed − 1)·v/runSpeed)`, which
+at the cap is `2.4 × 0.45 = 1.08 rad/s`.
+
+| | Radius | Yaw rate needed at 100 m/s | Share of authority |
+| --- | --- | --- | --- |
+| tightest followable at the cap, stick fully over | 93 m | 1.08 rad/s | 100% |
+| **high-speed road** (`sweeping`, `straightaway`) | **772 m** | 0.13 rad/s | **12%** |
+| tight formations (`serpentine`, `coil`) | 150–600 m | 0.17–0.67 rad/s | 15–62% |
+| hairpin floor | **12 m** | 8.3 rad/s | **impossible** |
+
+The 12 m floor is set by the beginner shortcut tier, not by taste: two parallel
+legs a beginner-tier 15 m apart are 26 m apart centre to centre, which is a
+half-circle of radius 13 m. At 12 m the road needs 0.67 rad/s at walking speed
+(comfortable), 2.5 rad/s at 30 m/s (against ~1.9 available — not followable),
+and 8.3 at the cap. So the tightest road **must be walked, or jumped across**.
+That is M1 section 8's "players should occasionally need to release Shift and
+slow down", made structural.
+
+It is fair because every tight formation has a lead-in straight and a curvature
+ramp, braking from the cap takes 0.7 s (about 35 m), and the camera draws 4 km
+ahead. The road visibly stops being straight long before it turns hard.
+
+---
+
+## 8. What is generated versus what is reserved
+
+Three spans are **reserved**, meaning the generator is forbidden from putting a
+formation there and emits near-straight road instead:
+
+| Reservation | Span | Why |
+| --- | --- | --- |
+| `entrance` | 0–20 km | where a new player learns to walk, run and steer; it must not open onto a hairpin |
+| `princess-snake` | 400,000–400,040 km | a branch needs a straight, level main pathway so the branch point is visible and the return lands on the same station |
+| `endpoint` | 999,980–1,000,000 km | the final approach must terminate cleanly with clear space for King Kai's planet and the final jump |
+
+The validator asserts that reserved spans generate as `reserved` and that
+nothing outside a reservation does.
+
+A consequence worth noting: the default world seed had to be **re-derived**.
+`snake-way-0003` was selected against the M0 generator for the features in its
+first 6 km, which is now inside the entrance reservation and deliberately calm.
+The search window moved to the 60 km after the entrance and
+`snake-way-0001` satisfies it — 9.5 km of straight, 22 curve alternations, a
+36.9 m hairpin and a 4.9% grade.
+
+---
+
+## 9. Known limitations
+
+| # | Limitation |
+| --- | --- |
+| G-1 | Absolute position is still dead reckoning. The manifest makes it available at O(stride); nothing makes it available in closed form. |
+| G-2 | Intersection counts are **sampled**, not proved. The narrow phase is coarse-then-fine, and a pair that approaches twice inside one chunk pair could have its second approach missed. Zero intersections means none found at the stated resolution. |
+| G-3 | Formation cells are a fixed 20 km. Two adjacent cells of the same type read as one longer formation, which is the intended mitigation, but a formation cannot be 7 km or 60 km long. |
+| G-4 | The trunk's monotone advance means the route's largest-scale shape is a gently meandering line. Whether that reads as Snake Way is a human-validation question. |
+| G-5 | `vertical-stack` is the only formation whose shortcut is one-way, and nothing in the code enforces the asymmetry — it follows from the measured 13.4 m jump apex against an 18 m minimum deck separation. If the jump impulse rises, stacks become two-way without anything failing. |
+| G-6 | Region density is the only macro parameter. There is no macro control over elevation *trend*, so the road's height is a random walk inside its band rather than, say, descending toward the endpoint. |
+| G-7 | Nobody has played any of it. |

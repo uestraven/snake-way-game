@@ -38,6 +38,7 @@ import {
   regionForStation,
   reservationForStation,
   reservationMinimumCurveRadiusMetres,
+  trunkTurnForCell,
   type RegionDensity,
 } from './MacroRoute.js';
 import {
@@ -46,12 +47,22 @@ import {
   arcTotalLength,
   fitPlanToLength,
   planCurvatureAt,
+  filler,
+  fixedStraight,
+  planBreakpointsBetween,
   planGradeAt,
+  planNetYawRadians,
+  planPeakCurvatureBetween,
+  primitiveLateralOffsetMetres,
   straight,
   type FormationPlan,
   type Primitive,
 } from './FormationPlan.js';
-import { MAXIMUM_REACHABLE_GAP_METRES, SHORTCUT_TIERS } from './ShortcutTiers.js';
+import {
+  MAXIMUM_REACHABLE_GAP_METRES,
+  shortcutTierForGap,
+  SHORTCUT_TIERS,
+} from './ShortcutTiers.js';
 
 const PURPOSE_FORMATION_TYPE = 0x401;
 const PURPOSE_FORMATION_PARAMS = 0x402;
@@ -106,17 +117,25 @@ export type FormationType =
  *
  * So tightness and jumpability are now separate properties:
  *
- *  - `coil`, `serpentine` and `vertical-stack` are TIGHT. They make the road
- *    look and feel like Snake Way and they demand real steering, and their
- *    geometry is deliberately kept with every non-adjacent approach wider
- *    than any jump can cross.
- *  - `coil-gate` and `hairpins` are SHORTCUT-BEARING. They place a small,
- *    bounded number of tier-sized gaps.
+ *  - `coil` and `serpentine` are TIGHT. They make the road look and feel like
+ *    Snake Way and they demand real steering, and their geometry is
+ *    deliberately kept with every approach wider than any jump can cross.
+ *  - `coil-gate`, `hairpins` and `vertical-stack` are SHORTCUT-BEARING. They
+ *    place a small, bounded number of tier-sized gaps.
  *
  * A player therefore meets tight, demanding road often and a genuine shortcut
  * occasionally, rather than a continuous ladder.
  */
-export const SHORTCUT_BEARING_TYPES: readonly FormationType[] = ['coil-gate', 'hairpins'];
+export const SHORTCUT_BEARING_TYPES: readonly FormationType[] = [
+  'coil-gate',
+  'hairpins',
+  // Vertical stacks belong here: their decks are 18 to 40 m apart and a player
+  // can drop from one to the next, so they place a reachable gap on purpose.
+  // They are one-way -- the measured jump apex is 13.4 m, so a deck cannot be
+  // reached from below -- and capped at three decks, which is what keeps them
+  // inside the per-cell bypass bound.
+  'vertical-stack',
+];
 
 /**
  * Largest fraction of a cell a formation's shortcuts may bypass.
@@ -160,6 +179,13 @@ export interface Formation {
   readonly proximity: FormationProximity | null;
   /** The formation's geometry as a sequence of primitives. */
   readonly plan: FormationPlan;
+  /**
+   * Yaw added at the end of the cell to meet the trunk heading, radians.
+   *
+   * Should be tiny. A large value means a template is not net-zero and the
+   * correction arc is absorbing its error.
+   */
+  readonly trunkCorrectionRadians?: number;
   readonly label: string;
 }
 
@@ -225,14 +251,20 @@ export const TIGHT_MINIMUM_RADIUS_METRES = 150;
 /**
  * Smallest radius the generator will emit anywhere, metres.
  *
- * Hairpins live here. A 20 m radius needs 5 rad/s at 100 m/s and 1.5 rad/s at
- * 30 m/s, so it is **not followable at the cap at all** -- it must be walked
- * or run slowly, or jumped across. That is the intent, and it is safe because
- * every tight formation has a curvature lead-in ramp (see `rampEnvelope`) and
- * because braking from the cap takes 0.7 s, about 35 m, against 4 km of
- * visibility.
+ * Hairpins live here, and the floor is set by the beginner shortcut tier
+ * rather than by taste: two parallel legs a beginner-tier 15 m apart are 26 m
+ * apart centre to centre, which is a half-circle of radius 13 m. A 12 m floor
+ * admits that.
+ *
+ * A 12 m radius needs 0.67 rad/s at walking speed, against the ~2.3 rad/s
+ * available, so it is comfortably walkable. At 30 m/s it needs 2.5 rad/s
+ * against about 1.9 available, and at the 100 m/s cap it needs 8.3 -- so it is
+ * **not followable at running speed at all**. It must be walked, or jumped
+ * across. That is the intent, and it is safe because every tight formation has
+ * a curvature ramp and a lead-in straight, and because braking from the cap
+ * takes 0.7 s (about 35 m) against 4 km of visibility.
  */
-export const ABSOLUTE_MINIMUM_RADIUS_METRES = 20;
+export const ABSOLUTE_MINIMUM_RADIUS_METRES = 12;
 
 // ---------------------------------------------------------------------------
 // Formation selection
@@ -315,7 +347,7 @@ export function formationForCell(
       route,
       elevationGrade: 0,
     });
-    return { ...reserved, label: `reserved (${reservation.id})` };
+    return withTrunkTurn({ ...reserved, label: `reserved (${reservation.id})` });
   }
 
   const typeUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_TYPE);
@@ -331,16 +363,18 @@ export function formationForCell(
   const pitchUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_PITCH);
   const elevationGrade = (pitchUnit * 2 - 1) * route.maximumGrade * 0.5;
 
-  return buildFormation({
-    cellIndex,
-    type,
-    sign,
-    paramUnit,
-    variantUnit,
-    startStation,
-    route,
-    elevationGrade,
-  });
+  return withTrunkTurn(
+    buildFormation({
+      cellIndex,
+      type,
+      sign,
+      paramUnit,
+      variantUnit,
+      startStation,
+      route,
+      elevationGrade,
+    }),
+  );
 }
 
 /**
@@ -353,6 +387,57 @@ export function formationForCell(
  * the jump across a hairpin somewhere to take off from.
  */
 const TIGHT_FORMATION_LEAD_METRES = 300;
+
+/**
+ * Radius whose 180-degree turn offsets the road by `wantedOffsetMetres`.
+ *
+ * Bisected against the measured offset rather than solved as `offset / 2`,
+ * because the ramped turn's offset is not exactly 2R. Twenty iterations on a
+ * monotonic function is plenty and costs about a thousand arithmetic
+ * operations per formation, paid once per cell and cached.
+ */
+function halfCircleRadiusForOffset(wantedOffsetMetres: number, grade: number): number {
+  let low = ABSOLUTE_MINIMUM_RADIUS_METRES;
+  let high = Math.max(low * 2, wantedOffsetMetres);
+  const offsetAt = (radius: number): number =>
+    primitiveLateralOffsetMetres(arc(radius, Math.PI, grade));
+  // Grow the bracket until it contains the target.
+  for (let i = 0; i < 20 && offsetAt(high) < wantedOffsetMetres; i += 1) {
+    high *= 1.6;
+  }
+  for (let i = 0; i < 24; i += 1) {
+    const mid = (low + high) / 2;
+    if (offsetAt(mid) < wantedOffsetMetres) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  return Math.max(ABSOLUTE_MINIMUM_RADIUS_METRES, (low + high) / 2);
+}
+
+/**
+ * Largest trunk correction a formation may need, radians.
+ *
+ * The trunk's own turn per cell is at most about 0.011 rad, so anything beyond
+ * a few hundredths means a template is not net-zero. Failing loudly here is
+ * the difference between finding that in a unit test and finding it as a 163 km
+ * arc in a 20 km cell.
+ */
+const MAX_TRUNK_CORRECTION_RADIANS = 0.08;
+
+/** Wraps an angle to (-pi, pi]. */
+function wrapToPi(radians: number): number {
+  const twoPi = Math.PI * 2;
+  let wrapped = radians % twoPi;
+  if (wrapped > Math.PI) {
+    wrapped -= twoPi;
+  }
+  if (wrapped <= -Math.PI) {
+    wrapped += twoPi;
+  }
+  return wrapped;
+}
 
 /** Yaw turned by one lobe of a serpentine. About 92 degrees. */
 const SERPENTINE_LOBE_RADIANS = 1.6;
@@ -387,8 +472,15 @@ function buildFormation(options: {
       // ten radians -- more than a full circle -- which is the opposite of the
       // calm, legible road the reservation exists to guarantee.
       const radius = reservationMinimumCurveRadiusMetres(route) * 10;
+      // Net zero, like every template: a gentle lean one way and back.
       const plan = fitPlanToLength(
-        [level(length * 0.35), arcOverLength(radius, length * 0.3, sign), level(length * 0.35)],
+        [
+          level(length * 0.3),
+          arcOverLength(radius, length * 0.2, sign),
+          level(length * 0.1),
+          arcOverLength(radius, length * 0.2, -sign),
+          level(length * 0.3),
+        ],
         length,
       );
       return {
@@ -406,12 +498,14 @@ function buildFormation(options: {
       // straight. Specified by LENGTH, not angle: at R = 31 km an angle of
       // 0.78 rad is a 24 km arc, which does not fit in a 20 km cell.
       const radius = 8_000 + paramUnit * 24_000;
-      const driftLength = length * 0.45;
+      const driftLength = length * 0.3;
       const plan = fitPlanToLength(
         [
-          level(length * 0.2),
+          level(length * 0.1),
           arcOverLength(radius, driftLength, sign, elevationGrade),
-          level(length * 0.2),
+          level(length * 0.15),
+          arcOverLength(radius, driftLength, -sign),
+          level(length * 0.1),
         ],
         length,
       );
@@ -428,16 +522,20 @@ function buildFormation(options: {
     case 'sweeping': {
       const radius = HIGH_SPEED_MINIMUM_RADIUS_METRES + paramUnit * 2_500;
       // Two opposed sweeps, so the cell does not read as one long bend.
-      // Two opposed sweeps sized by length, so a large radius cannot produce
-      // an arc longer than the cell.
-      const firstLength = length * 0.3;
-      const secondLength = length * 0.2;
+      // Two opposed sweeps that cancel EXACTLY, specified by ANGLE.
+      //
+      // Specifying these by length is how the sweeping template came to turn
+      // 7.1 radians: 30% of a 20 km cell is 6 km of arc, which at R = 840 m is
+      // a loop and a bit, and the curve crossed itself. A sweep is a sweep
+      // because of the angle it turns; the length follows from the radius.
+      const angle = 0.7 + paramUnit * 0.8;
+      const secondRadius = radius * 1.3;
       const plan = fitPlanToLength(
         [
           level(400),
-          arcOverLength(radius, firstLength, sign, elevationGrade),
+          arc(radius, sign * angle, elevationGrade),
           level(600),
-          arcOverLength(radius * 1.3, secondLength, -sign),
+          arc(secondRadius, -sign * angle),
           level(400),
         ],
         length,
@@ -465,9 +563,10 @@ function buildFormation(options: {
       const radius = minimumRadius + paramUnit * 250;
       const lobeLength = arcTotalLength(radius, SERPENTINE_LOBE_RADIANS);
       const linkLength = 60;
+      // EVEN, so the alternating lobes cancel to a net zero turn.
       const repeats = Math.max(
         2,
-        Math.floor((length - 2 * TIGHT_FORMATION_LEAD_METRES) / (lobeLength + linkLength)),
+        2 * Math.floor((length - 2 * lead) / (2 * (lobeLength + linkLength))),
       );
       const primitives = [level(lead)];
       for (let i = 0; i < repeats; i += 1) {
@@ -490,79 +589,117 @@ function buildFormation(options: {
       };
     }
     case 'coil': {
-      // TIGHT, NOT JUMPABLE. Visually this is the formation that makes the
-      // road read as Snake Way -- a stack of near-closed turns -- and it is
-      // demanding to run at speed. Passes are deliberately separated by more
-      // than any measured jump can cross, so the coil must be run, not
-      // laddered.
-      const radius = TIGHT_MINIMUM_RADIUS_METRES + paramUnit * 150;
-      const separation = MAXIMUM_REACHABLE_GAP_METRES + 20 + paramUnit * 180;
-      const turnLength = arcTotalLength(radius, 2 * Math.PI);
-      const turns = Math.max(
-        2,
-        Math.floor((length - 2 * TIGHT_FORMATION_LEAD_METRES) / (turnLength + separation)),
-      );
-      const primitives = [level(lead)];
-      for (let i = 0; i < turns; i += 1) {
-        primitives.push(arc(radius, sign * 2 * Math.PI, elevationGrade));
-        primitives.push(level(separation));
+      // TIGHT, NOT JUMPABLE: a wide switchback -- many parallel legs folded
+      // back and forth, spaced further apart than any jump can cross.
+      //
+      // This was an expanding Archimedean spiral, and the spiral had to go.
+      // Not because the spiral was wrong -- its passes really are `separation`
+      // apart everywhere -- but because of what it does to its own approach. A
+      // 3-turn coil reaches a 1.4 km radius, so its outer pass sweeps across
+      // everything within 2.8 km of its start, including the straight the road
+      // arrived on. Shortening that straight to 100 m did not help: the cell's
+      // spare length has to go somewhere, and wherever a leading straight sits,
+      // the outer pass crosses it. Measured: a 3.6 m approach between the
+      // leading straight and the spiral's third turn.
+      //
+      // Entering such a spiral safely means entering from OUTSIDE, winding in
+      // and back out -- a double spiral. That is real road engineering and it
+      // would work, but a folded switchback gives the same visual density with
+      // geometry that cannot self-intersect.
+      //
+      // The half-circles must ALTERNATE direction. Measured, because the
+      // reasoning is easy to get backwards and this codebase has a history of
+      // exactly that (M0.1 defect D-08): with 5 legs of 812 m at R = 145 m,
+      // alternating puts the leg centres at lateral 0, -303, -606, -908 and
+      // -1211 m with a 303 m closest approach, while same-direction puts them
+      // at 0, -303, 0, -303, 0 and approaches to 0.1 m. Turning the same way
+      // each time looks monotone and is not: the travel direction reverses
+      // between legs, so a left turn steps one way and the next left turn
+      // steps back.
+      const separation = MAXIMUM_REACHABLE_GAP_METRES + 30 + paramUnit * 170;
+      const radius = halfCircleRadiusForOffset(separation + route.roadWidthMetres, elevationGrade);
+      const legMetres = 600 + variantUnit * 700;
+      // ODD leg count, so the half-circle count (legs - 1) is EVEN and the
+      // fold's net turn is a multiple of 2*pi -- zero as a heading, which the
+      // macro trunk requires.
+      const legs = 5 + 2 * Math.floor(paramUnit * 3);
+      const primitives = [filler(elevationGrade), fixedStraight(legMetres, elevationGrade)];
+      for (let i = 0; i < legs - 1; i += 1) {
+        const direction = i % 2 === 0 ? sign : -sign;
+        primitives.push(arc(radius, direction * Math.PI, elevationGrade));
+        primitives.push(fixedStraight(legMetres, elevationGrade));
       }
-      primitives.push(level(lead));
+      primitives.push(filler(elevationGrade));
       const plan = fitPlanToLength(primitives, length);
       return {
         ...base,
         type,
         radiusMetres: radius,
-        repeats: turns,
+        repeats: legs,
         proximity: null,
         plan,
-        label: `coil (${turns} turns, R=${Math.round(radius)} m, passes ${Math.round(
-          separation,
-        )} m apart -- not jumpable)`,
+        label: `fold (${legs} legs of ${Math.round(legMetres)} m, R=${Math.round(
+          radius,
+        )} m, ${Math.round(separation)} m apart -- not jumpable)`,
       };
     }
     case 'coil-gate': {
-      // SHORTCUT-BEARING, and bounded. The gap is the INPUT: a full circle
-      // returns to its own start, so a straight of length `gap + roadWidth`
-      // inserted before the next circle offsets that pass by exactly that
-      // much. Nothing is measured after the fact and nothing can drift.
+      // SHORTCUT-BEARING, and built from half-circles rather than a spiral.
       //
-      // Turn count is capped at three, so at most two gaps exist and the
-      // bypassable distance stays inside MAX_CELL_BYPASS_FRACTION.
+      // A spiral cannot deliver a small gap reliably: its pass separation is
+      // perturbed by the clothoid ramps at its ends by more than the gap
+      // itself, and a beginner-tier 10 m gap came out as a 9 m OVERLAP. The
+      // half-circle construction has no such sensitivity -- two legs joined by
+      // a half-circle of radius R are exactly 2R apart, and R is chosen from
+      // the gap.
+      //
+      // Two ALTERNATING half-circles give THREE parallel legs and two jumpable
+      // gaps: consecutive legs are 2R apart and legs one and three are 4R
+      // apart, which is out of range. Alternating is what makes the lateral
+      // steps add rather than cancel (see the `fold` case for the measurement).
+      // Two is even, so the turns cancel to a net zero, which the macro trunk
+      // requires.
       const tier = SHORTCUT_TIERS[Math.min(SHORTCUT_TIERS.length - 1, Math.floor(paramUnit * 5))];
-      // Anywhere in the tier's band, not its midpoint, and kept clear of the
-      // band edges so a gap is never ambiguous between two tiers.
       const gap =
         tier === undefined
           ? 40
           : tier.minimumGapMetres +
             (0.15 + variantUnit * 0.7) * (tier.maximumGapMetres - tier.minimumGapMetres);
-      const centreSeparation = gap + route.roadWidthMetres;
-      const radius = TIGHT_MINIMUM_RADIUS_METRES + paramUnit * 120;
-      const turnLength = arcTotalLength(radius, 2 * Math.PI);
-      const turns = 2 + (variantUnit > 0.5 ? 1 : 0);
-      const primitives = [level(lead)];
-      for (let i = 0; i < turns; i += 1) {
-        primitives.push(arc(radius, sign * 2 * Math.PI, elevationGrade));
-        primitives.push(level(centreSeparation));
-      }
-      primitives.push(level(lead));
-      const plan = fitPlanToLength(primitives, length);
+      const radius = halfCircleRadiusForOffset(gap + route.roadWidthMetres, elevationGrade);
+      const actualGap =
+        primitiveLateralOffsetMetres(arc(radius, Math.PI, elevationGrade)) - route.roadWidthMetres;
+      // Centred in its cell by fillers, with fixed 600 m legs, for the same
+      // reason the switchback is: a flexible leg absorbs the cell's spare
+      // length and grows until the formation overlaps its neighbours.
+      const legMetres = 600;
+      const plan = fitPlanToLength(
+        [
+          filler(elevationGrade),
+          fixedStraight(legMetres, elevationGrade),
+          arc(radius, sign * Math.PI, elevationGrade),
+          fixedStraight(legMetres, elevationGrade),
+          arc(radius, -sign * Math.PI, elevationGrade),
+          fixedStraight(legMetres, elevationGrade),
+          filler(elevationGrade),
+        ],
+        length,
+      );
       return {
         ...base,
         type,
         radiusMetres: radius,
-        repeats: turns,
+        repeats: 2,
         proximity: {
-          gapMetres: gap,
+          gapMetres: actualGap,
           axis: 'horizontal',
-          routeSeparationMetres: turnLength + centreSeparation,
-          opportunities: turns - 1,
+          // Crossing to the next leg skips the half-circle and nothing else.
+          routeSeparationMetres: Math.PI * radius,
+          opportunities: 2,
         },
         plan,
-        label: `coil gate (${turns} turns, R=${Math.round(radius)} m, ${Math.round(
-          gap,
-        )} m between passes, ${tier?.id ?? 'unknown'} tier)`,
+        label: `parallel legs (3 legs, R=${Math.round(radius)} m, ${Math.round(
+          actualGap,
+        )} m across, ${shortcutTierForGap(actualGap)?.id ?? 'unreachable'} tier)`,
       };
     }
     case 'vertical-stack': {
@@ -609,44 +746,100 @@ function buildFormation(options: {
       };
     }
     case 'hairpins': {
-      // A half-circle of radius R puts its two legs exactly 2R apart.
+      // A switchback: alternating half-circles, so successive legs step
+      // sideways by 2R each time. Consecutive legs are 2R apart centre to
+      // centre and antiparallel -- "hairpins with nearby opposing sections",
+      // which is what section 9 asks for. See the `fold` case for the measured
+      // reason the turns alternate.
+      //
+      // Legs are a FIXED 400 m and the formation is centred in its cell by
+      // fillers at both ends. Leaving the legs flexible let them absorb the
+      // cell's spare length and grow to 4 km, at which point the switchback
+      // reached back across the cell boundary and collided with its
+      // neighbour's road.
       const tier = SHORTCUT_TIERS[Math.min(2, Math.floor(paramUnit * 3))];
       const gap =
         tier === undefined
           ? 30
           : tier.minimumGapMetres +
             (0.15 + variantUnit * 0.7) * (tier.maximumGapMetres - tier.minimumGapMetres);
-      const radius = Math.max(ABSOLUTE_MINIMUM_RADIUS_METRES, (gap + route.roadWidthMetres) / 2);
-      const repeats = 2 + Math.floor(variantUnit * 3);
-      const primitives = [level(lead)];
-      for (let i = 0; i < repeats; i += 1) {
+      const radius = halfCircleRadiusForOffset(gap + route.roadWidthMetres, elevationGrade);
+      const actualGap =
+        primitiveLateralOffsetMetres(arc(radius, Math.PI, elevationGrade)) - route.roadWidthMetres;
+      const turns = 2 * (1 + (variantUnit > 0.5 ? 1 : 0));
+      const legMetres = 400;
+      const primitives = [filler(elevationGrade), fixedStraight(legMetres, elevationGrade)];
+      for (let i = 0; i < turns; i += 1) {
         const direction = i % 2 === 0 ? sign : -sign;
         primitives.push(arc(radius, direction * Math.PI, elevationGrade));
-        primitives.push(level(lead));
+        primitives.push(fixedStraight(legMetres, elevationGrade));
       }
+      primitives.push(filler(elevationGrade));
       const plan = fitPlanToLength(primitives, length);
-      // A half-circle is pi*R metres, so even four of them at R = 45 m is
-      // under 600 m of the 20 km cell: hairpin shortcuts are frequent but
-      // individually tiny, which is the opposite trade-off from a coil gate.
       return {
         ...base,
         type,
         radiusMetres: radius,
-        repeats,
+        repeats: turns,
         proximity: {
-          gapMetres: 2 * radius - route.roadWidthMetres,
+          gapMetres: actualGap,
           axis: 'horizontal',
-          // Jumping across skips the half-circle only.
-          routeSeparationMetres: Math.PI * radius,
-          opportunities: repeats,
+          // Crossing to the adjacent leg skips the half-circle and the leg.
+          routeSeparationMetres: Math.PI * radius + legMetres,
+          opportunities: turns,
         },
         plan,
-        label: `hairpins (${repeats} turns, R=${Math.round(radius)} m, ${Math.round(
-          2 * radius - route.roadWidthMetres,
-        )} m across)`,
+        label: `switchback (${turns + 1} legs, R=${Math.round(radius)} m, ${Math.round(
+          actualGap,
+        )} m across, ${shortcutTierForGap(actualGap)?.id ?? 'unreachable'} tier)`,
       };
     }
   }
+}
+
+/**
+ * Replaces a formation's plan with one that ends on the trunk heading.
+ *
+ * Every template turns a net zero by construction (see MacroRoute's trunk
+ * commentary), so the only heading change a cell should make is the trunk's
+ * own slow meander. That is applied here, once, in one place -- rather than in
+ * each template, where it would be eight opportunities to forget.
+ *
+ * The correction is asserted to be small: if a template's net yaw is not
+ * actually zero, the correction arc absorbs it, and a large correction means a
+ * template is wrong rather than the trunk being demanding. The validator
+ * reports the largest correction applied over the route.
+ */
+function withTrunkTurn(formation: Formation): Formation {
+  // Reduced modulo 2*pi, because a heading of theta + 2*pi*N IS theta. A coil
+  // of three whole turns nets 18.85 radians and leaves the road pointing
+  // exactly where it started; cancelling the raw sum would add 150 km of
+  // corrective arc to undo a turn that never happened.
+  const netYaw = wrapToPi(planNetYawRadians(formation.plan));
+  const wanted = trunkTurnForCell(formation.cellIndex);
+  const correction = wrapToPi(wanted - netYaw);
+  if (Math.abs(correction) < 1e-9) {
+    return formation;
+  }
+  if (Math.abs(correction) > MAX_TRUNK_CORRECTION_RADIANS) {
+    throw new Error(
+      `formation ${formation.type} in cell ${formation.cellIndex} nets ${netYaw.toFixed(
+        3,
+      )} rad, needing a ${correction.toFixed(
+        3,
+      )} rad trunk correction. Templates must be net-zero; fix the template rather than widening this bound.`,
+    );
+  }
+
+  // A gentle radius, so the correction is invisible and short. 8 km of radius
+  // turns 0.011 rad in 88 m.
+  const radius = 8_000;
+  const primitives = [...formation.plan.primitives, arc(radius, correction)];
+  return {
+    ...formation,
+    plan: fitPlanToLength(primitives, formation.lengthMetres),
+    trunkCorrectionRadians: correction,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -710,6 +903,63 @@ export function pitchAtStation(
   const formation = cachedFormation(worldSeedWord, cellIndex, route);
   const grade = planGradeAt(formation.plan, stationMetres - formation.startStationMetres);
   return Math.atan(grade);
+}
+
+/**
+ * Largest |curvature| present between two global stations.
+ *
+ * Exact, from the formation plans rather than by sampling. Spans two cells
+ * when the range crosses a cell boundary.
+ */
+export function peakCurvatureBetween(
+  worldSeedWord: number,
+  fromStationMetres: number,
+  toStationMetres: number,
+  route: RouteConfig,
+): number {
+  const firstCell = cellIndexForStation(fromStationMetres);
+  const lastCell = cellIndexForStation(toStationMetres);
+  let peak = 0;
+  for (let cell = firstCell; cell <= lastCell; cell += 1) {
+    const formation = cachedFormation(worldSeedWord, cell, route);
+    peak = Math.max(
+      peak,
+      planPeakCurvatureBetween(
+        formation.plan,
+        fromStationMetres - formation.startStationMetres,
+        toStationMetres - formation.startStationMetres,
+      ),
+    );
+  }
+  return peak;
+}
+
+/**
+ * Global stations in a span where the curvature profile changes slope.
+ *
+ * Sorted and de-duplicated. Spans two cells when the range crosses a boundary.
+ */
+export function breakpointsBetween(
+  worldSeedWord: number,
+  fromStationMetres: number,
+  toStationMetres: number,
+  route: RouteConfig,
+): number[] {
+  const firstCell = cellIndexForStation(fromStationMetres);
+  const lastCell = cellIndexForStation(toStationMetres);
+  const stations: number[] = [];
+  for (let cell = firstCell; cell <= lastCell; cell += 1) {
+    const formation = cachedFormation(worldSeedWord, cell, route);
+    for (const local of planBreakpointsBetween(
+      formation.plan,
+      fromStationMetres - formation.startStationMetres,
+      toStationMetres - formation.startStationMetres,
+    )) {
+      stations.push(formation.startStationMetres + local);
+    }
+  }
+  stations.sort((a, b) => a - b);
+  return stations.filter((station, index) => index === 0 || station !== stations[index - 1]);
 }
 
 /** The formation covering a station. Convenience wrapper. */

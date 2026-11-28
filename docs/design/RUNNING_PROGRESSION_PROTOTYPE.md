@@ -16,10 +16,10 @@ permanent physical improvements survive failed attempts.**
 maxRunSpeed(xp) = min(cap, base · (1 + xp / scale) ^ exponent)
 ```
 
-| Parameter | Normal (hypothesis) | ACCELERATED (testing only) |
+| Parameter | Normal | ACCELERATED (testing only) |
 |---|---|---|
 | `baseRunSpeedMetresPerSecond` | 30 | 30 |
-| `maximumRunSpeedMetresPerSecond` (cap) | 1000 | 1000 |
+| `maximumRunSpeedMetresPerSecond` (cap) | **100** (M1) | **100** (M1) |
 | `experienceScaleMetres` | 200,000 (200 km) | **1,000 (1 km)** |
 | `growthExponent` | 0.5 | 0.5 |
 | `experienceGainMultiplier` | 1 | 1 |
@@ -46,9 +46,27 @@ Normal configuration:
 | 200 km | 42.4 m/s |
 | **600 km** | **60 m/s** — the speed the owner enjoyed |
 | 2,000 km | 95 m/s |
-| 10,000 km | 212 m/s |
-| 100,000 km | 671 m/s |
-| 220,000 km | 1000 m/s (cap) |
+| **~2,200 km** | **100 m/s — the cap (ADR-0012)** |
+| beyond | unchanged; the curve is clamped |
+
+### M1 update: the cap is 100 m/s and the curve is otherwise untouched
+
+The owner's M1 feedback set the production ceiling at 100 m/s: *"movement
+becomes fairly unpredictable above 100 m/s"*. M1 section 5 says to enforce the
+cap **without** silently changing the curve, so the base, scale and exponent
+are exactly as M0.2 proposed. The only effect is where the curve stops: at
+about 2,200 km of running instead of continuing to 220,000 km.
+
+The cap is enforced in `Progression.effectiveSpeedCeiling`, not in the config
+value, so a progression configuration asking for 5,000 m/s still tops out at
+100. The one documented exception is `developerExperimentAboveCap`, which only
+developer-only code sets and which the production build check asserts is
+absent from a shipped bundle.
+
+**What this leaves open, and it is now more pressing:** a player reaches the
+cap after roughly 2,200 km of running and then has 997,800 km with nothing
+further to earn. What progression means after the cap was open question P4 in
+M0.2 and still is.
 
 Accelerated configuration (for a short playtest):
 
@@ -146,10 +164,76 @@ would immediately override the chosen value. The panel says so.
 | P1 | Is continuous improvement the right shape, or should there be visible milestones? | Direction after playing |
 | P2 | Is 30 m/s the right starting speed? The owner said the old 11 m/s was too slow and 60 m/s was fun; 30 is a guess at the midpoint. | A number |
 | P3 | What should the production scale be? 600 km to double is a guess with no journey-duration decision behind it. | Follows from the completion-time decision (still open from M0.1) |
-| P4 | Should the cap exist at all, and where? | Direction |
+| P4 | **The cap is now decided at 100 m/s (ADR-0012).** What replaces progression after it is reached, at ~2,200 km of 1,000,000 km, is not. | Direction |
 | P5 | Should experience come only from running, or also from walking at a lower rate? | Direction |
 | P6 | Should falling cost *any* experience? Currently it costs none. | Direction |
 | P7 | What else should experience buy — acceleration, braking, air control, jump height? Currently only top speed. | Direction |
 | P8 | Should the shortcut bypass policy interact with experience at all? Currently it cannot. | Follows from the shortcut decision |
 
 **None of these is being decided in M0.2.**
+
+---
+
+## 6. M1 experience audit (section 13)
+
+M1 section 13 asks whether experience-as-route-metres creates unintended
+advantages on the inside or outside of curves, and compares five quantities.
+This is that audit. **No change to the formula is recommended.**
+
+### The five quantities, measured on the generated route
+
+| Quantity | What it is | Earns experience? |
+| --- | --- | --- |
+| **Route metres** | arc length gained along the centreline | **yes — this IS the experience** |
+| **Actual physical metres** | path length travelled, `actualMovementMetres` | no, tracked separately |
+| Forward movement | the component along the road tangent | indirectly: it is what produces route progress |
+| Lateral movement | the component across the road | no — route progress is ~0 (defect D-16) |
+| Backward movement | negative route progress | no — the eligibility test requires a positive delta |
+
+### The inside line
+
+Running the inside of a curve covers **less path for the same route
+progress**. The Frenet factor is `1 + lateral·curvature`, which is below one on
+the inside, so a metre of running buys more than a metre of route. At the
+tightest road the generator emits (a 12 m radius hairpin) with the character
+hugging the inside edge, the factor would be `1 − 5.5/12 = 0.54`, so route
+progress is 1.84× the path travelled — and the clamp `max(0.25, ...)` bounds
+the extreme case at 4×.
+
+**This is correct and it is not an exploit.** Three reasons:
+
+1. It is what running is. The inside of a bend is shorter; a runner who takes
+   it arrives sooner having run less. Charging the player for the longer line
+   would be the strange choice.
+2. **It is bounded by the route.** Experience *is* route progress, and route
+   progress over the whole journey is exactly 1,000,000 km. No line through the
+   geometry produces more experience than the route is long. There is no
+   configuration of running that farms unboundedly, because there is nothing to
+   farm — the quantity is the journey itself.
+3. The advantage is available only where the road is tight, and tight road is
+   where the player is slowest and most likely to fall. The inside line of a
+   12 m hairpin is a 6.5 m radius path that cannot be run at all (it needs
+   4.6 rad/s at 30 m/s against ~1.9 available). The cheapest experience is on
+   road that is hardest to take cheaply.
+
+### Re-running the same stretch
+
+A player can run a stretch forward, walk back, and run it again, earning route
+metres each time. This is possible and it is **strictly worse than continuing
+forward**: the return trip earns nothing, so farming yields ~0.5 experience per
+metre travelled against 1.0 for simply going on. Nothing needs to prevent it,
+because nothing recommends it.
+
+The one case where it is rational is a player who cannot pass a formation
+safely and would rather train on road they have already survived. That trades
+time for safety, and time is the resource the pilgrimage is about. It is a
+design feature of a 2,778-hour journey, not a leak.
+
+### What remains forbidden
+
+Unchanged from ADR-0009 and asserted by tests: no experience from coordinate
+rebasing, shortcut credit, falling, developer teleportation, pausing, browser
+suspension, standing, strafing, walking, or running backward. M1's developer
+navigation (`devJumpToStation`, the formation jump buttons) does not call the
+integrator, so section 18's requirement that developer navigation not affect
+lifetime statistics holds by construction.
