@@ -11,12 +11,14 @@
 
 import {
   AmbientLight,
+  CircleGeometry,
   Color,
   DirectionalLight,
   Fog,
   Group,
   HemisphereLight,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   PlaneGeometry,
   Scene,
@@ -75,7 +77,9 @@ export class Renderer {
   private readonly roadMaterial = createRoadMaterial();
   private readonly centrelineMaterial = createCentrelineMaterial();
   private readonly collisionMaterial = createCollisionMaterial();
-  private readonly chunkVisuals = new Map<number, ChunkVisual>();
+  /** Keyed "section:chunk", because a world may have several sections. */
+  private readonly chunkVisuals = new Map<string, ChunkVisual>();
+  private readonly jumpShadow: Mesh;
   private readonly player: PlayerViewParts;
   private readonly cloudPlane: Mesh;
   private spriteExperiment: DirectionalSpriteExperiment | null = null;
@@ -86,7 +90,7 @@ export class Renderer {
    * developer speed fixtures replace the route wholesale, and chunk visuals
    * are keyed by chunk index, so stale meshes must be discarded.
    */
-  private visualsRoute: unknown = null;
+  private visualsWorld: unknown = null;
 
   constructor(canvas: HTMLCanvasElement, simulation: Simulation, config: GameConfig) {
     this.simulation = simulation;
@@ -132,6 +136,19 @@ export class Renderer {
     this.player = createPlayerView(config.character);
     this.scene.add(this.player.root);
     this.scene.add(this.player.groundShadow);
+
+    // Projected jump shadow. While airborne the character's own contact
+    // shadow is hidden, so this marks the point directly below it on whatever
+    // surface is beneath — which is what makes jump height and landing
+    // accuracy readable at all (M0.2 §11).
+    this.jumpShadow = new Mesh(
+      new CircleGeometry(config.character.radiusMetres * 2.1, 24),
+      new MeshBasicMaterial({ color: 0x1d0d08, transparent: true, opacity: 0.45 }),
+    );
+    this.jumpShadow.rotation.x = -Math.PI / 2;
+    this.jumpShadow.name = 'jump-projected-shadow';
+    this.jumpShadow.visible = false;
+    this.scene.add(this.jumpShadow);
 
     const size = this.canvasSize();
     this.cameraController = new CameraController(config.camera, size.width / size.height);
@@ -278,62 +295,78 @@ export class Renderer {
   }
 
   private syncChunkVisuals(): void {
-    const route = this.simulation.route;
-    if (route !== this.visualsRoute) {
+    const world = this.simulation.world;
+    if (world !== this.visualsWorld) {
       this.invalidateChunks();
-      this.visualsRoute = route;
+      this.visualsWorld = world;
     }
-    const anchor = this.simulation.floatingOrigin.anchorChunkIndex;
-    const first = route.clampChunkIndex(anchor - this.config.render.chunksBehind);
-    const last = route.clampChunkIndex(anchor + this.config.render.chunksAhead);
+    const anchor = this.simulation.anchor;
+    const wanted = new Set<string>();
 
-    for (const [index, visual] of this.chunkVisuals) {
-      if (index < first || index > last) {
+    for (let sectionIndex = 0; sectionIndex < world.sections.length; sectionIndex += 1) {
+      const section = world.section(sectionIndex);
+      const route = section.route;
+      // Within the anchor's section the window follows the player; other
+      // sections are short developer fixtures and are drawn whole, capped so a
+      // misconfigured fixture cannot stall a frame.
+      const isAnchorSection = sectionIndex === anchor.sectionIndex;
+      const first = isAnchorSection
+        ? route.clampChunkIndex(anchor.chunkIndex - this.config.render.chunksBehind)
+        : 0;
+      const last = isAnchorSection
+        ? route.clampChunkIndex(anchor.chunkIndex + this.config.render.chunksAhead)
+        : Math.min(route.chunkCount - 1, 31);
+
+      for (let index = first; index <= last; index += 1) {
+        const key = `${sectionIndex}:${index}`;
+        wanted.add(key);
+        let visual = this.chunkVisuals.get(key);
+        if (visual === undefined) {
+          const chunk = route.getChunk(index);
+          const halfWidth = route.halfWidthAtStation(index * route.config.chunkLengthMetres);
+          const group = new Group();
+          group.name = `chunk-${key}`;
+          const road = createRoadMesh(
+            chunk,
+            {
+              halfWidthMetres: halfWidth,
+              thicknessMetres: Math.max(this.config.route.roadThicknessMetres, halfWidth * 0.18),
+              sampleStride: this.config.render.meshSampleStride,
+              presentation: this.config.presentation,
+            },
+            this.roadMaterial,
+          );
+          const centreline = createCentrelineObject(
+            chunk,
+            this.config.render.meshSampleStride,
+            this.centrelineMaterial,
+          );
+          const collision = createCollisionObject(
+            chunk,
+            halfWidth,
+            this.config.render.meshSampleStride,
+            this.collisionMaterial,
+          );
+          centreline.visible = this.showCentreline;
+          collision.visible = this.showCollision;
+          group.add(road, centreline, collision);
+          this.scene.add(group);
+          visual = { group, road, centreline, collision };
+          this.chunkVisuals.set(key, visual);
+        }
+
+        const frame = world.chunkFrame(sectionIndex, index, anchor);
+        visual.group.position.set(frame.x, frame.y, frame.z);
+        visual.group.rotation.set(0, frame.yawRadians, 0);
+      }
+    }
+
+    for (const [key, visual] of this.chunkVisuals) {
+      if (!wanted.has(key)) {
         this.scene.remove(visual.group);
         this.disposeVisual(visual);
-        this.chunkVisuals.delete(index);
+        this.chunkVisuals.delete(key);
       }
-    }
-
-    for (let index = first; index <= last; index += 1) {
-      let visual = this.chunkVisuals.get(index);
-      if (visual === undefined) {
-        const chunk = route.getChunk(index);
-        const halfWidth = route.halfWidthAtStation(index * route.config.chunkLengthMetres);
-        const group = new Group();
-        group.name = `chunk-${index}`;
-        const road = createRoadMesh(
-          chunk,
-          {
-            halfWidthMetres: halfWidth,
-            thicknessMetres: this.config.route.roadThicknessMetres,
-            sampleStride: this.config.render.meshSampleStride,
-            presentation: this.config.presentation,
-          },
-          this.roadMaterial,
-        );
-        const centreline = createCentrelineObject(
-          chunk,
-          this.config.render.meshSampleStride,
-          this.centrelineMaterial,
-        );
-        const collision = createCollisionObject(
-          chunk,
-          halfWidth,
-          this.config.render.meshSampleStride,
-          this.collisionMaterial,
-        );
-        centreline.visible = this.showCentreline;
-        collision.visible = this.showCollision;
-        group.add(road, centreline, collision);
-        this.scene.add(group);
-        visual = { group, road, centreline, collision };
-        this.chunkVisuals.set(index, visual);
-      }
-
-      const frame = route.chunkFrameRelativeTo(index, anchor);
-      visual.group.position.set(frame.x, frame.y, frame.z);
-      visual.group.rotation.set(0, frame.yawRadians, 0);
     }
   }
 
@@ -363,10 +396,16 @@ export class Renderer {
 
     // Ground shadow sits on the road surface directly beneath the character.
     const playerState = this.simulation.state.player;
+    const world = this.simulation.world;
     const route = this.simulation.route;
-    const anchor = this.simulation.floatingOrigin.anchorChunkIndex;
-    const beneath = route.sampleAtStation(playerState.stationMetres, anchor);
+    const anchor = this.simulation.anchor;
+    const beneath = world.sampleAtStation(
+      playerState.sectionIndex,
+      playerState.stationMetres,
+      anchor,
+    );
     const lateral = lateralDirection(beneath.yawRadians);
+    const grounded = playerState.grounded;
     this.player.groundShadow.position.set(
       beneath.position.x + lateral.x * playerState.lateralMetres,
       beneath.position.y + 0.03,
@@ -374,10 +413,34 @@ export class Renderer {
     );
     this.player.groundShadow.visible =
       !spriteActive &&
+      grounded &&
       Math.abs(playerState.lateralMetres) <= route.halfWidthAtStation(playerState.stationMetres);
 
+    // While airborne, project a shadow onto whatever surface is below. This
+    // is the only cue that tells the player where they are going to land.
+    if (grounded) {
+      this.jumpShadow.visible = false;
+    } else {
+      const hit = this.simulation.nearestSurface();
+      if (hit === null) {
+        this.jumpShadow.visible = false;
+      } else {
+        const hitLateral = lateralDirection(hit.yawRadians);
+        this.jumpShadow.position.set(
+          hit.centrelinePoint.x + hitLateral.x * hit.lateralMetres,
+          hit.centrelinePoint.y + 0.06,
+          hit.centrelinePoint.z + hitLateral.z * hit.lateralMetres,
+        );
+        // Shrink with height, so the apex reads as higher than the takeoff.
+        const scale = 1 / (1 + Math.max(0, hit.heightMetres) * 0.02);
+        this.jumpShadow.scale.setScalar(Math.max(0.3, scale));
+        this.jumpShadow.visible = true;
+      }
+    }
+
     const speed = Math.abs(playerState.speedMetresPerSecond);
-    const lookAheadSample = route.sampleAtStation(
+    const lookAheadSample = world.sampleAtStation(
+      playerState.sectionIndex,
       playerState.stationMetres + this.cameraController.lookAheadMetresFor(speed),
       anchor,
     );

@@ -11,10 +11,12 @@ import { ROUTE_LENGTH_METRES, WORLD_GENERATION_VERSION } from '../config/GameCon
 import type { FixedTimestepStats } from '../core/GameLoop.js';
 import type { Simulation } from '../core/Simulation.js';
 import {
+  effectiveRunSpeed,
   maxYawRateRadiansPerSecond,
   stoppingDistanceMetres,
   targetSpeedFor,
 } from '../player/PlayerPhysics.js';
+import { progressTowardCap } from '../core/Progression.js';
 import type { CameraSettings } from '../rendering/CameraController.js';
 import type { DirectionalSpriteDiagnostics } from '../rendering/DirectionalSpriteExperiment.js';
 import type { RendererStats } from '../rendering/Renderer.js';
@@ -56,7 +58,7 @@ export class Hud {
 
     const title = document.createElement('div');
     title.className = 'hud-title';
-    title.textContent = 'SNAKE WAY — M0.1 TECHNICAL PROTOTYPE';
+    title.textContent = 'SNAKE WAY — M0.2 TECHNICAL PROTOTYPE';
     this.root.appendChild(title);
 
     for (const key of [
@@ -73,6 +75,9 @@ export class Hud {
       'seed',
       'localPosition',
       'routeCoordinates',
+      'progression',
+      'jumping',
+      'shortcuts',
       'geometry',
       'braking',
       'cameraView',
@@ -117,7 +122,8 @@ export class Hud {
       }`,
     );
     const movement = inputs.config.movement;
-    const targetSpeed = targetSpeedFor(simulation.currentIntent, movement);
+    const runSpeed = effectiveRunSpeed(simulation.state, movement);
+    const targetSpeed = targetSpeedFor(simulation.currentIntent, movement, runSpeed);
     this.set(
       'speed',
       'speed',
@@ -196,6 +202,41 @@ export class Hud {
         3,
       )} m  curvature ${simulation.route.curvatureAtStation(player.stationMetres).toExponential(2)} 1/m`,
     );
+    const progression = simulation.state.progression;
+    const progressionConfig = inputs.config.progression;
+    this.set(
+      'progression',
+      'running progress',
+      `max run ${runSpeed.toFixed(1)} m/s = ${(runSpeed * 3.6).toFixed(0)} km/h   xp ${formatMetresAsKilometres(
+        progression.experienceMetres,
+        3,
+      )}   this attempt ${formatMetresAsKilometres(progression.attemptExperienceMetres, 3)}   ${
+        progressionConfig.enabled
+          ? `${(progressTowardCap(progression.experienceMetres, progressionConfig) * 100).toFixed(1)}% to cap ${progressionConfig.maximumRunSpeedMetresPerSecond} m/s`
+          : 'progression disabled'
+      }   [${progressionConfig.label}]`,
+    );
+    this.set(
+      'jumping',
+      'jump / airborne',
+      `${player.airborneCartesian ? 'CARTESIAN FLIGHT' : 'grounded chart'}   section ${
+        player.sectionIndex
+      } of ${simulation.world.sections.length}   jump ${player.jumpArmed ? 'armed' : 'spent'}   hold ${player.jumpHoldRemainingSeconds.toFixed(
+        2,
+      )} s   flight ${player.flightHorizontalMetres.toFixed(1)} m`,
+    );
+    const distancesLedger = simulation.state.distances;
+    this.set(
+      'shortcuts',
+      'shortcuts',
+      `landings ${distancesLedger.successfulLandings}   cross-section ${
+        distancesLedger.crossSectionJumps
+      }   failed ${distancesLedger.failedJumps}   bypassed +${formatMetresAsKilometres(
+        distancesLedger.bypassedForwardMetres,
+        3,
+      )} / -${formatMetresAsKilometres(distancesLedger.bypassedBackwardMetres, 3)}`,
+    );
+
     const curvature = simulation.route.curvatureAtStation(player.stationMetres);
     const radius = curvature === 0 ? Number.POSITIVE_INFINITY : 1 / Math.abs(curvature);
     const halfWidth = simulation.route.halfWidthAtStation(player.stationMetres);
@@ -211,11 +252,12 @@ export class Hud {
     this.set(
       'braking',
       'braking / steering',
-      `stop in ${stoppingDistanceMetres(player.speedMetresPerSecond, movement).toFixed(
+      `stop in ${stoppingDistanceMetres(player.speedMetresPerSecond, movement, runSpeed).toFixed(
         1,
       )} m   model ${movement.speedTransitionModel}   max yaw ${maxYawRateRadiansPerSecond(
         player.speedMetresPerSecond,
         movement,
+        runSpeed,
       ).toExponential(
         2,
       )} rad/s (${movement.steeringModel})   substeps ${simulation.lastSubstepCount}`,

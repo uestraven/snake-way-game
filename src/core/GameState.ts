@@ -48,10 +48,54 @@ export interface PlayerState {
   grounded: boolean;
   movementState: MovementState;
   /**
-   * Set once the character is far enough off the road that the curvilinear
-   * road chart is no longer meaningful. Station stops changing from then on.
+   * True while route position is not advancing.
+   *
+   * M0.2 changed when this applies. Airborne motion is now integrated in
+   * local Cartesian coordinates rather than the originating section's
+   * curvilinear chart (so the character can land on a different section), so
+   * station stops advancing the moment the character leaves the surface and
+   * resumes at the landing station. In M0 it only froze once the character was
+   * four half-widths off the road.
    */
   stationFrozen: boolean;
+
+  // ---- M0.2 multi-section and airborne state -------------------------------
+
+  /** Index of the route section the character is on or took off from. */
+  sectionIndex: number;
+  /**
+   * True while airborne position and velocity are being integrated in local
+   * Cartesian coordinates. See docs/architecture/JUMPING_AND_AIRBORNE_PHYSICS.md.
+   */
+  airborneCartesian: boolean;
+  /** Airborne position, metres, in ANCHOR-FRAME coordinates. */
+  airPositionX: number;
+  airPositionY: number;
+  airPositionZ: number;
+  /** Airborne velocity, metres per second, in anchor-frame coordinates. */
+  airVelocityX: number;
+  airVelocityY: number;
+  airVelocityZ: number;
+  /**
+   * Anchor-frame height of the surface the character left. `heightMetres` is
+   * reported relative to this during flight, so the existing fall threshold
+   * keeps its meaning.
+   */
+  airReferenceSurfaceY: number;
+  /** Seconds of lift remaining while Space is held after takeoff. */
+  jumpHoldRemainingSeconds: number;
+  /**
+   * False until the jump input is released. Prevents a held Space from
+   * re-launching the instant the character lands ("no double jumping" also
+   * means no automatic re-jump).
+   */
+  jumpArmed: boolean;
+  /** Horizontal path length flown since takeoff, metres. */
+  flightHorizontalMetres: number;
+  /** Station the character took off from, metres. */
+  takeoffStationMetres: number;
+  /** Section the character took off from. */
+  takeoffSectionIndex: number;
 }
 
 export interface DistanceLedger {
@@ -59,6 +103,40 @@ export interface DistanceLedger {
   furthestRoutePositionMetres: number;
   actualMovementMetres: number;
   lifetimeRunningMetres: number;
+
+  // ---- M0.2 shortcut accounting (§8) ---------------------------------------
+
+  /**
+   * Route distance skipped by landing further along than the character
+   * physically flew. Never counted as travelled distance and never earns
+   * experience.
+   */
+  bypassedForwardMetres: number;
+  /** Route distance given up by landing on an earlier station. */
+  bypassedBackwardMetres: number;
+  /** Landings that resolved onto a different section from the takeoff. */
+  crossSectionJumps: number;
+  /** Jumps that ended in a fall rather than a landing. */
+  failedJumps: number;
+  /** Landings of any kind. */
+  successfulLandings: number;
+}
+
+/**
+ * Running progression ledger (M0.2 §4).
+ *
+ * `experienceMetres` and `maxRunSpeedMetresPerSecond` survive a fall; the
+ * per-attempt counters do not.
+ */
+export interface ProgressionLedger {
+  /** Lifetime eligible running experience, metres. Survives falls. */
+  experienceMetres: number;
+  /** Derived from the experience total each step. Survives falls. */
+  maxRunSpeedMetresPerSecond: number;
+  /** Experience earned during the current attempt. Reset by a fall. */
+  attemptExperienceMetres: number;
+  /** Lifetime eligible running distance, metres. Identical to experience when the multiplier is 1. */
+  eligibleRunningMetres: number;
 }
 
 export interface GameState {
@@ -70,6 +148,7 @@ export interface GameState {
   lastFallTick: number;
   player: PlayerState;
   distances: DistanceLedger;
+  progression: ProgressionLedger;
 }
 
 export function createPlayerState(): PlayerState {
@@ -84,6 +163,20 @@ export function createPlayerState(): PlayerState {
     grounded: true,
     movementState: 'idle',
     stationFrozen: false,
+    sectionIndex: 0,
+    airborneCartesian: false,
+    airPositionX: 0,
+    airPositionY: 0,
+    airPositionZ: 0,
+    airVelocityX: 0,
+    airVelocityY: 0,
+    airVelocityZ: 0,
+    airReferenceSurfaceY: 0,
+    jumpHoldRemainingSeconds: 0,
+    jumpArmed: true,
+    flightHorizontalMetres: 0,
+    takeoffStationMetres: 0,
+    takeoffSectionIndex: 0,
   };
 }
 
@@ -100,6 +193,17 @@ export function createGameState(): GameState {
       furthestRoutePositionMetres: 0,
       actualMovementMetres: 0,
       lifetimeRunningMetres: 0,
+      bypassedForwardMetres: 0,
+      bypassedBackwardMetres: 0,
+      crossSectionJumps: 0,
+      failedJumps: 0,
+      successfulLandings: 0,
+    },
+    progression: {
+      experienceMetres: 0,
+      maxRunSpeedMetresPerSecond: 0,
+      attemptExperienceMetres: 0,
+      eligibleRunningMetres: 0,
     },
   };
 }
@@ -121,4 +225,7 @@ export function applyPrototypeReset(state: GameState): void {
   state.attemptNumber += 1;
   state.fallCount += 1;
   state.lastFallTick = state.tick;
+  // R08: running experience and the maximum running speed it buys survive the
+  // failed attempt. Only the per-attempt counter is cleared.
+  state.progression.attemptExperienceMetres = 0;
 }

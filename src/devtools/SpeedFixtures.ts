@@ -39,6 +39,7 @@
 
 import {
   DEFAULT_CONFIG,
+  PROGRESSION_DISABLED,
   type CameraConfig,
   type GameConfig,
   type MovementConfig,
@@ -388,6 +389,9 @@ export function buildFixture(
 
   const config: GameConfig = {
     ...baseConfig,
+    // The speed fixtures pin the run speed to their target, so running
+    // progression must not override it.
+    progression: PROGRESSION_DISABLED,
     movement,
     camera,
     route: routeConfig,

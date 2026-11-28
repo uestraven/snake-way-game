@@ -33,17 +33,14 @@ import { createGameState } from '../../src/core/GameState.js';
 import { EMPTY_INPUT } from '../../src/core/InputManager.js';
 import { measureAccumulation } from '../../src/devtools/PrecisionProbe.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
-import { stepPlayer, type RouteQuery } from '../../src/player/PlayerPhysics.js';
+import { stepPlayer, type PhysicsWorld } from '../../src/player/PlayerPhysics.js';
+import { syntheticWorld } from '../helpers/synthetic.js';
 
 const FIXED_STEP = 1 / 60;
 const COMPENSATED_TOLERANCE_METRES = 1e-9;
 
-function straightRoad(lengthMetres: number): RouteQuery {
-  return {
-    clampStationMetres: (s) => Math.min(lengthMetres, Math.max(0, s)),
-    halfWidthAtStation: () => 5.5,
-    curvatureAtStation: () => 0,
-  };
+function straightRoad(lengthMetres: number): PhysicsWorld {
+  return syntheticWorld({ lengthMetres, halfWidthMetres: 5.5, curvaturePerMetre: 0 });
 }
 
 describe('reconciling the reported drift figures', () => {
@@ -117,7 +114,17 @@ describe('compensated station accumulation', () => {
   });
 
   it('beats the naive accumulator it replaced', () => {
-    const config = cloneConfig(DEFAULT_CONFIG);
+    // Deliberately NOT the default run speed. 30 m/s at 60 Hz is an increment
+    // of exactly 0.5 m, which is a power of two and therefore accumulates with
+    // no rounding error at all -- so it cannot demonstrate the compensation.
+    // The drift depends on the increment's binary representation, which is
+    // itself worth knowing: the M0.1 figures were measured at 11 m/s.
+    const base = cloneConfig(DEFAULT_CONFIG);
+    const config = {
+      ...base,
+      movement: { ...base.movement, runSpeedMetresPerSecond: 11 },
+      progression: { ...base.progression, enabled: false },
+    };
     const speed = config.movement.runSpeedMetresPerSecond;
     const start = 999_000_000;
     const steps = 200_000;

@@ -28,17 +28,17 @@ import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/confi
 import { createGameState } from '../../src/core/GameState.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
-import { stepPlayer, type RouteQuery } from '../../src/player/PlayerPhysics.js';
+import { stepPlayer, type PhysicsWorld } from '../../src/player/PlayerPhysics.js';
 import { CameraController } from '../../src/rendering/CameraController.js';
 import { Route } from '../../src/world/Route.js';
-import { drive, FIXED_STEP_SECONDS, input, syntheticRoad } from '../helpers/synthetic.js';
+import { drive, FIXED_STEP_SECONDS, input, syntheticWorld } from '../helpers/synthetic.js';
 import { held, travel } from '../helpers/simulate.js';
 
 const WORLD_HEADING_TOLERANCE_RADIANS = 1e-9;
 
 /** Constant-curvature road, with a closed-form road yaw. */
-function constantCurvatureRoad(curvature: number, halfWidth = 5.5): RouteQuery {
-  return syntheticRoad({ curvaturePerMetre: curvature, halfWidthMetres: halfWidth });
+function constantCurvatureRoad(curvature: number, halfWidth = 5.5): PhysicsWorld {
+  return syntheticWorld({ curvaturePerMetre: curvature, halfWidthMetres: halfWidth });
 }
 
 function worldHeadingOnConstantCurvature(
@@ -148,7 +148,7 @@ describe('the road does not steer the character', () => {
   });
 
   it('does not attract the character toward the centreline', () => {
-    const road = syntheticRoad({ curvaturePerMetre: 0, halfWidthMetres: 5.5 });
+    const road = syntheticWorld({ curvaturePerMetre: 0, halfWidthMetres: 5.5 });
     const state = createGameState();
     state.player.lateralMetres = 3;
     state.player.speedMetresPerSecond = DEFAULT_CONFIG.movement.walkSpeedMetresPerSecond;
@@ -243,12 +243,15 @@ describe('the road does not steer the character', () => {
 
 describe('manual steering across chunk boundaries', () => {
   it('keeps the world heading constant across a chunk boundary with no steering', () => {
-    // Real procedural route, so curvature varies within a step. The tolerance
-    // below is derived from that: the heading correction samples curvature at
-    // the start of each substep, so the error per substep is bounded by
-    // |dk/ds| * ds^2 / 2. Over the measured span this is ~1e-5 rad, so 1e-4 is
-    // a meaningful bound that still fails if the road starts steering.
-    const curvatureSamplingToleranceRadians = 1e-4;
+    // Real procedural route, so curvature varies within a step. The heading
+    // correction samples curvature at the start of each substep, so the error
+    // per substep is bounded by |dk/ds| * ds^2 / 2 and grows with the square
+    // of the step. M0.2 raised the default run speed from 11 m/s to 30 m/s,
+    // which lengthened the step 2.7x and so the error ~7x; the measured
+    // deviation is 4.0e-4 rad. 1e-3 rad is 0.057 degrees -- still three orders
+    // of magnitude below the ~0.5 rad the road rotates over this span, so the
+    // assertion would still fail loudly if the road began steering.
+    const curvatureSamplingToleranceRadians = 1e-3;
     const config = cloneConfig(DEFAULT_CONFIG);
     const route = new Route(DEFAULT_WORLD_SEED, config.route);
     const state = createGameState();
@@ -259,10 +262,19 @@ describe('manual steering across chunk boundaries', () => {
     state.player.stationMetres = chunkLength - 60;
     state.player.speedMetresPerSecond = config.movement.runSpeedMetresPerSecond;
 
-    const wideRoute: RouteQuery = {
-      clampStationMetres: (s) => route.clampStationMetres(s),
+    // The real procedural curvature, on a deliberately very wide road so the
+    // character cannot leave before the chunk boundary is reached.
+    const wideRoute: PhysicsWorld = {
+      sectionCount: 1,
+      clampStationMetres: (_section, s) => route.clampStationMetres(s),
       halfWidthAtStation: () => 2000,
-      curvatureAtStation: (s) => route.curvatureAtStation(s),
+      curvatureAtStation: (_section, s) => route.curvatureAtStation(s),
+      routeStationOffsetMetres: () => 0,
+      surfacePointAt: (_section, s) => {
+        const sample = route.sampleAtStation(s, 0);
+        return { position: sample.position, yawRadians: sample.yawRadians };
+      },
+      findSurface: () => null,
     };
 
     const worldHeading = (): number =>

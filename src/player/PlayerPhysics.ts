@@ -1,66 +1,68 @@
 /**
- * Player movement, integrated in ROAD-RELATIVE (curvilinear) coordinates.
+ * Player movement.
  *
- * The character's position is (station, lateral, height) rather than a
- * Cartesian point:
+ * HYBRID REPRESENTATION (M0.2). Grounded motion is integrated in the road's
+ * curvilinear chart; airborne motion is integrated in local Cartesian
+ * coordinates.
  *
- *   station  arc length along the centreline, metres (authoritative)
- *   lateral  signed offset from the centreline, metres, positive to the right
- *   height   height above the road surface, metres
+ *   grounded   (station, lateral, height) on one section  — exact arc length,
+ *              exact edge test, no tunnelling (M0.1 §3)
+ *   airborne   (position, velocity) in anchor-frame metres — spatially
+ *              coherent, so the character can leave one section and land on
+ *              another
  *
- * Consequences, all of which matter for the million-kilometre requirement:
+ * Why the change. M0 and M0.1 integrated airborne motion in the ORIGINATING
+ * section's chart, which meant a jump could only ever land on the section it
+ * started from: the chart has no way to express "somewhere else". That was a
+ * design limitation rather than a defect, and it is what made cross-section
+ * jumping impossible. See docs/architecture/JUMPING_AND_AIRBORNE_PHYSICS.md
+ * for the audit and the alternatives considered.
  *
- *  - "Am I on the road?" is `|lateral| <= halfWidth`, an exact inequality on a
- *    state variable rather than a raycast against triangles. What that does and
- *    does not guarantee is set out in `docs/architecture/HIGH_SPEED_MOVEMENT.md`
- *    §3; the short version is that it is sound *provided the per-substep
- *    displacement is bounded*, which is what the substepping below enforces.
- *  - Route progress is arc length by construction. It is not character
- *    displacement from the origin, not time multiplied by speed, and not a
- *    spline parameter.
- *  - Walking backward decreases station, because `speed` is signed and
- *    `dStation` is proportional to `speed * cos(headingOffset)`.
- *  - Walking exactly sideways produces `cos(headingOffset) = 0`, hence exactly
- *    zero route progress.
- *
- * The road does NOT steer the character. The character's facing is tracked as
- * `headingOffsetRadians` *relative to the road tangent*. The character's world
- * heading is `roadYaw(station) + headingOffset`, and because the road tangent
- * rotates by `curvature * dStation` as the character advances, the offset is
- * reduced by exactly that amount — leaving the WORLD heading untouched. A
- * player who holds forward through a curve without steering therefore keeps
- * going straight while the road turns away, drifts to the outside edge, and
- * falls off. That is the intended behaviour (R06, no automatic steering, no
- * magnetic constraint), and it is asserted directly in
- * `tests/unit/manualSteering.test.ts`.
+ * What is preserved exactly from M0/M0.1:
+ *  - route progress is arc length, never displacement or elapsed time;
+ *  - walking backward reduces route position; strafing earns none;
+ *  - the road never steers the character (heading is tracked relative to the
+ *    tangent and corrected by the tangent's own rotation);
+ *  - the surface test is an exact inequality on lateral offset, substepped so
+ *    it cannot be skipped;
+ *  - station is accumulated with compensated summation.
  */
 
 import type { GameConfig, MovementConfig } from '../config/GameConfig.js';
 import type { GameState, PlayerState } from '../core/GameState.js';
+import { forwardHorizontal, lateralDirection, type Vector3Like } from '../world/Frames.js';
+import type { FindSurfaceOptions, SurfaceHit } from '../world/World.js';
 import type { MovementIntent } from './PlayerController.js';
 
 /**
- * The only thing the physics needs from the world.
+ * Everything the physics needs from the world.
  *
- * `Route` satisfies this structurally. Keeping it narrow means the movement
- * rules can be tested against a synthetic road (perfectly straight, or a
- * constant-radius curve) with no procedural generation involved.
+ * Narrow on purpose: the movement rules can then be tested against synthetic
+ * geometry (a perfectly straight road, a constant-radius curve, two parallel
+ * slabs) with no procedural generation involved. `World` satisfies it.
  */
-export interface RouteQuery {
-  clampStationMetres(stationMetres: number): number;
-  halfWidthAtStation(stationMetres: number): number;
-  curvatureAtStation(stationMetres: number): number;
+export interface PhysicsWorld {
+  /** Number of sections. 1 for Snake Way itself. */
+  readonly sectionCount: number;
+  clampStationMetres(sectionIndex: number, stationMetres: number): number;
+  halfWidthAtStation(sectionIndex: number, stationMetres: number): number;
+  curvatureAtStation(sectionIndex: number, stationMetres: number): number;
+  /**
+   * Station on the conceptual whole route corresponding to a section's
+   * station zero. Zero for a single-section world.
+   */
+  routeStationOffsetMetres(sectionIndex: number): number;
+  /** Centreline point and tangent yaw at a station, in ANCHOR-FRAME metres. */
+  surfacePointAt(
+    sectionIndex: number,
+    stationMetres: number,
+  ): { readonly position: Vector3Like; readonly yawRadians: number };
+  /** Nearest landable road surface to an anchor-frame point, or null. */
+  findSurface(point: Vector3Like, options: FindSurfaceOptions): SurfaceHit | null;
 }
 
 /** Below this speed the character is reported as idle. */
 const IDLE_SPEED_THRESHOLD = 0.05;
-
-/**
- * Multiple of the road half-width beyond which the curvilinear road chart is
- * abandoned and station stops changing. Keeps `1 - lateral * curvature`
- * safely away from zero.
- */
-const CHART_ABANDON_HALF_WIDTHS = 4;
 
 /** Smallest speed used as a divisor in the lateral-acceleration steering model. */
 const MIN_STEERING_SPEED = 0.5;
@@ -74,6 +76,19 @@ export interface PhysicsStepResult {
   readonly stationDeltaMetres: number;
   /** Number of integration substeps used. Surfaced in the developer HUD. */
   readonly substeps: number;
+  /** Eligible running metres earned this step (see Progression). */
+  readonly eligibleRunningMetres: number;
+  /** True when a landing resolved this step. */
+  readonly landed: boolean;
+  /** True when the character left the surface this step. */
+  readonly tookOff: boolean;
+  /**
+   * The surface nearest the character at the end of the step, while airborne.
+   *
+   * Returned so the caller can keep the floating origin anchored near the
+   * character during a long flight without paying for a second spatial query.
+   */
+  readonly nearestSurface: SurfaceHit | null;
 }
 
 function approach(current: number, target: number, maxDelta: number): number {
@@ -97,10 +112,25 @@ function wrapAngle(radians: number): number {
   return wrapped;
 }
 
+/**
+ * Maximum running speed currently available.
+ *
+ * Progression raises this over the journey; with progression disabled it is
+ * the configured constant.
+ */
+export function effectiveRunSpeed(state: GameState, movement: MovementConfig): number {
+  const progressed = state.progression.maxRunSpeedMetresPerSecond;
+  return progressed > 0 ? progressed : movement.runSpeedMetresPerSecond;
+}
+
 /** Target speed implied by the intent, signed. */
-export function targetSpeedFor(intent: MovementIntent, movement: MovementConfig): number {
+export function targetSpeedFor(
+  intent: MovementIntent,
+  movement: MovementConfig,
+  runSpeedMetresPerSecond: number,
+): number {
   if (intent.throttle > 0) {
-    return intent.wantsRun ? movement.runSpeedMetresPerSecond : movement.walkSpeedMetresPerSecond;
+    return intent.wantsRun ? runSpeedMetresPerSecond : movement.walkSpeedMetresPerSecond;
   }
   if (intent.throttle < 0) {
     return -movement.backwardSpeedMetresPerSecond;
@@ -109,28 +139,26 @@ export function targetSpeedFor(intent: MovementIntent, movement: MovementConfig)
 }
 
 /** Acceleration magnitude used when closing on a higher-magnitude target. */
-export function accelerationRate(movement: MovementConfig): number {
+export function accelerationRate(movement: MovementConfig, runSpeed: number): number {
   return movement.speedTransitionModel === 'constantTime'
-    ? movement.runSpeedMetresPerSecond / Math.max(1e-3, movement.accelerationTimeSeconds)
+    ? runSpeed / Math.max(1e-3, movement.accelerationTimeSeconds)
     : movement.accelerationMetresPerSecondSquared;
 }
 
 /** Deceleration magnitude used when closing on a lower-magnitude target. */
-export function decelerationRate(movement: MovementConfig): number {
+export function decelerationRate(movement: MovementConfig, runSpeed: number): number {
   return movement.speedTransitionModel === 'constantTime'
-    ? movement.runSpeedMetresPerSecond / Math.max(1e-3, movement.brakingTimeSeconds)
+    ? runSpeed / Math.max(1e-3, movement.brakingTimeSeconds)
     : movement.decelerationMetresPerSecondSquared;
 }
 
-/**
- * Distance required to come to a stop from `speed`, metres.
- *
- * Under `constantTime` this is `speed * brakingTime / 2`, which grows only
- * linearly with speed; under `fixedRate` it is `speed² / 2a`, which grows
- * quadratically and is the reason the fixed-rate model fails at extreme speed.
- */
-export function stoppingDistanceMetres(speed: number, movement: MovementConfig): number {
-  const rate = decelerationRate(movement);
+/** Distance required to come to a stop from `speed`, metres. */
+export function stoppingDistanceMetres(
+  speed: number,
+  movement: MovementConfig,
+  runSpeed: number,
+): number {
+  const rate = decelerationRate(movement, runSpeed);
   if (rate <= 0) {
     return Number.POSITIVE_INFINITY;
   }
@@ -138,14 +166,18 @@ export function stoppingDistanceMetres(speed: number, movement: MovementConfig):
 }
 
 /** Maximum yaw rate available at a given speed, radians per second. */
-export function maxYawRateRadiansPerSecond(speed: number, movement: MovementConfig): number {
+export function maxYawRateRadiansPerSecond(
+  speed: number,
+  movement: MovementConfig,
+  runSpeed: number,
+): number {
   if (movement.steeringModel === 'lateralAcceleration') {
     const fromLateral =
       movement.lateralAccelerationLimitMetresPerSecondSquared /
       Math.max(MIN_STEERING_SPEED, Math.abs(speed));
     return Math.min(movement.steeringRadiansPerSecond, fromLateral);
   }
-  const speedFraction = Math.min(1, Math.abs(speed) / movement.runSpeedMetresPerSecond);
+  const speedFraction = Math.min(1, Math.abs(speed) / Math.max(1e-6, runSpeed));
   const authority = 1 + (movement.steeringAuthorityAtRunSpeed - 1) * speedFraction;
   return movement.steeringRadiansPerSecond * authority;
 }
@@ -153,11 +185,8 @@ export function maxYawRateRadiansPerSecond(speed: number, movement: MovementConf
 /**
  * Number of integration substeps for one fixed step.
  *
- * Chosen so the displacement within a substep stays below both the configured
- * budget and a fraction of the road half-width. The caller passes the PEAK of
- * the current speed, the target speed and the vertical speed, so neither a
- * hard acceleration inside the step nor a fast descent can outrun the
- * estimate.
+ * Bounds the displacement within a substep to a fraction of the road
+ * half-width, which is the premise the collision guarantee rests on (M0.1 §3).
  */
 export function substepCount(
   peakSpeedMetresPerSecond: number,
@@ -176,29 +205,17 @@ export function substepCount(
   return Math.min(movement.maxSubstepsPerStep, Math.ceil(displacement / budget));
 }
 
-interface SubstepOutcome {
-  readonly horizontalDisplacementMetres: number;
-  readonly heightDeltaMetres: number;
-}
-
 /**
  * Advances station using compensated (Kahan) summation.
  *
- * Why this matters (REV-04): naive repeated addition of a per-step increment
- * drifts by about 0.3 parts per million of the distance travelled. Over the
- * full 1,000,000 km route that is roughly 300 metres, not the 8.7 m the M0
- * handoff quoted — 8.7 m was the drift over the 28,512 km covered by the
- * 720-hour experiment, and the M0 document wrongly described it as a
- * full-route figure. The compensation term costs three extra floating-point
- * operations per substep and removes the drift entirely.
+ * Naive repeated addition drifts ~0.3 ppm of distance travelled, which is
+ * 131 m over the full route (M0.1 REV-04).
  */
-function advanceStation(player: PlayerState, route: RouteQuery, delta: number): void {
+function advanceStation(player: PlayerState, world: PhysicsWorld, delta: number): void {
   const y = delta - player.stationCompensationMetres;
   const t = player.stationMetres + y;
-  const clamped = route.clampStationMetres(t);
+  const clamped = world.clampStationMetres(player.sectionIndex, t);
   if (clamped !== t) {
-    // Clamping discards the compensation: the residual no longer refers to a
-    // reachable station.
     player.stationCompensationMetres = 0;
   } else {
     player.stationCompensationMetres = t - player.stationMetres - y;
@@ -206,63 +223,155 @@ function advanceStation(player: PlayerState, route: RouteQuery, delta: number): 
   player.stationMetres = clamped;
 }
 
-function integrateSubstep(
+/**
+ * Converts the grounded curvilinear state into Cartesian flight state.
+ *
+ * Forward momentum is preserved exactly: the horizontal velocity is the
+ * character's current speed along its current world heading. That is what
+ * makes a running jump travel further than a walking one — nothing special is
+ * added for running.
+ */
+function beginFlight(
   player: PlayerState,
-  route: RouteQuery,
+  world: PhysicsWorld,
+  verticalSpeed: number,
+  movement: MovementConfig,
+): void {
+  const surface = world.surfacePointAt(player.sectionIndex, player.stationMetres);
+  const lateral = lateralDirection(surface.yawRadians);
+  const worldYaw = surface.yawRadians + player.headingOffsetRadians;
+  const forward = forwardHorizontal(worldYaw);
+
+  player.airPositionX = surface.position.x + lateral.x * player.lateralMetres;
+  player.airPositionY = surface.position.y + player.heightMetres;
+  player.airPositionZ = surface.position.z + lateral.z * player.lateralMetres;
+  player.airVelocityX = forward.x * player.speedMetresPerSecond;
+  player.airVelocityY = verticalSpeed;
+  player.airVelocityZ = forward.z * player.speedMetresPerSecond;
+  player.airReferenceSurfaceY = surface.position.y;
+
+  player.grounded = false;
+  player.airborneCartesian = true;
+  player.stationFrozen = true;
+  player.verticalSpeedMetresPerSecond = verticalSpeed;
+  player.flightHorizontalMetres = 0;
+  player.takeoffStationMetres = player.stationMetres;
+  player.takeoffSectionIndex = player.sectionIndex;
+  player.jumpHoldRemainingSeconds = verticalSpeed > 0 ? movement.jumpHoldSeconds : 0;
+}
+
+/** Resolves a landing onto a surface, recovering curvilinear state from velocity. */
+function land(state: GameState, world: PhysicsWorld, hit: SurfaceHit): void {
+  const player = state.player;
+  const tangent = forwardHorizontal(hit.yawRadians);
+  const normal = lateralDirection(hit.yawRadians);
+  const along = player.airVelocityX * tangent.x + player.airVelocityZ * tangent.z;
+  const across = player.airVelocityX * normal.x + player.airVelocityZ * normal.z;
+
+  const globalBefore =
+    world.routeStationOffsetMetres(player.takeoffSectionIndex) + player.takeoffStationMetres;
+  const globalAfter = world.routeStationOffsetMetres(hit.sectionIndex) + hit.stationMetres;
+  const routeDelta = globalAfter - globalBefore;
+
+  player.sectionIndex = hit.sectionIndex;
+  player.stationMetres = hit.stationMetres;
+  player.stationCompensationMetres = 0;
+  player.lateralMetres = hit.lateralMetres;
+  player.heightMetres = 0;
+  player.speedMetresPerSecond = Math.hypot(along, across);
+  player.headingOffsetRadians = wrapAngle(Math.atan2(-across, along));
+  player.verticalSpeedMetresPerSecond = 0;
+  player.grounded = true;
+  player.airborneCartesian = false;
+  player.stationFrozen = false;
+  player.jumpHoldRemainingSeconds = 0;
+
+  const distances = state.distances;
+  distances.successfulLandings += 1;
+  if (hit.sectionIndex !== player.takeoffSectionIndex) {
+    distances.crossSectionJumps += 1;
+  }
+  // Route distance that was skipped rather than travelled. A jump straight
+  // along the road flies about as far as it advances, so this is ~0; cutting
+  // a hairpin advances far more than it flies, and that difference is the
+  // bypass. It is recorded separately and never counted as travelled distance
+  // nor rewarded with experience (M0.2 §8).
+  if (routeDelta > 0) {
+    const bypassed = routeDelta - player.flightHorizontalMetres;
+    if (bypassed > 0) {
+      distances.bypassedForwardMetres += bypassed;
+    }
+  } else if (routeDelta < 0) {
+    distances.bypassedBackwardMetres += -routeDelta;
+  }
+}
+
+interface SubstepOutcome {
+  readonly pathMetres: number;
+  readonly eligibleRunningMetres: number;
+  readonly landed: boolean;
+  readonly tookOff: boolean;
+  readonly nearestSurface: SurfaceHit | null;
+}
+
+function integrateGroundedSubstep(
+  state: GameState,
+  world: PhysicsWorld,
   intent: MovementIntent,
   config: GameConfig,
   deltaSeconds: number,
   allowJump: boolean,
 ): SubstepOutcome {
+  const player = state.player;
   const movement = config.movement;
-  const halfWidth = route.halfWidthAtStation(player.stationMetres);
-  const curvature = route.curvatureAtStation(player.stationMetres);
+  const runSpeed = effectiveRunSpeed(state, movement);
+  const section = player.sectionIndex;
+  const halfWidth = world.halfWidthAtStation(section, player.stationMetres);
+  const curvature = world.curvatureAtStation(section, player.stationMetres);
 
   // ---- longitudinal speed -------------------------------------------------
-  // Airborne characters keep whatever speed they had: there is no air thrust
-  // and no air braking.
-  if (player.grounded) {
-    const targetSpeed = targetSpeedFor(intent, movement);
-    if (intent.throttle === 0) {
-      // Forward input released: no intentional acceleration, only decay.
-      player.speedMetresPerSecond = approach(
-        player.speedMetresPerSecond,
-        0,
-        decelerationRate(movement) * deltaSeconds,
-      );
-    } else {
-      // Closing on a lower-magnitude target (including releasing Shift while
-      // still holding forward) brakes; closing on a higher one accelerates.
-      const overshooting =
-        (targetSpeed >= 0 && player.speedMetresPerSecond > targetSpeed) ||
-        (targetSpeed <= 0 && player.speedMetresPerSecond < targetSpeed);
-      const rate = overshooting ? decelerationRate(movement) : accelerationRate(movement);
-      player.speedMetresPerSecond = approach(
-        player.speedMetresPerSecond,
-        targetSpeed,
-        rate * deltaSeconds,
-      );
-    }
+  const targetSpeed = targetSpeedFor(intent, movement, runSpeed);
+  if (intent.throttle === 0) {
+    player.speedMetresPerSecond = approach(
+      player.speedMetresPerSecond,
+      0,
+      decelerationRate(movement, runSpeed) * deltaSeconds,
+    );
+  } else {
+    const overshooting =
+      (targetSpeed >= 0 && player.speedMetresPerSecond > targetSpeed) ||
+      (targetSpeed <= 0 && player.speedMetresPerSecond < targetSpeed);
+    const rate = overshooting
+      ? decelerationRate(movement, runSpeed)
+      : accelerationRate(movement, runSpeed);
+    player.speedMetresPerSecond = approach(
+      player.speedMetresPerSecond,
+      targetSpeed,
+      rate * deltaSeconds,
+    );
   }
 
   // ---- steering -----------------------------------------------------------
-  // Steering RIGHT lowers the heading offset.
-  //
-  // This is forced by the frame convention (see world/Frames.ts): increasing
-  // yaw rotates the forward vector from +X toward -Z, while the road's "right"
-  // normal is +Z. So an increasing yaw is a LEFT turn, and the lateral
-  // velocity component is -sin(headingOffset), not +sin. M0 had both of these
-  // signs inverted in a way that cancelled for the motion but not for the
-  // rendered facing, so the character visibly faced left while moving right.
-  // See docs/architecture/HIGH_SPEED_MOVEMENT.md, defect D-08.
-  const yawRate = maxYawRateRadiansPerSecond(player.speedMetresPerSecond, movement);
-  const airAuthority = player.grounded ? 1 : movement.airSteeringFactor;
-  player.headingOffsetRadians -= intent.steer * yawRate * airAuthority * deltaSeconds;
+  // Steering RIGHT lowers the heading offset: increasing yaw rotates the
+  // forward vector away from the road's right normal in this frame
+  // convention, so an increasing yaw is a LEFT turn (M0.1 defect D-08).
+  const yawRate = maxYawRateRadiansPerSecond(player.speedMetresPerSecond, movement, runSpeed);
+  player.headingOffsetRadians -= intent.steer * yawRate * deltaSeconds;
 
-  // ---- jump (feasibility experiment, not a required feature) --------------
-  if (allowJump && player.grounded && intent.wantsJump) {
-    player.grounded = false;
-    player.verticalSpeedMetresPerSecond = movement.jumpImpulseMetresPerSecond;
+  // ---- jump ---------------------------------------------------------------
+  // Requires a fresh press: a held Space must not relaunch the instant the
+  // character lands. `jumpArmed` is cleared on takeoff and restored only when
+  // the input is released.
+  if (allowJump && intent.wantsJump && player.jumpArmed) {
+    player.jumpArmed = false;
+    beginFlight(player, world, movement.jumpImpulseMetresPerSecond, movement);
+    return {
+      pathMetres: 0,
+      eligibleRunningMetres: 0,
+      landed: false,
+      tookOff: true,
+      nearestSurface: null,
+    };
   }
 
   // ---- horizontal motion in road coordinates ------------------------------
@@ -270,117 +379,212 @@ function integrateSubstep(
   const alongMetres = horizontalSpeed * Math.cos(player.headingOffsetRadians) * deltaSeconds;
   const lateralMetres = -horizontalSpeed * Math.sin(player.headingOffsetRadians) * deltaSeconds;
 
-  // Frenet correction: a path offset laterally by `t` on a curve of curvature
-  // `k` is longer or shorter than the centreline by (1 + t*k).
-  //
-  // The sign follows from the frame convention: dN/ds = +k*T here (not -k*T
-  // as in the textbook Frenet frame), so d/ds[C + tN] = (1 + tk)T. Being on
-  // the OUTSIDE of a curve must make your path longer than the centreline, so
-  // `along / (1 + tk) < along`. M0 used (1 - tk), which inverted that: hugging
-  // the outside of a 95 m curve over-reported route progress by up to 5.8%.
-  // See docs/architecture/HIGH_SPEED_MOVEMENT.md, defect D-09.
-  //
-  // The chart degenerates as `t` approaches `-1/k`, and beyond that the factor
-  // changes sign — which, before M0.1, let an extreme-speed lateral excursion
-  // drive route position BACKWARD while the player held forward. The factor is
-  // therefore clamped positive and bounded away from zero, and station freezes
-  // entirely once the character is far enough off the road for the chart to be
-  // meaningless.
+  // Frenet correction. dN/ds = +k*T under this convention, so a path offset
+  // laterally by t is (1 + t*k) times the centreline length (M0.1 defect D-09).
   const frenetScale = 1 + player.lateralMetres * curvature;
   const safeFrenetScale = Math.min(2, Math.max(0.25, frenetScale));
-  const stationDelta = player.stationFrozen ? 0 : alongMetres / safeFrenetScale;
+  const stationDelta = alongMetres / safeFrenetScale;
 
   const previousStation = player.stationMetres;
-  if (!player.stationFrozen) {
-    advanceStation(player, route, stationDelta);
-  }
+  advanceStation(player, world, stationDelta);
   player.lateralMetres += lateralMetres;
 
-  // The road tangent rotated beneath the character. The character's own world
-  // heading did not change, so its heading *relative to the road* must.
   const appliedStationDelta = player.stationMetres - previousStation;
   player.headingOffsetRadians = wrapAngle(
     player.headingOffsetRadians - curvature * appliedStationDelta,
   );
 
   // ---- leaving the surface ------------------------------------------------
-  if (player.grounded && Math.abs(player.lateralMetres) > halfWidth) {
-    player.grounded = false;
-    player.verticalSpeedMetresPerSecond = 0;
+  if (Math.abs(player.lateralMetres) > halfWidth) {
+    // Walking off an edge enters the SAME Cartesian flight model as a jump, so
+    // a character that steps off a high section can land on a lower one.
+    beginFlight(player, world, 0, movement);
+    return {
+      pathMetres: Math.abs(horizontalSpeed) * deltaSeconds,
+      eligibleRunningMetres: 0,
+      landed: false,
+      tookOff: true,
+      nearestSurface: null,
+    };
   }
 
-  // ---- vertical motion ----------------------------------------------------
-  let heightDelta = 0;
-  if (!player.grounded) {
-    player.verticalSpeedMetresPerSecond -= movement.gravityMetresPerSecondSquared * deltaSeconds;
-    heightDelta = player.verticalSpeedMetresPerSecond * deltaSeconds;
-    player.heightMetres += heightDelta;
+  // ---- running experience eligibility -------------------------------------
+  //
+  // Experience is earned per metre of ROUTE PROGRESS made while running, not
+  // per metre of path travelled. That distinction matters:
+  //
+  //  - strafing produces a path but no route progress, so it earns nothing.
+  //    (Path length would have earned it: cos(-pi/2) is 6.1e-17, not 0, so a
+  //    "did the station advance" test alone is not enough.)
+  //  - running the outside of a curve covers more path for less route, and is
+  //    rewarded for the route it actually earns;
+  //  - bypassed distance is added on LANDING, never here, so a shortcut can
+  //    never be converted into experience.
+  //
+  // `lifetimeRunningMetres` separately tracks path length while running, so
+  // both figures are available.
+  const eligible =
+    intent.throttle > 0 && intent.wantsRun && appliedStationDelta > 0 ? appliedStationDelta : 0;
 
-    const overRoad = Math.abs(player.lateralMetres) <= halfWidth;
-    if (overRoad && player.heightMetres <= 0 && player.verticalSpeedMetresPerSecond <= 0) {
-      player.heightMetres = 0;
-      player.verticalSpeedMetresPerSecond = 0;
-      player.grounded = true;
+  return {
+    pathMetres: Math.abs(horizontalSpeed) * deltaSeconds,
+    eligibleRunningMetres: eligible,
+    landed: false,
+    tookOff: false,
+    nearestSurface: null,
+  };
+}
+
+function integrateAirborneSubstep(
+  state: GameState,
+  world: PhysicsWorld,
+  intent: MovementIntent,
+  config: GameConfig,
+  deltaSeconds: number,
+): SubstepOutcome {
+  const player = state.player;
+  const movement = config.movement;
+
+  // ---- airborne steering and thrust ---------------------------------------
+  // Limited, configurable, and it cannot create flight: the horizontal speed
+  // can be nudged, the vertical speed cannot (except during the jump-hold
+  // window, which only extends a rise already in progress).
+  let horizontalSpeed = Math.hypot(player.airVelocityX, player.airVelocityZ);
+  let yaw = Math.atan2(-player.airVelocityZ, player.airVelocityX);
+  yaw -= intent.steer * movement.airborneSteeringRadiansPerSecond * deltaSeconds;
+  if (intent.throttle !== 0) {
+    horizontalSpeed = Math.max(
+      0,
+      horizontalSpeed +
+        intent.throttle * movement.airborneAccelerationMetresPerSecondSquared * deltaSeconds,
+    );
+  }
+  player.airVelocityX = Math.cos(yaw) * horizontalSpeed;
+  player.airVelocityZ = -Math.sin(yaw) * horizontalSpeed;
+
+  // ---- variable jump height ------------------------------------------------
+  if (
+    player.jumpHoldRemainingSeconds > 0 &&
+    intent.wantsJump &&
+    player.airVelocityY > 0 &&
+    movement.jumpHoldSeconds > 0
+  ) {
+    const used = Math.min(player.jumpHoldRemainingSeconds, deltaSeconds);
+    player.airVelocityY += movement.jumpHoldAccelerationMetresPerSecondSquared * used;
+    player.jumpHoldRemainingSeconds -= used;
+  } else {
+    player.jumpHoldRemainingSeconds = 0;
+  }
+
+  // ---- gravity and integration --------------------------------------------
+  player.airVelocityY -= movement.gravityMetresPerSecondSquared * deltaSeconds;
+  const dx = player.airVelocityX * deltaSeconds;
+  const dy = player.airVelocityY * deltaSeconds;
+  const dz = player.airVelocityZ * deltaSeconds;
+  player.airPositionX += dx;
+  player.airPositionY += dy;
+  player.airPositionZ += dz;
+  player.verticalSpeedMetresPerSecond = player.airVelocityY;
+
+  const horizontalStep = Math.hypot(dx, dz);
+  player.flightHorizontalMetres += horizontalStep;
+  player.heightMetres = player.airPositionY - player.airReferenceSurfaceY;
+
+  // ---- landing ------------------------------------------------------------
+  const hit = world.findSurface(
+    { x: player.airPositionX, y: player.airPositionY, z: player.airPositionZ },
+    {
+      radiusMetres: movement.landingSearchRadiusMetres,
+      verticalRangeMetres: Math.max(50, movement.landingSearchRadiusMetres),
+      anchorChunkWindow: 2,
+      maxChunksPerSection: 48,
+    },
+  );
+
+  let landed = false;
+  if (hit !== null && player.airVelocityY <= 0) {
+    // Swept condition: the feet are at or just below the surface, and no
+    // further below it than this substep could have carried them. That
+    // prevents both snapping onto a distant surface and falling through one.
+    const maxPenetration = Math.abs(dy) + movement.landingToleranceMetres;
+    if (
+      hit.heightMetres <= movement.landingToleranceMetres &&
+      hit.heightMetres >= -maxPenetration
+    ) {
+      land(state, world, hit);
+      landed = true;
     }
   }
 
-  if (
-    !player.grounded &&
-    !player.stationFrozen &&
-    Math.abs(player.lateralMetres) > halfWidth * CHART_ABANDON_HALF_WIDTHS
-  ) {
-    player.stationFrozen = true;
-  }
-
-  // Horizontal path length is exactly |speed| * dt: the Frenet correction
-  // cancels out of the velocity magnitude by construction.
   return {
-    horizontalDisplacementMetres: Math.abs(horizontalSpeed) * deltaSeconds,
-    heightDeltaMetres: heightDelta,
+    pathMetres: Math.hypot(dx, dy, dz),
+    eligibleRunningMetres: 0,
+    landed,
+    tookOff: false,
+    nearestSurface: hit,
   };
 }
 
 export function stepPlayer(
   state: GameState,
-  route: RouteQuery,
+  world: PhysicsWorld,
   intent: MovementIntent,
   config: GameConfig,
   deltaSeconds: number,
 ): PhysicsStepResult {
   const player = state.player;
   const movement = config.movement;
+  const runSpeed = effectiveRunSpeed(state, movement);
 
-  // The vertical speed is included so that a fast descent cannot skip the
-  // landing window: the grounded test is only evaluated at substep endpoints.
+  // Re-arm the jump as soon as the input is released.
+  if (!intent.wantsJump) {
+    player.jumpArmed = true;
+  }
+
+  // `grounded` is the authority on which chart applies. If a caller (or a
+  // test fixture) hands us an airborne state that has no Cartesian flight
+  // state yet, derive it from the curvilinear state rather than running the
+  // grounded integrator on an airborne character.
+  if (!player.grounded && !player.airborneCartesian) {
+    beginFlight(player, world, player.verticalSpeedMetresPerSecond, movement);
+  }
+
+  const verticalSpeed = player.airborneCartesian
+    ? player.airVelocityY
+    : player.verticalSpeedMetresPerSecond;
   const peakSpeed = Math.max(
     Math.abs(player.speedMetresPerSecond),
-    Math.abs(targetSpeedFor(intent, movement)),
-    Math.abs(player.verticalSpeedMetresPerSecond),
+    Math.abs(targetSpeedFor(intent, movement, runSpeed)),
+    Math.abs(verticalSpeed),
+    player.airborneCartesian ? Math.hypot(player.airVelocityX, player.airVelocityZ) : 0,
   );
   const substeps = substepCount(
     peakSpeed,
-    route.halfWidthAtStation(player.stationMetres),
+    world.halfWidthAtStation(player.sectionIndex, player.stationMetres),
     deltaSeconds,
     movement,
   );
   const substepSeconds = deltaSeconds / substeps;
 
-  const stationBefore = player.stationMetres;
-  let horizontalDisplacement = 0;
-  let heightDelta = 0;
+  const globalStationBefore =
+    world.routeStationOffsetMetres(player.sectionIndex) + player.stationMetres;
+  let pathMetres = 0;
+  let eligibleRunningMetres = 0;
+  let landed = false;
+  let tookOff = false;
+  let nearestSurface: SurfaceHit | null = null;
 
   for (let i = 0; i < substeps; i += 1) {
-    const outcome = integrateSubstep(
-      player,
-      route,
-      intent,
-      config,
-      substepSeconds,
-      // The jump is an impulse, not a rate: it must fire once per fixed step.
-      i === 0,
-    );
-    horizontalDisplacement += outcome.horizontalDisplacementMetres;
-    heightDelta += outcome.heightDeltaMetres;
+    const outcome = player.grounded
+      ? integrateGroundedSubstep(state, world, intent, config, substepSeconds, i === 0)
+      : integrateAirborneSubstep(state, world, intent, config, substepSeconds);
+    pathMetres += outcome.pathMetres;
+    eligibleRunningMetres += outcome.eligibleRunningMetres;
+    landed = landed || outcome.landed;
+    tookOff = tookOff || outcome.tookOff;
+    if (outcome.nearestSurface !== null) {
+      nearestSurface = outcome.nearestSurface;
+    }
   }
 
   // ---- movement state -----------------------------------------------------
@@ -396,25 +600,31 @@ export function stepPlayer(
     player.movementState = 'walking';
   }
 
-  // ---- distance ledger ----------------------------------------------------
-  const displacement = Math.sqrt(
-    horizontalDisplacement * horizontalDisplacement + heightDelta * heightDelta,
-  );
-
+  // ---- ledgers ------------------------------------------------------------
   const distances = state.distances;
-  distances.actualMovementMetres += displacement;
-  distances.routePositionMetres = player.stationMetres;
-  if (player.stationMetres > distances.furthestRoutePositionMetres) {
-    distances.furthestRoutePositionMetres = player.stationMetres;
+  distances.actualMovementMetres += pathMetres;
+  const globalStation = world.routeStationOffsetMetres(player.sectionIndex) + player.stationMetres;
+  distances.routePositionMetres = globalStation;
+  if (globalStation > distances.furthestRoutePositionMetres) {
+    distances.furthestRoutePositionMetres = globalStation;
   }
   if (player.movementState === 'running') {
-    distances.lifetimeRunningMetres += displacement;
+    distances.lifetimeRunningMetres += pathMetres;
+  }
+
+  const fell = player.heightMetres < config.presentation.fallResetHeightMetres;
+  if (fell && !player.grounded) {
+    distances.failedJumps += 1;
   }
 
   return {
-    fellBelowThreshold: player.heightMetres < config.presentation.fallResetHeightMetres,
-    displacementMetres: displacement,
-    stationDeltaMetres: player.stationMetres - stationBefore,
+    fellBelowThreshold: fell,
+    displacementMetres: pathMetres,
+    stationDeltaMetres: globalStation - globalStationBefore,
     substeps,
+    eligibleRunningMetres,
+    landed,
+    tookOff,
+    nearestSurface,
   };
 }

@@ -32,6 +32,14 @@ const FORBIDDEN = [
   'sprite-experiment',
   'Narrow and demanding',
   'stress experiment',
+  // M0.2 developer-only fixtures and controls.
+  'Jump laboratory',
+  'jump-lab',
+  'dev-world-',
+  'dev-speed-',
+  'dev-progression-',
+  'planet-debug-sphere',
+  'not part of Snake Way',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

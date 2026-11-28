@@ -18,7 +18,16 @@
  */
 
 import './DevPanel.css';
-import type { GameConfig } from '../config/GameConfig.js';
+import {
+  ACCELERATED_PROGRESSION,
+  DEFAULT_PROGRESSION,
+  PROGRESSION_DISABLED,
+  type GameConfig,
+} from '../config/GameConfig.js';
+import { experienceForMaxRunSpeed, maxRunSpeedForExperience } from '../core/Progression.js';
+import { effectiveRunSpeed } from '../player/PlayerPhysics.js';
+import { buildTestWorld, type TestWorldId } from './JumpTestWorld.js';
+import { PlanetPlaceholder } from './PlanetPlaceholder.js';
 import type { Simulation } from '../core/Simulation.js';
 import type { Renderer } from '../rendering/Renderer.js';
 import { Route } from '../world/Route.js';
@@ -48,6 +57,19 @@ export interface DevPanelOptions {
 
 const SPRITE_DIRECTION_CHOICES = [8, 16, 32] as const;
 
+/**
+ * Highest speed the simulation has actually been validated at.
+ *
+ * This is the M0.1 F10 fixture target (100,000 km/h), which the high-speed
+ * integration suite exercises directly. It is a VALIDATED bound, not a
+ * simulation limit: nothing in the physics breaks above it, but nothing has
+ * been tested above it either.
+ */
+const MAX_VALIDATED_SPEED_METRES_PER_SECOND = 27_778;
+
+/** Speed presets the brief asks for in M0.2 §3. */
+const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100, 150, 300, 600, 1000] as const;
+
 interface SliderSpec {
   readonly label: string;
   readonly min: number;
@@ -69,10 +91,13 @@ const SLIDERS: readonly SliderSpec[] = [
     set: (c, v) => ({ ...c, movement: { ...c.movement, walkSpeedMetresPerSecond: v } }),
   },
   {
+    // M0.2 §3: this cap was 60, which is why the owner could not test faster.
+    // It was a developer UI limit and nothing else; the simulation was already
+    // validated to 27,778 m/s by the M0.1 fixtures.
     label: 'run speed (m/s)',
     min: 1,
-    max: 60,
-    step: 0.5,
+    max: MAX_VALIDATED_SPEED_METRES_PER_SECOND,
+    step: 1,
     get: (c) => c.movement.runSpeedMetresPerSecond,
     set: (c, v) => ({ ...c, movement: { ...c.movement, runSpeedMetresPerSecond: v } }),
   },
@@ -105,6 +130,63 @@ const SLIDERS: readonly SliderSpec[] = [
     step: 0.1,
     get: (c) => c.movement.steeringRadiansPerSecond,
     set: (c, v) => ({ ...c, movement: { ...c.movement, steeringRadiansPerSecond: v } }),
+  },
+  {
+    label: 'jump takeoff (m/s)',
+    min: 2,
+    max: 60,
+    step: 0.5,
+    get: (c) => c.movement.jumpImpulseMetresPerSecond,
+    set: (c, v) => ({ ...c, movement: { ...c.movement, jumpImpulseMetresPerSecond: v } }),
+  },
+  {
+    label: 'jump hold (s)',
+    min: 0,
+    max: 1,
+    step: 0.02,
+    get: (c) => c.movement.jumpHoldSeconds,
+    set: (c, v) => ({ ...c, movement: { ...c.movement, jumpHoldSeconds: v } }),
+  },
+  {
+    label: 'jump hold lift (m/s²)',
+    min: 0,
+    max: 80,
+    step: 1,
+    get: (c) => c.movement.jumpHoldAccelerationMetresPerSecondSquared,
+    set: (c, v) => ({
+      ...c,
+      movement: { ...c.movement, jumpHoldAccelerationMetresPerSecondSquared: v },
+    }),
+  },
+  {
+    label: 'air steering (rad/s)',
+    min: 0,
+    max: 4,
+    step: 0.05,
+    get: (c) => c.movement.airborneSteeringRadiansPerSecond,
+    set: (c, v) => ({
+      ...c,
+      movement: { ...c.movement, airborneSteeringRadiansPerSecond: v },
+    }),
+  },
+  {
+    label: 'air acceleration (m/s²)',
+    min: 0,
+    max: 40,
+    step: 0.5,
+    get: (c) => c.movement.airborneAccelerationMetresPerSecondSquared,
+    set: (c, v) => ({
+      ...c,
+      movement: { ...c.movement, airborneAccelerationMetresPerSecondSquared: v },
+    }),
+  },
+  {
+    label: 'landing tolerance (m)',
+    min: 0.1,
+    max: 6,
+    step: 0.1,
+    get: (c) => c.movement.landingToleranceMetres,
+    set: (c, v) => ({ ...c, movement: { ...c.movement, landingToleranceMetres: v } }),
   },
   {
     label: 'gravity (m/s²)',
@@ -163,6 +245,10 @@ export class DevPanel {
   private readonly geometryReadout: HTMLElement;
   private readonly probeReadout: HTMLElement;
   private fixtureReadout!: HTMLElement;
+  private speedReadout!: HTMLElement;
+  private worldReadout!: HTMLElement;
+  private lastSpeedRequest: number | null = null;
+  private readonly planet: PlanetPlaceholder;
   private presetButtons = new Map<GeometryPresetId, HTMLButtonElement>();
   private presetId: GeometryPresetId = 'balanced';
   private activeFixtureId: FixtureId | null = null;
@@ -178,6 +264,7 @@ export class DevPanel {
 
   constructor(options: DevPanelOptions) {
     this.options = options;
+    this.planet = new PlanetPlaceholder(options.renderer.scene);
     this.root = document.createElement('div');
     this.root.className = 'dev-panel';
     this.root.dataset.testid = 'dev-panel';
@@ -190,6 +277,9 @@ export class DevPanel {
     this.root.appendChild(header);
 
     this.root.appendChild(this.buildActions());
+    this.root.appendChild(this.buildSpeedControls());
+    this.root.appendChild(this.buildProgressionControls());
+    this.root.appendChild(this.buildTestWorldControls());
     this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
     this.root.appendChild(this.buildSliders());
@@ -241,6 +331,218 @@ export class DevPanel {
     row.appendChild(forceFall);
 
     return row;
+  }
+
+  /**
+   * Manual running-speed selection (M0.2 §3).
+   *
+   * Setting a speed here DISABLES running progression, because otherwise the
+   * progression curve would immediately override whatever was chosen. The
+   * active configuration and the validated bound are both displayed.
+   */
+  private buildSpeedControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'manual running speed (disables progression)';
+    wrapper.appendChild(header);
+
+    const row = document.createElement('div');
+    row.className = 'dev-row';
+    for (const speed of SPEED_PRESETS_METRES_PER_SECOND) {
+      const button = document.createElement('button');
+      button.textContent = `${speed} m/s`;
+      button.title = `${(speed * 3.6).toFixed(0)} km/h`;
+      button.dataset.testid = `dev-speed-${speed}`;
+      button.addEventListener('click', () => this.setManualRunSpeed(speed));
+      row.appendChild(button);
+    }
+    wrapper.appendChild(row);
+
+    const customRow = document.createElement('div');
+    customRow.className = 'dev-row';
+    const label = document.createElement('span');
+    label.textContent = 'custom m/s:';
+    const numeric = document.createElement('input');
+    numeric.type = 'number';
+    numeric.min = '0.5';
+    numeric.max = String(MAX_VALIDATED_SPEED_METRES_PER_SECOND);
+    numeric.step = 'any';
+    numeric.value = String(this.options.getConfig().movement.runSpeedMetresPerSecond);
+    numeric.dataset.testid = 'dev-speed-custom';
+    numeric.style.width = '90px';
+    const apply = document.createElement('button');
+    apply.textContent = 'Apply';
+    apply.dataset.testid = 'dev-speed-apply';
+    const applyNumeric = (): void => {
+      const value = Number(numeric.value);
+      if (!Number.isFinite(value)) {
+        return;
+      }
+      this.setManualRunSpeed(value);
+      numeric.value = String(this.options.getConfig().movement.runSpeedMetresPerSecond);
+    };
+    apply.addEventListener('click', applyNumeric);
+    numeric.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        applyNumeric();
+      }
+    });
+    customRow.appendChild(label);
+    customRow.appendChild(numeric);
+    customRow.appendChild(apply);
+    wrapper.appendChild(customRow);
+
+    this.speedReadout = document.createElement('pre');
+    this.speedReadout.className = 'dev-pre';
+    this.speedReadout.dataset.testid = 'dev-speed-readout';
+    wrapper.appendChild(this.speedReadout);
+
+    return wrapper;
+  }
+
+  /** Clamps to the validated bound and reports what it did. */
+  private setManualRunSpeed(speedMetresPerSecond: number): void {
+    const clamped = Math.min(
+      MAX_VALIDATED_SPEED_METRES_PER_SECOND,
+      Math.max(0.5, speedMetresPerSecond),
+    );
+    const current = this.options.getConfig();
+    this.options.setConfig({
+      ...current,
+      progression: { ...current.progression, enabled: false, label: 'disabled (manual speed)' },
+      movement: { ...current.movement, runSpeedMetresPerSecond: clamped },
+    });
+    this.lastSpeedRequest = speedMetresPerSecond;
+  }
+
+  /** Running progression controls (M0.2 §4). */
+  private buildProgressionControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'running progression (experimental)';
+    wrapper.appendChild(header);
+
+    const row = document.createElement('div');
+    row.className = 'dev-row';
+
+    const presets: readonly [string, string, typeof DEFAULT_PROGRESSION][] = [
+      ['normal', 'dev-progression-normal', DEFAULT_PROGRESSION],
+      ['ACCELERATED (testing)', 'dev-progression-accelerated', ACCELERATED_PROGRESSION],
+      ['disabled', 'dev-progression-disabled', PROGRESSION_DISABLED],
+    ];
+    for (const [label, testid, preset] of presets) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = testid;
+      button.addEventListener('click', () => {
+        const current = this.options.getConfig();
+        this.options.setConfig({
+          ...current,
+          progression: preset,
+          movement: {
+            ...current.movement,
+            runSpeedMetresPerSecond: preset.enabled
+              ? preset.baseRunSpeedMetresPerSecond
+              : current.movement.runSpeedMetresPerSecond,
+          },
+        });
+      });
+      row.appendChild(button);
+    }
+    wrapper.appendChild(row);
+
+    const xpRow = document.createElement('div');
+    xpRow.className = 'dev-row';
+    const clear = document.createElement('button');
+    clear.textContent = 'Clear experience';
+    clear.dataset.testid = 'dev-progression-clear';
+    clear.addEventListener('click', () => {
+      const progression = this.options.simulation.state.progression;
+      progression.experienceMetres = 0;
+      progression.attemptExperienceMetres = 0;
+      progression.eligibleRunningMetres = 0;
+    });
+    xpRow.appendChild(clear);
+
+    for (const target of [60, 150, 600] as const) {
+      const button = document.createElement('button');
+      button.textContent = `Grant xp for ${target} m/s`;
+      button.dataset.testid = `dev-progression-grant-${target}`;
+      button.addEventListener('click', () => {
+        const config = this.options.getConfig().progression;
+        const needed = experienceForMaxRunSpeed(target, config);
+        const progression = this.options.simulation.state.progression;
+        progression.experienceMetres = Math.max(progression.experienceMetres, needed);
+      });
+      xpRow.appendChild(button);
+    }
+    wrapper.appendChild(xpRow);
+
+    return wrapper;
+  }
+
+  /** Handcrafted test worlds (M0.2 §7, §9). */
+  private buildTestWorldControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'jump and endpoint test worlds (not part of Snake Way)';
+    wrapper.appendChild(header);
+
+    const row = document.createElement('div');
+    row.className = 'dev-row';
+    for (const [id, label] of [
+      ['jump-lab', 'Jump laboratory'],
+      ['endpoint', 'Endpoint + planet'],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = `dev-world-${id}`;
+      button.addEventListener('click', () => this.loadTestWorld(id));
+      row.appendChild(button);
+    }
+    const restore = document.createElement('button');
+    restore.textContent = 'Back to Snake Way';
+    restore.dataset.testid = 'dev-world-none';
+    restore.addEventListener('click', () => this.restoreRealRoute());
+    row.appendChild(restore);
+    wrapper.appendChild(row);
+
+    this.worldReadout = document.createElement('pre');
+    this.worldReadout.className = 'dev-pre';
+    this.worldReadout.dataset.testid = 'dev-world-readout';
+    wrapper.appendChild(this.worldReadout);
+
+    return wrapper;
+  }
+
+  private loadTestWorld(id: TestWorldId): void {
+    const bundle = buildTestWorld(id, this.options.baseConfig, {
+      accelerateProgression: id === 'jump-lab',
+    });
+    this.activeFixtureId = null;
+    this.options.setConfig(bundle.config);
+    this.options.simulation.loadWorld(
+      bundle.world,
+      bundle.config,
+      bundle.spawnStationMetres,
+      bundle.spawnSectionIndex,
+    );
+    this.options.setFixtureLabel(bundle.label);
+    this.options.renderer.invalidateChunks();
+    if (bundle.planet === null) {
+      this.planet.hide();
+    } else {
+      this.planet.show({
+        centre: bundle.planet.centre,
+        radiusMetres: bundle.planet.radiusMetres,
+      });
+    }
+    // The collision boundary is the thing you need to see in a jump fixture.
+    this.options.renderer.setCollisionVisible(true);
+    this.worldReadout.textContent = [`${bundle.label}`, ...bundle.description].join('\n');
   }
 
   /**
@@ -354,7 +656,9 @@ export class DevPanel {
     );
     this.options.setFixtureLabel(null);
     this.options.renderer.invalidateChunks();
+    this.planet.hide();
     this.fixtureReadout.textContent = 'real route (Snake Way), 1,000,000 km';
+    this.worldReadout.textContent = 'Snake Way, one continuous section, 1,000,000 km';
   }
 
   private buildToggles(): HTMLElement {
@@ -580,6 +884,29 @@ export class DevPanel {
       sync();
     }
     const simulation = this.options.simulation;
+    const config = this.options.getConfig();
+    const progression = config.progression;
+    const ledger = simulation.state.progression;
+    const active = effectiveRunSpeed(simulation.state, config.movement);
+    this.speedReadout.textContent = [
+      `walk               ${config.movement.walkSpeedMetresPerSecond.toFixed(1)} m/s = ${(config.movement.walkSpeedMetresPerSecond * 3.6).toFixed(0)} km/h`,
+      `run (active)       ${active.toFixed(1)} m/s = ${(active * 3.6).toFixed(0)} km/h`,
+      `run (configured)   ${config.movement.runSpeedMetresPerSecond.toFixed(1)} m/s`,
+      `progression        ${progression.label}${progression.enabled ? '' : ' (configured value is used directly)'}`,
+      progression.enabled
+        ? `  base ${progression.baseRunSpeedMetresPerSecond} m/s, cap ${progression.maximumRunSpeedMetresPerSecond} m/s, scale ${progression.experienceScaleMetres.toLocaleString('en-US')} m, exponent ${progression.growthExponent}, gain x${progression.experienceGainMultiplier}`
+        : '',
+      `experience         ${(ledger.experienceMetres / 1000).toFixed(3)} km  ->  max run ${maxRunSpeedForExperience(ledger.experienceMetres, progression).toFixed(1)} m/s`,
+      `validated bound    ${MAX_VALIDATED_SPEED_METRES_PER_SECOND.toLocaleString('en-US')} m/s (M0.1 F10 fixture; nothing is tested above this)`,
+      this.lastSpeedRequest !== null &&
+      this.lastSpeedRequest > MAX_VALIDATED_SPEED_METRES_PER_SECOND
+        ? `  last request ${this.lastSpeedRequest} m/s was CLAMPED to the validated bound`
+        : '',
+      `speed limits are developer-UI only; the simulation itself has no cap.`,
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
     const route = simulation.route;
     const station = simulation.state.player.stationMetres;
     const curvature = route.curvatureAtStation(station);

@@ -31,19 +31,19 @@ import { createGameState } from '../../src/core/GameState.js';
 import { EMPTY_INPUT } from '../../src/core/InputManager.js';
 import { createRngFromWords } from '../../src/core/Rng.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
-import { stepPlayer, substepCount, type RouteQuery } from '../../src/player/PlayerPhysics.js';
+import { stepPlayer, substepCount, type PhysicsWorld } from '../../src/player/PlayerPhysics.js';
+import { syntheticWorld } from '../helpers/synthetic.js';
 
 const FIXED_STEP = 1 / 60;
 
 function roadWith(options: {
   halfWidth: (station: number) => number;
-  curvature?: (station: number) => number;
-}): RouteQuery {
-  return {
-    clampStationMetres: (s) => Math.max(0, s),
-    halfWidthAtStation: options.halfWidth,
-    curvatureAtStation: options.curvature ?? (() => 0),
-  };
+  curvature?: number;
+}): PhysicsWorld {
+  return syntheticWorld({
+    halfWidthMetres: options.halfWidth,
+    curvaturePerMetre: options.curvature ?? 0,
+  });
 }
 
 describe('the guarantee: endpoint evaluation is sufficient for linear width', () => {
@@ -172,8 +172,11 @@ describe('variable-width pathways', () => {
         departure = state.player.stationMetres;
       }
     }
-    expect(departure).toBeGreaterThan(119);
-    expect(departure).toBeLessThan(121);
+    // The crossing is at exactly 120 m. Detection happens at the first substep
+    // endpoint past it, so the band is one step of travel wide.
+    const stepMetres = config.movement.runSpeedMetresPerSecond / 60;
+    expect(departure).toBeGreaterThanOrEqual(120 - stepMetres);
+    expect(departure).toBeLessThanOrEqual(120 + 2 * stepMetres);
   });
 
   it('KNOWN LIMITATION: a sub-substep width pinch can hide a crossing', () => {
@@ -273,7 +276,7 @@ describe('curvature and route progression at extreme speed', () => {
     const state = createGameState();
     state.player.speedMetresPerSecond = 27_778;
     state.player.headingOffsetRadians = -0.4;
-    const road = roadWith({ halfWidth: () => 48.5, curvature: () => 1 / 95 });
+    const road = roadWith({ halfWidth: () => 48.5, curvature: 1 / 95 });
     const intent = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
 
     let previous = state.player.stationMetres;
@@ -291,7 +294,7 @@ describe('curvature and route progression at extreme speed', () => {
     // outside path is longer, so it must earn LESS route progress.
     const config = cloneConfig(DEFAULT_CONFIG);
     const curvature = 1 / 95;
-    const road = roadWith({ halfWidth: () => 500, curvature: () => curvature });
+    const road = roadWith({ halfWidth: () => 500, curvature });
     const intent = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
 
     const centre = createGameState();

@@ -54,21 +54,25 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
   const surface = new Color(presentation.roadColour);
   const rimColour = new Color(presentation.roadRimColour);
   const edge = new Color(presentation.roadEdgeColour);
+  const stripe = new Color(presentation.roadStripeColour);
   const wallBase = edge.clone().multiplyScalar(0.55);
 
   // Pre-shaded band variants, so no Color is allocated inside the loop.
   const bandContrast = presentation.roadBandContrast;
   const surfaceBanded = surface.clone().multiplyScalar(bandContrast);
   const rimBanded = rimColour.clone().multiplyScalar(bandContrast);
-  const palettes: readonly (readonly Color[])[] = [
-    [rimColour, surface, surface, rimColour],
-    [rimBanded, surfaceBanded, surfaceBanded, rimBanded],
-  ];
 
-  // Four columns across the road surface: outer rim, inner, inner, outer rim.
+  // Six columns across the surface: outer rim, inner, centre stripe pair,
+  // inner, outer rim. The stripe is coloured only on alternate bands, so it
+  // reads as a dashed centre line in phase with the tonal banding.
+  const stripeHalfWidth = Math.min(presentation.roadStripeHalfWidthMetres, hw * 0.12);
+  const palettes: readonly (readonly Color[])[] = [
+    [rimColour, surface, stripe, stripe, surface, rimColour],
+    [rimBanded, surfaceBanded, surfaceBanded, surfaceBanded, surfaceBanded, rimBanded],
+  ];
   const columns: Columns = {
-    lateralOffsets: [-hw, -hw + rim, hw - rim, hw],
-    colourIndices: [0, 1, 2, 3],
+    lateralOffsets: [-hw, -hw + rim, -stripeHalfWidth, stripeHalfWidth, hw - rim, hw],
+    colourIndices: [0, 1, 2, 3, 4, 5],
   };
 
   const indices: number[] = [];

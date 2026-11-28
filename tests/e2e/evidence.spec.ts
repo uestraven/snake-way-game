@@ -226,4 +226,70 @@ test.describe('visual evidence', () => {
     await page.waitForTimeout(400);
     await shoot(page, '18-fixture-F09-collision-boundary');
   });
+
+  // -------------------------------------------------------------------------
+  // M0.2 evidence
+  // -------------------------------------------------------------------------
+  test('captures the jumping and endpoint screenshots', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.keyboard.press('F1');
+
+    // 19. The jump laboratory, from the spawn pad.
+    await page.getByTestId('dev-world-jump-lab').click();
+    await expect(page.getByTestId('dev-world-readout')).toContainText('Jump laboratory');
+    await page.waitForTimeout(500);
+    await shoot(page, '19-jump-lab-spawn');
+
+    // 20. A running jump, mid-air, with the projected landing shadow.
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(2200);
+    await page.keyboard.down('Space');
+    await page.waitForFunction(() => window.__snakeWay?.snapshot().grounded === false, undefined, {
+      timeout: 10_000,
+    });
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(250);
+    await shoot(page, '20-running-jump-airborne');
+    await page.waitForFunction(() => window.__snakeWay?.snapshot().grounded === true, undefined, {
+      timeout: 15_000,
+    });
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+    await page.waitForTimeout(200);
+    await shoot(page, '21-after-landing');
+
+    // 22. The parallel sections, seen from the main run.
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().stationMetres ?? 0) > 330,
+      undefined,
+      { timeout: 25_000 },
+    );
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+    await page.waitForTimeout(400);
+    await shoot(page, '22-parallel-sections');
+
+    // 23. The developer panel: speed presets, progression and test worlds.
+    await page.getByTestId('dev-progression-accelerated').click();
+    await page.waitForTimeout(300);
+    await shoot(page, '23-dev-panel-speed-and-progression');
+
+    // 24. The endpoint fixture with the planet placeholder.
+    await page.getByTestId('dev-world-endpoint').click();
+    await page.waitForTimeout(600);
+    await shoot(page, '24-endpoint-and-planet');
+
+    // 25. Looking at the planet from the end of the road.
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForTimeout(4500);
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+    await page.waitForTimeout(400);
+    await shoot(page, '25-endpoint-road-terminates');
+  });
 });

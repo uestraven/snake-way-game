@@ -1,6 +1,6 @@
 # ADR-0004: Integrate the player in road-relative (curvilinear) coordinates
 
-Status: accepted
+Status: accepted; airborne motion superseded by ADR-0007
 Date: 2026-11-28
 Milestone: M0
 

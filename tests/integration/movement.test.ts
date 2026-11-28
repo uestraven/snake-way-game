@@ -34,13 +34,14 @@ function run(
   options?: {
     loop?: FixedTimestepLoop;
     onStep?: (simulation: Simulation) => InputSnapshot | void;
+    inputFor?: (simulation: Simulation) => InputSnapshot;
   },
 ): FixedTimestepLoop {
   const loop = options?.loop ?? new FixedTimestepLoop(simulation.config.simulation);
   const frames = Math.round(seconds * simulation.config.simulation.fixedStepHz);
   let current = snapshot;
   for (let i = 0; i < frames; i += 1) {
-    simulation.setInput(current);
+    simulation.setInput(options?.inputFor?.(simulation) ?? current);
     loop.advance(1 / simulation.config.simulation.fixedStepHz, (dt) => simulation.step(dt));
     const next = options?.onStep?.(simulation);
     if (next !== undefined) {
@@ -69,8 +70,16 @@ describe('running', () => {
   it('reaches a higher speed than walking and covers more ground', () => {
     const walker = makeSimulation();
     const runner = makeSimulation();
-    run(walker, held({ forward: true }), 6);
-    run(runner, held({ forward: true, run: true }), 6);
+    // At the M0.2 default speeds (walk 8 m/s, run 30 m/s) six seconds of
+    // unsteered running leaves the road, because the road curves and nothing
+    // steers for you. Both runs therefore use the centre-seeking controller,
+    // which is what a player does.
+    run(walker, held({ forward: true }), 6, {
+      inputFor: (sim) => centreSeekingInput(sim, { forward: true }),
+    });
+    run(runner, held({ forward: true, run: true }), 6, {
+      inputFor: (sim) => centreSeekingInput(sim, { forward: true, run: true }),
+    });
 
     expect(runner.state.player.movementState).toBe('running');
     expect(runner.state.player.speedMetresPerSecond).toBeGreaterThan(

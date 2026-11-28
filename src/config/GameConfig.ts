@@ -98,8 +98,41 @@ export interface MovementConfig {
   readonly gravityMetresPerSecondSquared: number;
   /** Fraction of steering authority retained while airborne. */
   readonly airSteeringFactor: number;
-  /** Upward speed imparted by the (experimental) jump. */
+  /** Upward speed imparted by the jump at takeoff. */
   readonly jumpImpulseMetresPerSecond: number;
+
+  // ---- M0.2 jumping and airborne control ----------------------------------
+
+  /**
+   * Absolute cap on yaw rate while airborne, radians per second.
+   *
+   * Replaces the M0 model (a fraction of the grounded yaw rate), because the
+   * grounded rate is itself speed-dependent and at 300 m/s that gave
+   * essentially no air control at all.
+   */
+  readonly airborneSteeringRadiansPerSecond: number;
+  /** Forward/backward acceleration available while airborne, m/s². */
+  readonly airborneAccelerationMetresPerSecondSquared: number;
+  /**
+   * How long holding Space after takeoff keeps adding lift, seconds.
+   *
+   * A variable-height jump. Zero reproduces a fixed-impulse jump. This is
+   * NOT a double jump and NOT free flight: lift is only available during this
+   * window, only while rising, and only once per takeoff.
+   */
+  readonly jumpHoldSeconds: number;
+  /** Upward acceleration applied during the hold window, m/s². */
+  readonly jumpHoldAccelerationMetresPerSecondSquared: number;
+  /**
+   * How far below a road surface the character's feet may be and still count
+   * as a landing rather than a miss, metres.
+   */
+  readonly landingToleranceMetres: number;
+  /**
+   * Horizontal radius within which airborne landing queries look for road
+   * surfaces, metres. Larger costs more per substep.
+   */
+  readonly landingSearchRadiusMetres: number;
 
   // ---- M0.1 high-speed movement -------------------------------------------
 
@@ -134,6 +167,69 @@ export interface MovementConfig {
    */
   readonly maxSubstepsPerStep: number;
 }
+
+/**
+ * Experimental running-progression model (M0.2 §4).
+ *
+ * Maximum running speed grows continuously with accumulated running
+ * experience:
+ *
+ *     maxRunSpeed(xp) = min(cap, base * (1 + xp / scale) ^ exponent)
+ *
+ * Experience is earned ONLY from eligible grounded running movement. See
+ * docs/design/RUNNING_PROGRESSION_PROTOTYPE.md for the eligibility rules and
+ * the reasoning behind the constants.
+ *
+ * This is a temporary prototype. The production curve, the cap and the
+ * journey duration are all explicitly not being decided here.
+ */
+export interface ProgressionConfig {
+  readonly enabled: boolean;
+  readonly label: string;
+  /** Speed at zero experience. */
+  readonly baseRunSpeedMetresPerSecond: number;
+  /** Hard ceiling on the prototype's achievable speed. */
+  readonly maximumRunSpeedMetresPerSecond: number;
+  /** Experience, in metres, at which the multiplier reaches 2^exponent. */
+  readonly experienceScaleMetres: number;
+  readonly growthExponent: number;
+  /**
+   * Multiplier on eligible metres before they become experience.
+   *
+   * The accelerated testing configuration raises this so that a human can
+   * feel the curve inside a short playtest. It is NOT balance.
+   */
+  readonly experienceGainMultiplier: number;
+}
+
+/** Hypothesised normal pacing. Not approved balance. */
+export const DEFAULT_PROGRESSION: ProgressionConfig = {
+  enabled: true,
+  label: 'normal (hypothesis)',
+  baseRunSpeedMetresPerSecond: 30,
+  maximumRunSpeedMetresPerSecond: 1000,
+  experienceScaleMetres: 200_000,
+  growthExponent: 0.5,
+  experienceGainMultiplier: 1,
+};
+
+/**
+ * Accelerated configuration for human playtesting.
+ *
+ * TESTING ONLY. Doubles the maximum speed after about 100 seconds of running,
+ * so the owner can feel the shape of the curve without a multi-hour session.
+ */
+export const ACCELERATED_PROGRESSION: ProgressionConfig = {
+  ...DEFAULT_PROGRESSION,
+  label: 'ACCELERATED (testing only)',
+  experienceScaleMetres: 1_000,
+};
+
+export const PROGRESSION_DISABLED: ProgressionConfig = {
+  ...DEFAULT_PROGRESSION,
+  enabled: false,
+  label: 'disabled (fixed run speed)',
+};
 
 export interface CharacterConfig {
   readonly heightMetres: number;
@@ -280,6 +376,17 @@ export interface WorldPresentationConfig {
   readonly roadBandLengthMetres: number;
   /** Brightness multiplier applied to alternate bands. */
   readonly roadBandContrast: number;
+  /**
+   * Dashed centre stripe (M0.2 §11).
+   *
+   * A technical material, not artwork. It gives the player a fixed reference
+   * for where the middle of the road is and, because it is dashed in phase
+   * with the tonal bands, a strong read on speed and on how far a jump
+   * travelled. Both of those were things the owner could only judge from the
+   * HUD before.
+   */
+  readonly roadStripeColour: number;
+  readonly roadStripeHalfWidthMetres: number;
   readonly fogNearMetres: number;
   readonly fogFarMetres: number;
 }
@@ -296,6 +403,7 @@ export interface RenderConfig {
 export interface GameConfig {
   readonly simulation: SimulationConfig;
   readonly movement: MovementConfig;
+  readonly progression: ProgressionConfig;
   readonly character: CharacterConfig;
   readonly route: RouteConfig;
   readonly camera: CameraConfig;
@@ -304,22 +412,35 @@ export interface GameConfig {
 }
 
 export const DEFAULT_CONFIG: GameConfig = {
+  progression: DEFAULT_PROGRESSION,
   simulation: {
     fixedStepHz: 60,
     maxStepsPerFrame: 5,
     maxAccumulatedSeconds: 0.25,
   },
   movement: {
-    walkSpeedMetresPerSecond: 4.2,
-    runSpeedMetresPerSecond: 11,
-    backwardSpeedMetresPerSecond: 2.4,
+    // M0.2 §3: the owner found the initial speed too slow and 60 m/s fun.
+    // These are the experimental defaults the brief asks for, not balance.
+    walkSpeedMetresPerSecond: 8,
+    runSpeedMetresPerSecond: 30,
+    backwardSpeedMetresPerSecond: 4,
     accelerationMetresPerSecondSquared: 16,
     decelerationMetresPerSecondSquared: 22,
     steeringRadiansPerSecond: 2.4,
     steeringAuthorityAtRunSpeed: 0.45,
-    gravityMetresPerSecondSquared: 26,
+    gravityMetresPerSecondSquared: 22,
     airSteeringFactor: 0.25,
-    jumpImpulseMetresPerSecond: 8.5,
+    // M0.2: the owner reported the jump "does not feel correct". The M0 values
+    // gave a 1.39 m apex and 0.65 s of airtime for a 1.75 m character — a
+    // half-hearted hop rather than a Saiyan leap. See docs/architecture/
+    // JUMPING_AND_AIRBORNE_PHYSICS.md for the audit.
+    jumpImpulseMetresPerSecond: 18,
+    airborneSteeringRadiansPerSecond: 0.9,
+    airborneAccelerationMetresPerSecondSquared: 6,
+    jumpHoldSeconds: 0.28,
+    jumpHoldAccelerationMetresPerSecondSquared: 26,
+    landingToleranceMetres: 1.2,
+    landingSearchRadiusMetres: 220,
     // Defaults reproduce M0 behaviour exactly: `fixedRate` + `fixedAuthority`,
     // and at walking or prototype running speed the substep budget is never
     // reached (4.2 m/s at 60 Hz is 0.07 m per step).
@@ -383,6 +504,8 @@ export const DEFAULT_CONFIG: GameConfig = {
     roadRimWidthMetres: 0.9,
     roadBandLengthMetres: 8,
     roadBandContrast: 0.8,
+    roadStripeColour: 0xf0d8b0,
+    roadStripeHalfWidthMetres: 0.35,
     fogNearMetres: 400,
     fogFarMetres: 3600,
   },
@@ -398,6 +521,7 @@ export function cloneConfig(config: GameConfig): GameConfig {
   return {
     simulation: { ...config.simulation },
     movement: { ...config.movement },
+    progression: { ...config.progression },
     character: { ...config.character },
     route: { ...config.route },
     camera: { ...config.camera },

@@ -7,6 +7,7 @@ const DEVELOPER_ONLY_MODULES = [
   'src/devtools/SpeedFixtures.ts',
   'src/devtools/PrecisionProbe.ts',
   'src/devtools/RouteFeatureAnalysis.ts',
+  'src/devtools/JumpTestWorld.ts',
   'src/rendering/DirectionalSpriteExperiment.ts',
 ];
 

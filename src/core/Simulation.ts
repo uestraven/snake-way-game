@@ -1,6 +1,6 @@
 /**
- * Binds the route, the player state, the input snapshot and the floating
- * origin into one authoritative simulation.
+ * Binds the world, the player state, the input snapshot, the running
+ * progression and the floating origin into one authoritative simulation.
  *
  * The renderer is given `previousPose` and `currentPose` and an interpolation
  * alpha; it never mutates anything here.
@@ -10,10 +10,24 @@ import type { GameConfig } from '../config/GameConfig.js';
 import { applyPrototypeReset, createGameState, type GameState } from './GameState.js';
 import { EMPTY_INPUT, type InputSnapshot } from './InputManager.js';
 import { intentFromInput, type MovementIntent } from '../player/PlayerController.js';
-import { stepPlayer } from '../player/PlayerPhysics.js';
+import { experienceFromEligibleMetres, maxRunSpeedForExperience } from './Progression.js';
+import { stepPlayer, type PhysicsWorld } from '../player/PlayerPhysics.js';
 import { FloatingOrigin, type RebaseEvent } from '../world/FloatingOrigin.js';
-import { lateralDirection, type Frame } from '../world/Frames.js';
+import {
+  lateralDirection,
+  rotateAboutY,
+  transformPoint,
+  type Frame,
+  type Vector3Like,
+} from '../world/Frames.js';
 import { Route } from '../world/Route.js';
+import {
+  DEFAULT_FIND_SURFACE_OPTIONS,
+  World,
+  type FindSurfaceOptions,
+  type SurfaceHit,
+  type WorldAnchor,
+} from '../world/World.js';
 
 export interface RenderPose {
   /** Position in anchor-chunk-local coordinates, metres. */
@@ -46,10 +60,10 @@ const ZERO_POSE: RenderPose = {
 
 export class Simulation {
   /**
-   * The active route. Mutable because the M0.1 developer speed fixtures
-   * replace it wholesale (`loadRoute`). Gameplay never changes it.
+   * The active world. Mutable because the developer fixtures replace it
+   * wholesale (`loadWorld`). Gameplay never changes it.
    */
-  route: Route;
+  world: World;
   readonly floatingOrigin = new FloatingOrigin(0);
   state: GameState = createGameState();
   config: GameConfig;
@@ -63,11 +77,27 @@ export class Simulation {
   private rebaseQueue: Frame[] = [];
   private snapRequested = true;
   private lastSubsteps = 1;
+  private anchorSectionIndex = 0;
 
-  constructor(worldSeed: string, config: GameConfig) {
+  constructor(worldSeed: string, config: GameConfig, world?: World) {
     this.config = config;
-    this.route = new Route(worldSeed, config.route);
+    this.world = world ?? World.single(new Route(worldSeed, config.route));
+    this.state.progression.maxRunSpeedMetresPerSecond = config.progression.enabled
+      ? maxRunSpeedForExperience(0, config.progression)
+      : 0;
     this.refreshPoses(true);
+  }
+
+  /** The route of the section the player is on. */
+  get route(): Route {
+    return this.world.routeOf(this.state.player.sectionIndex);
+  }
+
+  get anchor(): WorldAnchor {
+    return {
+      sectionIndex: this.anchorSectionIndex,
+      chunkIndex: this.floatingOrigin.anchorChunkIndex,
+    };
   }
 
   get previousPose(): RenderPose {
@@ -96,25 +126,25 @@ export class Simulation {
   }
 
   /**
-   * Replaces the route and the configuration, and places the character at
-   * `spawnStationMetres`.
-   *
-   * DEVELOPER ONLY. This is how the M0.1 speed fixtures are selected, and how
-   * the main route is restored afterwards. It resets the attempt rather than
-   * carrying progress across, because carrying a route position from one road
-   * geometry to another would be meaningless.
+   * Adapter giving the physics exactly what it needs from the world, bound to
+   * the current anchor.
    */
-  loadRoute(route: Route, config: GameConfig, spawnStationMetres = 0): void {
-    this.route = route;
-    this.config = config;
-    this.state = createGameState();
-    this.state.player.stationMetres = route.clampStationMetres(spawnStationMetres);
-    this.state.distances.routePositionMetres = this.state.player.stationMetres;
-    this.floatingOrigin.resetAnchor(route.chunkIndexForStation(this.state.player.stationMetres));
-    this.rebaseQueue = [];
-    this.snapRequested = true;
-    this.lastSubsteps = 1;
-    this.refreshPoses(true);
+  private physicsWorld(): PhysicsWorld {
+    const world = this.world;
+    const anchor = this.anchor;
+    return {
+      sectionCount: world.sections.length,
+      clampStationMetres: (section, station) => world.routeOf(section).clampStationMetres(station),
+      halfWidthAtStation: (section, station) => world.routeOf(section).halfWidthAtStation(station),
+      curvatureAtStation: (section, station) => world.routeOf(section).curvatureAtStation(station),
+      routeStationOffsetMetres: (section) => world.section(section).routeStationOffsetMetres,
+      surfacePointAt: (section, station) => {
+        const sample = world.sampleAtStation(section, station, anchor);
+        return { position: sample.position, yawRadians: sample.yawRadians };
+      },
+      findSurface: (point: Vector3Like, options: FindSurfaceOptions): SurfaceHit | null =>
+        world.findSurface(point, anchor, options),
+    };
   }
 
   setInput(snapshot: InputSnapshot): void {
@@ -128,27 +158,61 @@ export class Simulation {
 
   /** Advances the simulation by exactly one fixed step. */
   step(fixedDeltaSeconds: number): void {
-    const result = stepPlayer(this.state, this.route, this.intent, this.config, fixedDeltaSeconds);
+    const progression = this.config.progression;
+    // Zero means "no progression override": the physics then uses the
+    // configured run speed directly, which is what the M0.1 speed fixtures
+    // need (their whole point is a fixed target speed).
+    this.state.progression.maxRunSpeedMetresPerSecond = progression.enabled
+      ? maxRunSpeedForExperience(this.state.progression.experienceMetres, progression)
+      : 0;
+
+    const result = stepPlayer(
+      this.state,
+      this.physicsWorld(),
+      this.intent,
+      this.config,
+      fixedDeltaSeconds,
+    );
     this.lastSubsteps = result.substeps;
     this.state.tick += 1;
+
+    // Running progression. Only eligible grounded running metres count, so
+    // standing still, holding Shift, pausing, suspending the tab, developer
+    // teleportation, rebasing, falling and bypassed distance all earn nothing.
+    if (result.eligibleRunningMetres > 0) {
+      const gained = experienceFromEligibleMetres(result.eligibleRunningMetres, progression);
+      this.state.progression.eligibleRunningMetres += result.eligibleRunningMetres;
+      this.state.progression.experienceMetres += gained;
+      this.state.progression.attemptExperienceMetres += gained;
+      this.state.progression.maxRunSpeedMetresPerSecond = maxRunSpeedForExperience(
+        this.state.progression.experienceMetres,
+        progression,
+      );
+    }
 
     if (result.fellBelowThreshold) {
       this.resetAfterFall();
       return;
     }
 
-    const playerChunk = this.route.chunkIndexForStation(this.state.player.stationMetres);
-    const rebase = this.floatingOrigin.setAnchor(playerChunk);
-    if (rebase !== null) {
-      this.lastRebaseEvent = rebase;
-      // Hand the renderer the exact transform from the old anchor frame to the
-      // new one, so smoothed quantities (the camera) can be carried across the
-      // rebase instead of snapping.
-      this.rebaseQueue.push(
-        this.route.chunkFrameRelativeTo(rebase.previousAnchorChunkIndex, rebase.anchorChunkIndex),
-      );
-      // Poses from the previous step were in the old frame; drop one step of
-      // interpolation rather than converting them.
+    // ---- floating origin ---------------------------------------------------
+    //
+    // The anchor follows the character. While grounded that is the chunk
+    // containing its station. While AIRBORNE the station is frozen, so the
+    // anchor is driven by the nearest surface instead -- otherwise a long
+    // flight would drift arbitrarily far from the anchor and the local
+    // coordinates handed to the GPU would grow without bound.
+    const desired = this.desiredAnchor(result.nearestSurface);
+    const current = this.anchor;
+    if (
+      desired.sectionIndex !== current.sectionIndex ||
+      desired.chunkIndex !== current.chunkIndex
+    ) {
+      const transform = this.world.chunkFrame(current.sectionIndex, current.chunkIndex, desired);
+      this.anchorSectionIndex = desired.sectionIndex;
+      this.lastRebaseEvent = this.floatingOrigin.forceAnchor(desired.chunkIndex);
+      this.applyRebaseToAirborneState(transform);
+      this.rebaseQueue.push(transform);
       this.refreshPoses(true);
       return;
     }
@@ -157,16 +221,64 @@ export class Simulation {
   }
 
   /**
-   * M0 prototype reset (M0-G). Returns the player to station zero and keeps
-   * the permanent ledger entries. See `applyPrototypeReset`.
+   * Where the floating origin should sit.
+   *
+   * Grounded: the chunk containing the character's station on its section.
+   * Airborne: the chunk containing the nearest surface, if there is one; a
+   * fall with no road nearby keeps the current anchor, which is safe because
+   * the fall threshold bounds how far it can get.
    */
-  resetAfterFall(): void {
-    applyPrototypeReset(this.state);
-    this.floatingOrigin.resetAnchor(0);
-    this.resetCountValue += 1;
-    this.rebaseQueue = [];
-    this.snapRequested = true;
-    this.refreshPoses(true);
+  private desiredAnchor(nearestSurface: SurfaceHit | null): WorldAnchor {
+    const player = this.state.player;
+    if (player.grounded) {
+      return {
+        sectionIndex: player.sectionIndex,
+        chunkIndex: this.world
+          .routeOf(player.sectionIndex)
+          .chunkIndexForStation(player.stationMetres),
+      };
+    }
+    if (nearestSurface !== null) {
+      return {
+        sectionIndex: nearestSurface.sectionIndex,
+        chunkIndex: this.world
+          .routeOf(nearestSurface.sectionIndex)
+          .chunkIndexForStation(nearestSurface.stationMetres),
+      };
+    }
+    return this.anchor;
+  }
+
+  /**
+   * Carries Cartesian airborne state across a floating-origin rebase.
+   *
+   * Airborne position and velocity live in anchor-frame coordinates, so a
+   * rebase that happens mid-jump must transform them or the character
+   * teleports. Position takes the full transform; velocity is a direction and
+   * takes only the rotation; the reference surface height takes only the
+   * vertical translation, because the rotation is about Y.
+   */
+  private applyRebaseToAirborneState(transform: Frame): void {
+    const player = this.state.player;
+    if (!player.airborneCartesian) {
+      return;
+    }
+    const position = transformPoint(transform, {
+      x: player.airPositionX,
+      y: player.airPositionY,
+      z: player.airPositionZ,
+    });
+    const velocity = rotateAboutY(
+      { x: player.airVelocityX, y: player.airVelocityY, z: player.airVelocityZ },
+      transform.yawRadians,
+    );
+    player.airPositionX = position.x;
+    player.airPositionY = position.y;
+    player.airPositionZ = position.z;
+    player.airVelocityX = velocity.x;
+    player.airVelocityY = velocity.y;
+    player.airVelocityZ = velocity.z;
+    player.airReferenceSurfaceY += transform.y;
   }
 
   /**
@@ -189,9 +301,73 @@ export class Simulation {
     return requested;
   }
 
-  /** Developer-only hard reset of the whole prototype. */
+  /**
+   * Replaces the world and the configuration, and places the character at
+   * `spawnStationMetres` on `spawnSectionIndex`.
+   *
+   * DEVELOPER ONLY. Resets the attempt, because a route position on one road
+   * geometry has no meaning on another. Running experience IS preserved, so a
+   * trained character can be taken into a jump fixture.
+   */
+  loadWorld(world: World, config: GameConfig, spawnStationMetres = 0, spawnSectionIndex = 0): void {
+    const experience = this.state.progression.experienceMetres;
+    const eligible = this.state.progression.eligibleRunningMetres;
+    this.world = world;
+    this.config = config;
+    this.state = createGameState();
+    this.state.progression.experienceMetres = experience;
+    this.state.progression.eligibleRunningMetres = eligible;
+    this.state.progression.maxRunSpeedMetresPerSecond = config.progression.enabled
+      ? maxRunSpeedForExperience(experience, config.progression)
+      : 0;
+    const section = Math.min(world.sections.length - 1, Math.max(0, spawnSectionIndex));
+    const route = world.routeOf(section);
+    this.state.player.sectionIndex = section;
+    this.state.player.stationMetres = route.clampStationMetres(spawnStationMetres);
+    this.state.distances.routePositionMetres =
+      world.section(section).routeStationOffsetMetres + this.state.player.stationMetres;
+    this.anchorSectionIndex = section;
+    this.floatingOrigin.resetAnchor(route.chunkIndexForStation(this.state.player.stationMetres));
+    world.invalidateCaches();
+    this.rebaseQueue = [];
+    this.snapRequested = true;
+    this.lastSubsteps = 1;
+    this.refreshPoses(true);
+  }
+
+  /** Convenience for single-section worlds, preserved from M0.1. */
+  loadRoute(route: Route, config: GameConfig, spawnStationMetres = 0): void {
+    this.loadWorld(World.single(route), config, spawnStationMetres, 0);
+  }
+
+  /**
+   * M0 prototype reset (M0-G). Returns the player to station zero and keeps
+   * the permanent ledger entries, including running experience (R08).
+   */
+  resetAfterFall(): void {
+    const experienceBefore = this.state.progression.experienceMetres;
+    const eligibleBefore = this.state.progression.eligibleRunningMetres;
+    applyPrototypeReset(this.state);
+    this.state.progression.experienceMetres = experienceBefore;
+    this.state.progression.eligibleRunningMetres = eligibleBefore;
+    this.state.progression.maxRunSpeedMetresPerSecond = this.config.progression.enabled
+      ? maxRunSpeedForExperience(experienceBefore, this.config.progression)
+      : 0;
+    this.anchorSectionIndex = 0;
+    this.floatingOrigin.resetAnchor(0);
+    this.resetCountValue += 1;
+    this.rebaseQueue = [];
+    this.snapRequested = true;
+    this.refreshPoses(true);
+  }
+
+  /** Developer-only hard reset, including the progression ledger. */
   resetPrototype(): void {
     this.state = createGameState();
+    this.state.progression.maxRunSpeedMetresPerSecond = this.config.progression.enabled
+      ? maxRunSpeedForExperience(0, this.config.progression)
+      : 0;
+    this.anchorSectionIndex = 0;
     this.floatingOrigin.resetAnchor(0);
     this.resetCountValue += 1;
     this.rebaseQueue = [];
@@ -202,12 +378,16 @@ export class Simulation {
   /**
    * Developer-only: place the simulation at a logical station.
    *
-   * This exists for the large-coordinate precision experiments (M0-F) and is
-   * deliberately not reachable from gameplay input.
+   * Exists for the large-coordinate precision experiments (M0-F) and the
+   * endpoint fixture. Deliberately not reachable from gameplay input, and
+   * deliberately earns no running experience.
    */
-  devJumpToStation(stationMetres: number): void {
+  devJumpToStation(stationMetres: number, sectionIndex = this.state.player.sectionIndex): void {
     const player = this.state.player;
-    player.stationMetres = this.route.clampStationMetres(stationMetres);
+    const section = Math.min(this.world.sections.length - 1, Math.max(0, sectionIndex));
+    const route = this.world.routeOf(section);
+    player.sectionIndex = section;
+    player.stationMetres = route.clampStationMetres(stationMetres);
     player.stationCompensationMetres = 0;
     player.lateralMetres = 0;
     player.heightMetres = 0;
@@ -215,32 +395,72 @@ export class Simulation {
     player.speedMetresPerSecond = 0;
     player.verticalSpeedMetresPerSecond = 0;
     player.grounded = true;
+    player.airborneCartesian = false;
     player.stationFrozen = false;
-    this.state.distances.routePositionMetres = player.stationMetres;
-    if (player.stationMetres > this.state.distances.furthestRoutePositionMetres) {
-      this.state.distances.furthestRoutePositionMetres = player.stationMetres;
+    const globalStation =
+      this.world.section(section).routeStationOffsetMetres + player.stationMetres;
+    this.state.distances.routePositionMetres = globalStation;
+    if (globalStation > this.state.distances.furthestRoutePositionMetres) {
+      this.state.distances.furthestRoutePositionMetres = globalStation;
     }
-    this.floatingOrigin.resetAnchor(this.route.chunkIndexForStation(player.stationMetres));
+    this.anchorSectionIndex = section;
+    this.floatingOrigin.resetAnchor(route.chunkIndexForStation(player.stationMetres));
     this.rebaseQueue = [];
     this.snapRequested = true;
     this.refreshPoses(true);
   }
 
+  /** Nearest landable surface to the character. Developer diagnostic. */
+  nearestSurface(): SurfaceHit | null {
+    const player = this.state.player;
+    const point = player.airborneCartesian
+      ? { x: player.airPositionX, y: player.airPositionY, z: player.airPositionZ }
+      : { x: this.currentPoseValue.x, y: this.currentPoseValue.y, z: this.currentPoseValue.z };
+    return this.world.findSurface(point, this.anchor, DEFAULT_FIND_SURFACE_OPTIONS);
+  }
+
   /** Recomputes the render pose from authoritative state. */
   private refreshPoses(collapsePrevious: boolean): void {
     const player = this.state.player;
-    const anchor = this.floatingOrigin.anchorChunkIndex;
-    const sample = this.route.sampleAtStation(player.stationMetres, anchor);
-    const lateral = lateralDirection(sample.yawRadians);
-    const pose: RenderPose = {
-      x: sample.position.x + lateral.x * player.lateralMetres,
-      y: sample.position.y + player.heightMetres,
-      z: sample.position.z + lateral.z * player.lateralMetres,
-      yawRadians: sample.yawRadians + player.headingOffsetRadians,
-      roadPitchRadians: sample.pitchRadians,
-      roadYawRadians: sample.yawRadians,
-      grounded: player.grounded,
-    };
+    const anchor = this.anchor;
+
+    let pose: RenderPose;
+    if (player.airborneCartesian) {
+      // Position comes straight from the Cartesian flight state. The "road"
+      // orientation reported is that of the section taken off from, purely for
+      // the camera's benefit.
+      const reference = this.world.sampleAtStation(
+        player.sectionIndex,
+        player.stationMetres,
+        anchor,
+      );
+      const horizontal = Math.hypot(player.airVelocityX, player.airVelocityZ);
+      pose = {
+        x: player.airPositionX,
+        y: player.airPositionY,
+        z: player.airPositionZ,
+        yawRadians:
+          horizontal > 1e-6
+            ? Math.atan2(-player.airVelocityZ, player.airVelocityX)
+            : reference.yawRadians,
+        roadPitchRadians: reference.pitchRadians,
+        roadYawRadians: reference.yawRadians,
+        grounded: false,
+      };
+    } else {
+      const sample = this.world.sampleAtStation(player.sectionIndex, player.stationMetres, anchor);
+      const lateral = lateralDirection(sample.yawRadians);
+      pose = {
+        x: sample.position.x + lateral.x * player.lateralMetres,
+        y: sample.position.y + player.heightMetres,
+        z: sample.position.z + lateral.z * player.lateralMetres,
+        yawRadians: sample.yawRadians + player.headingOffsetRadians,
+        roadPitchRadians: sample.pitchRadians,
+        roadYawRadians: sample.yawRadians,
+        grounded: player.grounded,
+      };
+    }
+
     this.previousPoseValue = collapsePrevious ? pose : this.currentPoseValue;
     this.currentPoseValue = pose;
   }

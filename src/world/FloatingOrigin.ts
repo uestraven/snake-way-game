@@ -66,4 +66,23 @@ export class FloatingOrigin {
   resetAnchor(chunkIndex: number): void {
     this.anchorIndex = chunkIndex;
   }
+
+  /**
+   * Moves the anchor and ALWAYS counts a rebase, even if the chunk index is
+   * unchanged.
+   *
+   * Needed because a world can have several sections: moving the anchor from
+   * chunk 3 of one section to chunk 3 of another is a real change of frame
+   * that `setAnchor` would not notice.
+   */
+  forceAnchor(chunkIndex: number): RebaseEvent {
+    const previous = this.anchorIndex;
+    this.anchorIndex = chunkIndex;
+    this.rebases += 1;
+    return {
+      previousAnchorChunkIndex: previous,
+      anchorChunkIndex: chunkIndex,
+      rebaseCount: this.rebases,
+    };
+  }
 }

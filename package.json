@@ -28,7 +28,9 @@
     "report:fixtures": "node scripts/run.mjs scripts/fixture-report.ts",
     "report:drift": "node scripts/run.mjs scripts/full-route-drift.ts",
     "report:topology": "node scripts/run.mjs scripts/route-topology.ts",
-    "check:production": "node scripts/check-production-build.mjs"
+    "check:production": "node scripts/check-production-build.mjs",
+    "report:endpoint": "node scripts/run.mjs scripts/endpoint-investigation.ts",
+    "report:endpoint-window": "node scripts/run.mjs scripts/endpoint-window.ts"
   },
   "dependencies": {
     "three": "0.187.0"

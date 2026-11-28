@@ -35,6 +35,20 @@ export interface Snapshot {
   cameraLookAheadMetres: number;
   cameraFarPlaneMetres: number;
   spriteDirectionCount: number | null;
+  // M0.2 additions.
+  sectionCount: number;
+  sectionIndex: number;
+  airborneCartesian: boolean;
+  jumpArmed: boolean;
+  experienceMetres: number;
+  attemptExperienceMetres: number;
+  eligibleRunningMetres: number;
+  maxRunSpeedMetresPerSecond: number;
+  successfulLandings: number;
+  crossSectionJumps: number;
+  failedJumps: number;
+  bypassedForwardMetres: number;
+  bypassedBackwardMetres: number;
 }
 
 declare global {

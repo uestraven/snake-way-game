@@ -11,10 +11,10 @@
 import { describe, expect, it } from 'vitest';
 import { cloneConfig, DEFAULT_CONFIG } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
-import { drive, FIXED_STEP_SECONDS, input, syntheticRoad } from '../helpers/synthetic.js';
+import { drive, FIXED_STEP_SECONDS, input, syntheticWorld } from '../helpers/synthetic.js';
 
 const config = cloneConfig(DEFAULT_CONFIG);
-const straight = syntheticRoad({ curvaturePerMetre: 0 });
+const straight = syntheticWorld({ curvaturePerMetre: 0 });
 
 describe('forward route progression', () => {
   it('advances route position while forward is held', () => {
@@ -96,7 +96,7 @@ describe('lateral movement does not create false forward progress', () => {
   it('walking the full width of the road yields negligible route progress', () => {
     const state = createGameState();
     state.player.headingOffsetRadians = -Math.PI / 2;
-    const road = syntheticRoad({ curvaturePerMetre: 0, halfWidthMetres: 5.5 });
+    const road = syntheticWorld({ curvaturePerMetre: 0, halfWidthMetres: 5.5 });
     drive({ road, snapshot: input({ forward: true }), seconds: 2, state });
     expect(Math.abs(state.player.stationMetres)).toBeLessThan(1e-9);
   });
@@ -129,7 +129,7 @@ describe('actual movement versus route position', () => {
   it('diverges when the player moves off the centreline', () => {
     const state = createGameState();
     state.player.headingOffsetRadians = Math.PI / 4;
-    const road = syntheticRoad({ curvaturePerMetre: 0, halfWidthMetres: 1000 });
+    const road = syntheticWorld({ curvaturePerMetre: 0, halfWidthMetres: 1000 });
     drive({ road, snapshot: input({ forward: true }), seconds: 6, state });
     expect(state.distances.actualMovementMetres).toBeGreaterThan(state.player.stationMetres + 1);
   });
