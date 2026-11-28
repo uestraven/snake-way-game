@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dragon Ball Z: Snake Way — M0 Technical Prototype</title>
+    <link rel="stylesheet" href="./src/ui/styles.css" />
+  </head>
+  <body>
+    <canvas id="viewport" data-testid="viewport"></canvas>
+    <div id="overlay"></div>
+    <div id="pause-overlay" class="pause-overlay" data-testid="pause-overlay" hidden>
+      <div>
+        <h1>PAUSED</h1>
+        <p>Press <kbd>Esc</kbd> to resume. No progress accrues while paused.</p>
+      </div>
+    </div>
+    <div id="controls-hint" class="controls-hint" data-testid="controls-hint">
+      <strong>W</strong>/<strong>↑</strong> forward &nbsp; <strong>S</strong>/<strong>↓</strong>
+      back &nbsp; <strong>A</strong>/<strong>D</strong> steer &nbsp; <strong>Shift</strong> run
+      &nbsp; <strong>Space</strong> jump (experiment) &nbsp; <strong>Esc</strong> pause &nbsp;
+      <strong>F1</strong> developer tools
+    </div>
+    <noscript>This prototype requires JavaScript and WebGL.</noscript>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

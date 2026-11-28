@@ -1,0 +1,163 @@
+:root {
+  color-scheme: dark;
+  --hud-bg: rgba(16, 10, 24, 0.72);
+  --hud-fg: #f2e8ff;
+  --hud-accent: #ffd166;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/*
+ * The HTML `hidden` attribute only sets `display: none` at the user-agent
+ * level, so any rule that sets `display` (for example the pause overlay's
+ * `display: grid`) silently defeats it and leaves an invisible full-screen
+ * element intercepting clicks. Re-assert it.
+ */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #d7aee0;
+  font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+  color: var(--hud-fg);
+}
+
+#viewport {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+.hud {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  padding: 10px 12px;
+  background: var(--hud-bg);
+  border: 1px solid rgba(255, 209, 102, 0.35);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  pointer-events: none;
+  max-width: 62ch;
+}
+
+.hud-title {
+  color: var(--hud-accent);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  margin-bottom: 6px;
+}
+
+.hud-row {
+  font-variant-numeric: tabular-nums;
+}
+
+.controls-hint {
+  position: fixed;
+  bottom: 10px;
+  left: 12px;
+  padding: 8px 10px;
+  background: var(--hud-bg);
+  border-radius: 6px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.controls-hint strong {
+  color: var(--hud-accent);
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(20, 8, 28, 0.6);
+  text-align: center;
+}
+
+.pause-overlay h1 {
+  margin: 0 0 8px;
+  letter-spacing: 0.3em;
+  font-size: 2rem;
+  color: var(--hud-accent);
+}
+
+.dev-panel {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: 420px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 10px 12px;
+  background: var(--hud-bg);
+  border: 1px solid rgba(120, 220, 180, 0.4);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.dev-panel-title {
+  color: #7ee8c0;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.dev-section {
+  margin: 10px 0 4px;
+  color: var(--hud-accent);
+}
+
+.dev-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.dev-row button {
+  font: inherit;
+  padding: 4px 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--hud-fg);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.dev-row button:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dev-sliders {
+  display: grid;
+  gap: 4px;
+}
+
+.dev-slider {
+  display: grid;
+  gap: 2px;
+}
+
+.dev-slider input {
+  width: 100%;
+}
+
+.dev-pre {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre;
+  overflow-x: auto;
+  color: #cfe9ff;
+}

@@ -1,0 +1,237 @@
+# Game Design — Dragon Ball Z: Snake Way
+
+**Status:** M0. Approved requirements are marked **[APPROVED]**. Everything
+else is a **[PROPOSED]** implementation decision from the coding agent and is
+open to change by the project owner.
+
+---
+
+## 1. Core gameplay
+
+**[APPROVED]** The player is Goku (R01), on Snake Way in the Other World
+(R02), on a virtual pilgrimage (R11) of exactly 1,000,000 km (R03), ending at
+King Kai's planet (R10).
+
+**[APPROVED]** There is no combat system, no artificial obstacle course, and
+no collectible currency. The road is the game.
+
+**[PROPOSED]** The moment-to-moment loop is: hold forward, read the road
+ahead, steer to stay on it, and decide whether to spend the risk of running.
+Tension comes from a single source — the edge — and from the fact that
+distance is only ever earned by holding the key.
+
+**[PROPOSED]** The only systems that mediate between the player and the road
+are movement, stamina (M3) and the camera. Nothing else should be added
+between them.
+
+---
+
+## 2. Manual movement requirements
+
+**[APPROVED]**
+
+- The player must physically hold forward to move forward (R04). There is no
+  auto-run, no auto-walk, no idle progression.
+- The player must hold Shift _while moving forward_ to run (R05). Holding
+  Shift alone must never produce movement and must never count as running.
+- Steering is the player's job. The road must not steer the character and must
+  not magnetically constrain it to the centreline.
+- There is no automatic steering, no fast travel, no offline progression.
+
+**[PROPOSED] (M0 prototype values, not balance)**
+
+- Walking 4.2 m/s, running 11 m/s, backward 2.4 m/s.
+- Releasing forward removes _intentional_ acceleration; residual momentum
+  decays at 22 m/s², so the character coasts to a stop over a short distance
+  rather than snapping.
+- Steering authority falls to 45% at run speed, so committing to speed costs
+  manoeuvrability. This is the central risk/reward dial.
+- Backward movement reduces route position. It is not a punishment mechanic;
+  it is simply what walking backwards means.
+
+**[PROPOSED]** A jump exists only as an M0 feasibility experiment. Whether the
+shipped game has a jump is an open design decision (§10).
+
+---
+
+## 3. The million-kilometre journey
+
+**[APPROVED]** 1,000,000 km is the authoritative length. It is not a figure of
+speech.
+
+**[PROPOSED]** The route is addressed by **arc length**: a single number,
+`routePositionMetres`, from 0 to 1,000,000,000. All distance semantics derive
+from it. See `docs/architecture/ARCHITECTURE.md` §4.
+
+**Open and unresolved.** The literal distance creates a genuine design
+problem, quantified in `docs/architecture/WORLD_SCALE_FEASIBILITY.md`:
+
+- At the prototype's 11 m/s, the journey takes **2.9 years** of continuously
+  held input.
+- At the canonical pace implied by the source material (Goku reaches King
+  Kai's planet in about six months), the average speed is **~63 m/s**, giving
+  about **184 days**.
+- Finishing in a plausible number of play-hours requires late-game speeds in
+  the **10,000–25,000 m/s** range, which is roughly Mach 30–75.
+- At those speeds a human cannot react to an 11 m wide road, because the road
+  only subtends a fraction of a degree at the distance the player would need
+  to see it.
+
+The coding agent's recommendation is to keep the distance literal (1 simulated
+metre = 1 route metre, no multiplier) and to resolve the tension in the
+_geometry and the speed curve_ rather than by abstracting the distance. **The
+project owner must decide.** No distance multiplier has been introduced, and
+none will be introduced silently.
+
+**[APPROVED]** The intended real-world completion time is explicitly NOT being
+finalised during M0.
+
+---
+
+## 4. Falling and complete attempt reset
+
+**[APPROVED]**
+
+- Snake Way has physical edges and the player can fall from them (R06).
+- There are no invisible barriers along the edges.
+- Falling resets the player's journey position to kilometre zero (R07). There
+  are no distance-protecting checkpoints.
+
+**[PROPOSED]**
+
+- Leaving the surface is a pure consequence of lateral position: the character
+  is grounded while its offset from the centreline is within the road's
+  half-width, and airborne otherwise. There is no edge-grab, no ledge
+  forgiveness and no coyote time. (Whether a small amount of edge forgiveness
+  improves or ruins the experience is an open question for playtesting.)
+- After a fall the player is returned to station zero, facing down the road,
+  at rest.
+- The fall itself is survivable-looking rather than gory: the character drops
+  toward the cloud layer and the attempt ends.
+
+**[PROPOSED]** The _emotional_ design intent is that a fall is devastating but
+never total: see §5.
+
+---
+
+## 5. Permanent running progression
+
+**[APPROVED]** Running experience and permanent physical improvements survive
+failed attempts (R08).
+
+**[PROPOSED]** The ledger that survives a fall is:
+
+| Quantity                      | Survives a fall  | Meaning                          |
+| ----------------------------- | ---------------- | -------------------------------- |
+| `routePositionMetres`         | no — resets to 0 | where you are now                |
+| `furthestRoutePositionMetres` | yes              | the furthest you have ever been  |
+| `actualMovementMetres`        | yes              | every metre your legs have moved |
+| `lifetimeRunningMetres`       | yes              | every metre moved while running  |
+
+**[PROPOSED]** `lifetimeRunningMetres` is the intended input to permanent
+physical improvement: the character gets faster and more enduring because it
+has _run_, which is both faithful to the source material and gives running the
+risk/reward shape it needs. Walking is safe but earns nothing permanent;
+running risks the attempt and is the only thing that makes you stronger.
+
+**[PROPOSED]** Improvements must be monotonic and never reset. The design
+intent is that a player who has fallen a hundred times is measurably and
+visibly faster than a player on their first attempt.
+
+Nothing beyond accumulating the ledger is implemented in M0. The stamina
+system, the improvement curve and persistence are M3 and M4.
+
+---
+
+## 6. Procedural world design
+
+**[APPROVED]** Deterministic procedural generation from one universal world
+seed. Road geometry is identical across attempts.
+
+**[PROPOSED]**
+
+- The route is generated from a **curvature profile**: curvature and pitch as
+  piecewise-linear functions of arc length. Straights, sweeping curves, tight
+  curves and elevation changes are all expressions of the same profile.
+- The route is divided into fixed-arc-length chunks (2 km). Chunk _n_ is
+  generated from a hash of (seed, _n_) alone, so any point on the route can be
+  reconstructed without touching any other chunk.
+- The road has a hard minimum curve radius, so no part of the route is
+  geometrically impossible to navigate.
+- Curvature is continuous everywhere, including across chunk boundaries, so
+  the road never has a visible kink.
+
+**[PROPOSED] Open design question.** Snake Way should feel _authored_ at the
+scale of hours even though it is generated. Candidate directions: a
+station-dependent character (tight and winding early, vast and sweeping late —
+which also happens to solve a world-scale problem, see §3), named landmarks at
+memorable stations, and rare one-off geometry events. None of this is decided.
+
+---
+
+## 7. Princess Snake
+
+**[APPROVED]** Princess Snake is an **entirely optional** side quest (R09).
+
+**[PROPOSED]**
+
+- Optional means optional: a player can complete the entire journey without
+  ever knowing she exists, and the route does not force a decision.
+- Thematically she is the temptation to _stop_. The pilgrimage's central
+  virtue is continuing; she is the game's argument against it.
+- Taking her detour must never be mechanically mandatory and must never be the
+  fastest route.
+
+Nothing about Princess Snake is implemented. M8.
+
+---
+
+## 8. King Kai's planet
+
+**[APPROVED]** King Kai's planet is the final destination (R10). The route is
+finite and the ending is definitive.
+
+**[PROPOSED]**
+
+- Arrival happens at exactly station 1,000,000,000 m. The route clamps there;
+  it does not wrap and it does not continue.
+- The last stretch should be visible from a long way out, so that the end is
+  something the player watches approach.
+- Completion is a one-time, permanent, irreversible state.
+
+Nothing is implemented. M9.
+
+---
+
+## 9. Scope exclusions
+
+Not in the game at all (owner-established): conventional combat, artificial
+obstacles, collectible currencies, automatic movement, offline progression,
+fast travel, distance-protecting checkpoints, invisible barriers, automatic
+steering, multiplayer, leaderboards, monetisation.
+
+Not in M0 (deferred to their milestones): the complete route, production chunk
+streaming, the stamina system, persistence, save import/export, attempt
+history, Princess Snake, King Kai's planet, production artwork and animation,
+music, final menus, the final HUD, public deployment.
+
+---
+
+## 10. Outstanding design decisions
+
+Each of these is unresolved and needs the project owner.
+
+| #   | Decision                                                             | Why it matters                                                    | Owner input needed                                             |
+| --- | -------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------- |
+| D1  | Intended real-world completion time                                  | Sets the entire speed curve and therefore the geometry            | A target range in hours or days                                |
+| D2  | Whether late-game speeds may reach ~10,000+ m/s                      | The only way to finish a literal 1e9 m in plausible time          | Accept, or choose an alternative from the world-scale document |
+| D3  | Whether a distance abstraction is acceptable at all                  | Would change the meaning of R03                                   | Explicit yes/no                                                |
+| D4  | Road width                                                           | Currently 11 m; readability at speed depends on it                | A value, or a decision to vary it along the route              |
+| D5  | Whether curvature may vary by station (winding early, sweeping late) | Resolves the speed/readability conflict without touching distance | Approve or reject                                              |
+| D6  | Whether edge forgiveness (coyote time) is permitted                  | Affects whether R07 feels fair or cruel                           | Approve or reject in principle                                 |
+| D7  | Whether the game has a jump                                          | Changes level grammar and the failure model                       | Keep, cut, or defer to playtesting                             |
+| D8  | Whether stamina is a resource bar or an improvement curve            | M3's whole shape                                                  | Direction                                                      |
+| D9  | What `lifetimeRunningMetres` actually buys                           | The permanence promise in R08                                     | Direction                                                      |
+| D10 | Character rendering approach                                         | Art pipeline and all of M6                                        | Choose from `docs/art/CHARACTER_RENDERING_FEASIBILITY.md`      |
+| D11 | Whether falling has any visual/audio consequence beyond the reset    | Tone                                                              | Direction                                                      |
+| D12 | How the player learns Princess Snake exists                          | Optionality (R09)                                                 | Direction                                                      |

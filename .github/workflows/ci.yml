@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: format, lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Unit and integration tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Regenerate the precision report
+        # If a generator or coordinate change alters the measured figures, the
+        # diff makes it visible instead of leaving the documentation quoting
+        # stale numbers. This report is deterministic.
+        #
+        # docs/evidence/generation-benchmark.txt is deliberately NOT checked:
+        # it contains wall-clock timings and would differ on every runner.
+        run: npm run report:precision
+
+      - name: Fail if the precision report is stale
+        run: git diff --exit-code -- docs/evidence/precision-report.txt
+
+  browser:
+    name: browser integration tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser tests
+        # WebGL falls back to SwiftShader software rendering on CI, so these
+        # verify correctness, never performance.
+        run: npm run test:e2e
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m0-screenshots
+          path: docs/evidence/screenshots
+          if-no-files-found: warn
