@@ -146,11 +146,41 @@ export function spiral(options: {
   };
 }
 
+/**
+ * A breakpoint in a plan's independent vertical profile (M1.2 section 7).
+ *
+ * Grade is interpolated linearly between breakpoints, so elevation is C1 and
+ * vertical curvature is piecewise constant at `dGrade / dStation`. That
+ * quantity is what decides whether a crest throws the player off the road, so
+ * making it explicit and bounded is the point of the whole structure.
+ */
+export interface VerticalBreakpoint {
+  /** Station within the plan, metres from its start. */
+  readonly stationMetres: number;
+  /** Grade (dy/ds) at that station. */
+  readonly grade: number;
+}
+
 export interface FormationPlan {
   readonly primitives: readonly Primitive[];
   /** Cumulative end station of each primitive, metres from the plan's start. */
   readonly ends: readonly number[];
   readonly totalLengthMetres: number;
+  /**
+   * The formation's vertical profile, independent of its primitives.
+   *
+   * M1.2 section 5 requires horizontal curvature and elevation to "vary
+   * independently": a hilly formation may contain curves, and a winding
+   * formation may rise or descend. Grade used to be a property of each
+   * primitive, which coupled the two -- the road could only change height
+   * where the horizontal template happened to put a boundary, and
+   * `planGradeAt` ramped every primitive's grade back to zero at both ends, so
+   * a hill built from two consecutive graded primitives had a flat spot in the
+   * middle of it.
+   *
+   * When this is present it REPLACES the per-primitive grades entirely.
+   */
+  readonly verticalProfile?: readonly VerticalBreakpoint[];
 }
 
 export function straight(lengthMetres: number, grade = 0): Primitive {
@@ -252,6 +282,31 @@ export function arcOverLength(
   return arc(radius, angle, grade);
 }
 
+/**
+ * An arc of an EXACT total length, at a given radius.
+ *
+ * `arcOverLength` sets the angle to `length / radius`, which ignores the
+ * clothoid ramps and so produces a primitive longer than asked for. That is
+ * harmless when a flexible straight is left to absorb the difference, and not
+ * harmless when a template is trying to fill its cell with arcs so that NO
+ * straight is needed -- which is what M1.2's winding terrain does.
+ *
+ * `arc` gives `length = R*|theta| + ramp` with `ramp = min(R*|theta|/3, 150)`.
+ * Inverting, with `m = R*|theta|`:
+ *
+ *     if m >= 450:  length = m + 150        ->  m = length - 150
+ *     if m <  450:  length = m + m/3        ->  m = 3*length/4
+ *
+ * The two regimes meet at length = 600, so the branch is taken on that.
+ */
+export function arcOfLength(radiusMetres: number, lengthMetres: number, sign: number): Primitive {
+  const radius = Math.max(1, radiusMetres);
+  const length = Math.max(0, lengthMetres);
+  const middleAndArc = length >= 600 ? length - MAX_RAMP_METRES : (3 * length) / 4;
+  const angle = (middleAndArc / radius) * Math.sign(sign || 1);
+  return arc(radius, angle);
+}
+
 export function planOf(primitives: readonly Primitive[]): FormationPlan {
   const ends: number[] = [];
   let total = 0;
@@ -318,6 +373,77 @@ export function fitPlanToLength(
       : primitive,
   );
   return planOf(fitted);
+}
+
+/**
+ * Net elevation change a plan produces, metres.
+ *
+ * Integrates the grade the plan ACTUALLY delivers rather than the grade its
+ * primitives declare, which are not the same: `planGradeAt` ramps each
+ * primitive's grade to zero at both of its ends, so a graded primitive of
+ * length L at grade g climbs about `g * (L - ramp)` and not `g * L`.
+ *
+ * It exists because a formation whose net elevation change is non-zero makes
+ * the WHOLE ROUTE drift. Measured on the M1.1 world and on M1.2's first draft:
+ * the road ended 68.9 km below its starting elevation, because every
+ * `vertical-stack` formation descends by design and nothing balanced them.
+ */
+export function planNetElevationMetres(plan: FormationPlan, stepMetres = 20): number {
+  let elevation = 0;
+  for (let station = 0; station < plan.totalLengthMetres; station += stepMetres) {
+    const step = Math.min(stepMetres, plan.totalLengthMetres - station);
+    elevation += planGradeAt(plan, station + step / 2) * step;
+  }
+  return elevation;
+}
+
+/** Attaches an independent vertical profile to a plan (M1.2 section 7). */
+export function withVerticalProfile(
+  plan: FormationPlan,
+  profile: readonly VerticalBreakpoint[],
+): FormationPlan {
+  return { ...plan, verticalProfile: profile };
+}
+
+/**
+ * Largest |d(grade)/ds| in a profile, 1/metres.
+ *
+ * This IS the vertical curvature, and it is what decides whether a crest
+ * throws the player off the road: contact needs `v^2 * kappa <= g`. Exposed so
+ * the generator can assert its own profiles are crest-safe and the validator
+ * can check the finished route rather than trusting the generator.
+ */
+export function peakVerticalCurvature(profile: readonly VerticalBreakpoint[]): number {
+  let peak = 0;
+  for (let i = 1; i < profile.length; i += 1) {
+    const a = profile[i - 1];
+    const b = profile[i];
+    if (a === undefined || b === undefined) {
+      continue;
+    }
+    const span = b.stationMetres - a.stationMetres;
+    if (span <= 0) {
+      continue;
+    }
+    peak = Math.max(peak, Math.abs(b.grade - a.grade) / span);
+  }
+  return peak;
+}
+
+/** Elevation change a profile produces over its length, metres. */
+export function profileElevationChangeMetres(profile: readonly VerticalBreakpoint[]): number {
+  let total = 0;
+  for (let i = 1; i < profile.length; i += 1) {
+    const a = profile[i - 1];
+    const b = profile[i];
+    if (a === undefined || b === undefined) {
+      continue;
+    }
+    // Trapezoid: grade is linear between breakpoints, so the height gained is
+    // the mean grade times the span.
+    total += ((a.grade + b.grade) / 2) * (b.stationMetres - a.stationMetres);
+  }
+  return total;
 }
 
 function primitiveIndexAt(plan: FormationPlan, localStationMetres: number): number {
@@ -450,8 +576,76 @@ export function planPeakCurvatureBetween(
   return peak;
 }
 
-/** Grade at a station within the plan, ramped the same way. */
+/**
+ * Grade from a vertical profile, linear between breakpoints.
+ *
+ * Clamped at both ends rather than extrapolated: a station past the last
+ * breakpoint holds the last grade, which keeps a plan's final metres
+ * continuous with whatever the next cell's profile starts at (every profile
+ * starts and ends at zero grade, so cells join level).
+ */
+function gradeFromProfile(
+  profile: readonly VerticalBreakpoint[],
+  localStationMetres: number,
+): number {
+  const first = profile[0];
+  const last = profile[profile.length - 1];
+  if (first === undefined || last === undefined) {
+    return 0;
+  }
+  if (localStationMetres <= first.stationMetres) {
+    return first.grade;
+  }
+  if (localStationMetres >= last.stationMetres) {
+    return last.grade;
+  }
+  // Binary search: profiles have a few dozen breakpoints and this is called
+  // once per geometry sample, which is millions of times during a manifest
+  // build.
+  let low = 0;
+  let high = profile.length - 1;
+  while (high - low > 1) {
+    const mid = (low + high) >> 1;
+    const point = profile[mid];
+    if (point === undefined) {
+      break;
+    }
+    if (point.stationMetres <= localStationMetres) {
+      low = mid;
+    } else {
+      high = mid;
+    }
+  }
+  const a = profile[low];
+  const b = profile[high];
+  if (a === undefined || b === undefined) {
+    return 0;
+  }
+  const span = b.stationMetres - a.stationMetres;
+  if (span <= 0) {
+    return b.grade;
+  }
+  const t = (localStationMetres - a.stationMetres) / span;
+  return a.grade + (b.grade - a.grade) * t;
+}
+
+/**
+ * Grade at a station within the plan.
+ *
+ * Two mechanisms, and the profile wins when it exists:
+ *
+ *  - **vertical profile** (M1.2): linear interpolation between breakpoints.
+ *    Continuous, independent of the horizontal template, and with a vertical
+ *    curvature that is bounded by construction.
+ *  - **per-primitive grade** (M0-E through M1.1): each primitive's grade,
+ *    ramped to zero at both of its ends. Retained because the authored test
+ *    worlds and the M0.1 speed fixtures are built this way.
+ */
 export function planGradeAt(plan: FormationPlan, localStationMetres: number): number {
+  const profile = plan.verticalProfile;
+  if (profile !== undefined && profile.length > 0) {
+    return gradeFromProfile(profile, localStationMetres);
+  }
   if (plan.primitives.length === 0) {
     return 0;
   }

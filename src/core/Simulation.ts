@@ -20,6 +20,8 @@ import {
   type Frame,
   type Vector3Like,
 } from '../world/Frames.js';
+import { hashSeedString } from './Rng.js';
+import { roadElevationAtStation } from '../world/Formations.js';
 import { Route } from '../world/Route.js';
 import {
   DEFAULT_FIND_SURFACE_OPTIONS,
@@ -80,14 +82,65 @@ export class Simulation {
   private snapRequested = true;
   private lastSubsteps = 1;
   private anchorSectionIndex = 0;
+  /**
+   * The world seed, hashed, for queries that need the generator directly.
+   *
+   * The cloud surface needs the road's ABSOLUTE elevation, and `World` is
+   * deliberately ignorant of the generator -- it holds sections, which may be
+   * authored. Keeping the hashed seed here is the narrowest way to ask the
+   * generator a question without widening `World`'s interface.
+   */
+  private readonly worldSeedWord: number;
+  /** True when this simulation is running the generated route (M1.2 §8). */
+  private readonly usesGeneratedRoute: boolean;
 
   constructor(worldSeed: string, config: GameConfig, world?: World) {
     this.config = config;
+    this.worldSeedWord = hashSeedString(worldSeed);
+    this.usesGeneratedRoute = world === undefined;
     this.world = world ?? World.single(new Route(worldSeed, config.route));
     this.state.progression.maxRunSpeedMetresPerSecond = config.progression.enabled
       ? maxRunSpeedForExperience(0, config.progression)
       : 0;
     this.refreshPoses(true);
+  }
+
+  /**
+   * The road's absolute elevation under the player, metres above the entrance.
+   *
+   * `null` in an authored test world, which has no generated elevation profile
+   * and therefore no meaningful absolute elevation -- the fixtures define their
+   * own geometry relative to their own origin.
+   */
+  get roadElevationMetres(): number | null {
+    if (!this.usesGeneratedRoute) {
+      return null;
+    }
+    const player = this.state.player;
+    const globalStation =
+      this.world.section(player.sectionIndex).routeStationOffsetMetres + player.stationMetres;
+    return roadElevationAtStation(this.worldSeedWord, globalStation, this.config.route);
+  }
+
+  /**
+   * How far the character is above the cloud surface, metres. Negative inside.
+   *
+   * This is the quantity section 8 requires to be SEPARATE from the failure
+   * boundary: the cloud surface is at a fixed absolute elevation and the
+   * failure boundary is measured from the surface the character left, so no
+   * amount of descending into cloud can end an attempt while the character is
+   * on valid road. `null` in authored worlds.
+   */
+  get cloudRelativeAltitudeMetres(): number | null {
+    const roadElevation = this.roadElevationMetres;
+    if (roadElevation === null) {
+      return null;
+    }
+    return (
+      roadElevation +
+      this.state.player.heightMetres -
+      this.config.presentation.cloudSurfaceElevationMetres
+    );
   }
 
   /** The route of the section the player is on. */

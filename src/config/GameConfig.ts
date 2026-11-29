@@ -24,24 +24,47 @@ export const ROUTE_LENGTH_METRES = ROUTE_LENGTH_KILOMETRES * 1000;
  * given seed. Saves recorded under an older version cannot be trusted to line
  * up with newly generated geometry.
  */
-export const WORLD_GENERATION_VERSION = 3;
+export const WORLD_GENERATION_VERSION = 4;
 
 /**
  * Maximum running speed for normal gameplay.
  *
- * **EXPERIMENTAL at 500 m/s (M1.1 section 7), not an approved final cap.**
+ * **EXPERIMENTAL at 300 m/s (M1.2 section 9), not an approved final cap.**
  *
- * M1 set this to 100 m/s on the owner's report that movement became
- * unpredictable above it. The owner then reached ~500 m/s with developer tools,
- * found it "reasonably controllable on straightaways", and identified why:
- * "reducing steering sensitivity substantially improved high-speed control".
- * So the ceiling was never really about speed -- it was about steering
- * authority that did not fall off with it (see `steeringSensitivityAt`).
+ * The history matters, because this number turned out to control the shape of
+ * the world and not just the player:
  *
- * This 500 m/s ceiling is for evaluation and requires the owner's validation
- * of the revised controls before it can be treated as approved. It is NOT
- * evidence that all terrain is navigable at that speed: the brief is explicit
- * on that point, and the measured answer is that it is not.
+ *  - M1 set it to 100 m/s, on the owner's report that movement became
+ *    unpredictable above it.
+ *  - M1.1 raised it to 500 m/s after the owner reached that speed with
+ *    developer tools and identified the real problem as steering authority
+ *    that did not fall off with speed (see `steeringSensitivityAt`).
+ *  - M1.2 lowers it to 300 m/s, which the owner asked for directly after
+ *    playing: "a maximum running speed of 300 m/s is preferable".
+ *
+ * ### Why this number decides how curved the road can be
+ *
+ * The generator derives its minimum radius for road meant to be run at the cap
+ * from the steering authority available there. M1.1's adaptive steering holds
+ * lateral acceleration constant, so the yaw rate at the cap is `budget / cap`
+ * -- and the followable radius is therefore proportional to the SQUARE of the
+ * cap:
+ *
+ *     R_min = v / (yawRate / 3) = 3 * v^2 / budget
+ *
+ * At 500 m/s that is 5,208 m. At 300 m/s it is 1,875 m. The measured threshold
+ * at which road stops reading as curved at all is about 4,091 m (a deflection
+ * of one road width over a 300 m sight line), so:
+ *
+ *     at 500 m/s, road runnable at the cap is NECESSARILY straight-looking;
+ *     at 300 m/s, it can be visibly curved and still runnable.
+ *
+ * `npm run report:geometry` measured the consequence on the M1.1 world: 86.1%
+ * of the route effectively straight, and every single bend turning more than
+ * 90 degrees. That is exactly what the owner described -- "long straightaways
+ * interrupted by random sections of extreme turns" -- and it is a direct
+ * consequence of this constant. The two playtest requests, "more naturally
+ * serpentine" and "300 m/s", are the same request.
  *
  * It is enforced in `maxRunSpeedForExperience`, not merely declared here, so a
  * progression configuration cannot raise the ceiling by setting a larger
@@ -49,11 +72,11 @@ export const WORLD_GENERATION_VERSION = 3;
  * flag, which only developer-only code sets and which the production build
  * check greps for.
  *
- * At 100 m/s, 1,000,000 km of road is about 2,778 hours of active travel. That
- * duration is the intended design, not an oversight: see
- * `docs/architecture/WORLD_SCALE_FEASIBILITY.md`.
+ * This caps RUNNING. It does not cap vertical fall velocity, inherited
+ * airborne momentum, or powered flight, each of which has its own bound --
+ * see `FLIGHT_MAX_SPEED_METRES_PER_SECOND` and section 9 of the M1.2 report.
  */
-export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 500;
+export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 300;
 
 /**
  * Default universal world seed.
@@ -137,6 +160,28 @@ export interface MovementConfig {
   readonly accelerationMetresPerSecondSquared: number;
   /** Passive deceleration once forward input is released (residual momentum). */
   readonly decelerationMetresPerSecondSquared: number;
+  /**
+   * Deceleration while the active brake is held, m/s^2 (M1.2 section 11).
+   *
+   * The owner asked for deceleration to be "easier". Coasting decelerates at
+   * `decelerationMetresPerSecondSquared`, which from the 300 m/s ceiling takes
+   * 13.6 s and 2.05 km -- long enough that a curve seen at the camera's 4 km
+   * draw distance arrives before the character has slowed for it.
+   *
+   * The brake is a FIXED RATE rather than a constant time, deliberately. A
+   * constant-time model (stop in 0.7 s whatever the speed) means the
+   * deceleration itself scales with speed, which is 429 m/s^2 at the ceiling --
+   * 44 g, and a stop so abrupt it reads as a teleport. A fixed rate means the
+   * brake always feels the same and the stopping distance grows with the square
+   * of the speed, which is both physical and predictable. Section 11 asks for
+   * both models to be evaluated; `npm run report:braking` measures this one and
+   * prints what the other would have given.
+   *
+   * 70 m/s^2 is 3.2 g and stops the character from 300 m/s in 4.3 s and 643 m.
+   * That is firmly superhuman, which is the point -- this is Goku -- and it is
+   * still a brake the player has to plan with rather than a handbrake.
+   */
+  readonly activeBrakeMetresPerSecondSquared: number;
   /** Yaw rate applied by A/D at low speed. */
   readonly steeringRadiansPerSecond: number;
   /**
@@ -276,7 +321,7 @@ export interface ProgressionAnchor {
 }
 
 /**
- * The experimental M1.1 progression curve (section 10).
+ * The experimental progression curve, supplied by the brief (M1.2 section 10).
  *
  * M1's power curve reached its cap after about 2,200 km, which the owner
  * rightly calls "too early for a game containing one million kilometres of
@@ -284,26 +329,81 @@ export interface ProgressionAnchor {
  * spread the same improvement across the whole route, and the brief supplies
  * them directly.
  *
- * Interpolation is linear in log(distance), not in distance. Linear-in-distance
- * between anchors three orders of magnitude apart would make almost all the
- * gain happen inside the first anchor interval and then crawl; log spacing
- * matches how the anchors themselves are spaced and keeps the rate of
- * improvement perceptible at every scale. It is strictly monotonic and
- * continuous, so there are no sudden upgrades -- which section 10 requires.
+ * M1.2 revised them for the 300 m/s ceiling. The shape is the same -- a
+ * strictly increasing curve meeting the cap only at the end of the route --
+ * and the table is the owner's, not derived here.
+ *
+ * Interpolation is PIECEWISE LINEAR IN DISTANCE. An earlier version
+ * interpolated in `log1p(distance)` to match the anchors' own spacing, and
+ * that is pathological near zero: `log1p` rises steeply from 0, so 120 m of
+ * running granted 38.1 m/s against a 30 m/s base. A jump-momentum test caught
+ * it. Linear in distance is monotonic, continuous and has no surprises at
+ * either end; the anchors are dense enough that the piecewise slope changes
+ * are imperceptible.
+ *
+ * `M11_` is retained as the identifier because the constant is referenced
+ * across tests and documents; the values are M1.2's.
  */
 export const M11_PROGRESSION_ANCHORS: readonly ProgressionAnchor[] = [
   { distanceMetres: 0, speedMetresPerSecond: 30 },
   { distanceMetres: 100_000, speedMetresPerSecond: 50 },
   { distanceMetres: 1_000_000, speedMetresPerSecond: 75 },
   { distanceMetres: 5_000_000, speedMetresPerSecond: 100 },
-  { distanceMetres: 25_000_000, speedMetresPerSecond: 150 },
-  { distanceMetres: 50_000_000, speedMetresPerSecond: 200 },
-  { distanceMetres: 100_000_000, speedMetresPerSecond: 250 },
-  { distanceMetres: 250_000_000, speedMetresPerSecond: 350 },
-  { distanceMetres: 500_000_000, speedMetresPerSecond: 425 },
-  { distanceMetres: 750_000_000, speedMetresPerSecond: 475 },
-  { distanceMetres: 1_000_000_000, speedMetresPerSecond: 500 },
+  { distanceMetres: 25_000_000, speedMetresPerSecond: 125 },
+  { distanceMetres: 50_000_000, speedMetresPerSecond: 150 },
+  { distanceMetres: 100_000_000, speedMetresPerSecond: 180 },
+  { distanceMetres: 250_000_000, speedMetresPerSecond: 220 },
+  { distanceMetres: 500_000_000, speedMetresPerSecond: 260 },
+  { distanceMetres: 750_000_000, speedMetresPerSecond: 285 },
+  { distanceMetres: 1_000_000_000, speedMetresPerSecond: 300 },
 ];
+
+/**
+ * Stamina and flight (M1.2 sections 13 and 14).
+ *
+ * Every number here is EXPERIMENTAL and supplied by the brief. They are not
+ * balance decisions and must not be treated as such: section 13 says "do not
+ * finalize them without playtesting", and the measured consequences are in
+ * `docs/evidence/flight-balance.txt` so the owner can see what each one buys.
+ */
+export interface StaminaConfig {
+  readonly maximum: number;
+  /** Units per second recovered standing still or walking at zero throttle. */
+  readonly restingRecoveryPerSecond: number;
+  /** Units per second recovered while walking. */
+  readonly walkingRecoveryPerSecond: number;
+  /** Units per second consumed while running. */
+  readonly runningCostPerSecond: number;
+  /** One-off cost of a jump. */
+  readonly jumpCost: number;
+  /** One-off cost of entering powered flight. */
+  readonly flightActivationCost: number;
+  /** Units per second consumed while flying. */
+  readonly flightCostPerSecond: number;
+  /** Units per second consumed while flying with Shift held. */
+  readonly acceleratedFlightCostPerSecond: number;
+}
+
+export interface FlightConfig {
+  /** Whether powered flight is available at all. */
+  readonly enabled: boolean;
+  /** Horizontal speed ceiling in powered flight, m/s. */
+  readonly maxSpeedMetresPerSecond: number;
+  /** Vertical speed while ascending or descending under power, m/s. */
+  readonly verticalSpeedMetresPerSecond: number;
+  /** Horizontal acceleration under power, m/s^2. */
+  readonly accelerationMetresPerSecondSquared: number;
+  /** Yaw rate while flying, rad/s. */
+  readonly steeringRadiansPerSecond: number;
+  /**
+   * Highest the character may fly above the road it left, metres.
+   *
+   * Section 14 forbids unlimited altitude. The bound is generous enough to
+   * clear any terrain -- the route's whole elevation range is under 500 m --
+   * and small enough that flight cannot be used to leave the world.
+   */
+  readonly maxAltitudeAboveRoadMetres: number;
+}
 
 export interface ProgressionConfig {
   readonly enabled: boolean;
@@ -517,8 +617,44 @@ export interface CameraConfig {
 }
 
 export interface WorldPresentationConfig {
-  /** Height of the golden cloud layer relative to the road, in metres. */
+  /**
+   * Height of the golden cloud layer relative to the road, in metres.
+   *
+   * Used only by the authored test worlds, which have no absolute elevation of
+   * their own. The generated route uses `cloudSurfaceElevationMetres`.
+   */
   readonly cloudLayerOffsetMetres: number;
+  /**
+   * Absolute elevation of the visible cloud surface, metres above the entrance
+   * (M1.2 section 8).
+   *
+   * The cloud surface used to be placed at a FIXED OFFSET BELOW THE ROAD, so
+   * it followed the road everywhere and the road could never dip beneath it --
+   * which is why the owner's request for Snake Way to "occasionally dip
+   * slightly beneath the visible cloud layer" was not merely unimplemented but
+   * unrepresentable.
+   *
+   * An absolute elevation only became possible once every formation was made
+   * net-zero in elevation (D-19): before that the road drifted 68.9 km below
+   * its start over the route, and any fixed cloud elevation would have left
+   * most of the journey either far above the clouds or buried in them. The
+   * measured range is now -213 m to +280 m, so a cloud top 60 m below the
+   * entrance is beneath the road most of the time and above it in the deeper
+   * dips and valleys.
+   *
+   * This is a VISUAL surface. It is not the failure boundary, it is not solid,
+   * and entering it has no effect on the simulation beyond fog. The failure
+   * boundary is `fallResetHeightMetres`, measured from the surface the
+   * character left.
+   */
+  readonly cloudSurfaceElevationMetres: number;
+  /**
+   * Depth below the cloud surface at which fog reaches full density, metres.
+   *
+   * Section 8 requires visibility transitions to be gradual and road edges to
+   * stay readable. The fog thickens over this depth rather than switching on.
+   */
+  readonly cloudFogDepthMetres: number;
   /**
    * Fall depth below the road surface at which the prototype reset fires.
    * Negative.
@@ -574,6 +710,8 @@ export interface GameConfig {
   readonly simulation: SimulationConfig;
   readonly movement: MovementConfig;
   readonly progression: ProgressionConfig;
+  readonly stamina: StaminaConfig;
+  readonly flight: FlightConfig;
   readonly character: CharacterConfig;
   readonly route: RouteConfig;
   readonly camera: CameraConfig;
@@ -583,6 +721,32 @@ export interface GameConfig {
 
 export const DEFAULT_CONFIG: GameConfig = {
   progression: DEFAULT_PROGRESSION,
+  stamina: {
+    maximum: 100,
+    restingRecoveryPerSecond: 5,
+    walkingRecoveryPerSecond: 1,
+    runningCostPerSecond: 0.1,
+    jumpCost: 2,
+    flightActivationCost: 10,
+    flightCostPerSecond: 8,
+    acceleratedFlightCostPerSecond: 15,
+  },
+  flight: {
+    enabled: true,
+    // Section 14: "use 300 m/s or lower as the initial experimental maximum".
+    // Lower, and deliberately: flight that is as fast as running would make
+    // running pointless whenever stamina allows, and section 16 asks for
+    // flight NOT to be the optimal way to travel. Measured consequences are in
+    // `docs/evidence/flight-balance.txt`.
+    maxSpeedMetresPerSecond: 120,
+    verticalSpeedMetresPerSecond: 40,
+    accelerationMetresPerSecondSquared: 35,
+    // Far more authority than grounded steering at the same speed, because
+    // flight is for recovering from a missed jump and that needs real
+    // manoeuvrability. It is still the player's input: nothing steers itself.
+    steeringRadiansPerSecond: 1.2,
+    maxAltitudeAboveRoadMetres: 600,
+  },
   simulation: {
     fixedStepHz: 60,
     maxStepsPerFrame: 5,
@@ -596,6 +760,7 @@ export const DEFAULT_CONFIG: GameConfig = {
     backwardSpeedMetresPerSecond: 4,
     accelerationMetresPerSecondSquared: 16,
     decelerationMetresPerSecondSquared: 22,
+    activeBrakeMetresPerSecondSquared: 70,
     steeringRadiansPerSecond: 2.4,
     steeringAuthorityAtRunSpeed: 0.45,
     lateralAccelerationBudgetMetresPerSecondSquared: 144,
@@ -670,6 +835,8 @@ export const DEFAULT_CONFIG: GameConfig = {
   },
   presentation: {
     cloudLayerOffsetMetres: -260,
+    cloudSurfaceElevationMetres: -60,
+    cloudFogDepthMetres: 90,
     fallResetHeightMetres: -140,
     cloudPlaneHalfExtentMetres: 6000,
     skyColour: 0xd7aee0,
@@ -698,6 +865,8 @@ export function cloneConfig(config: GameConfig): GameConfig {
     simulation: { ...config.simulation },
     movement: { ...config.movement },
     progression: { ...config.progression },
+    stamina: { ...config.stamina },
+    flight: { ...config.flight },
     character: { ...config.character },
     route: { ...config.route },
     camera: { ...config.camera },

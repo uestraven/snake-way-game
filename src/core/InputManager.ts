@@ -25,10 +25,24 @@ export interface InputSnapshot {
    * M1.1 section 9.
    */
   readonly runTargetDelta: number;
+  /** Ctrl: active brake while grounded, descend while flying (M1.2 §11, §14). */
+  readonly brake: boolean;
+  /**
+   * F: toggle powered flight. Edge-triggered, like `runTargetDelta`.
+   *
+   * A toggle must be an EVENT, not a held flag. As a held flag it would fire
+   * on every fixed step the key was down, which at 60 Hz is flight switching
+   * on and off sixty times a second -- and each activation costs stamina, so a
+   * single press would empty the bar. This is the same distinction D-18 was
+   * about, applied before it could become a defect again.
+   */
+  readonly flightToggles: number;
 }
 
 export const EMPTY_INPUT: InputSnapshot = {
   runTargetDelta: 0,
+  brake: false,
+  flightToggles: 0,
   forward: false,
   backward: false,
   steerLeft: false,
@@ -45,7 +59,9 @@ export type InputAction =
   | 'run'
   | 'jump'
   | 'runTargetUp'
-  | 'runTargetDown';
+  | 'runTargetDown'
+  | 'brake'
+  | 'toggleFlight';
 
 /** Physical key code -> action. Key codes are layout independent. */
 export const DEFAULT_KEY_BINDINGS: Readonly<Record<string, InputAction>> = {
@@ -71,6 +87,13 @@ export const DEFAULT_KEY_BINDINGS: Readonly<Record<string, InputAction>> = {
   NumpadSubtract: 'runTargetDown',
   Equal: 'runTargetUp',
   Minus: 'runTargetDown',
+  // M1.2. Ctrl brakes on the ground and descends in flight -- one control for
+  // "go down", which is what section 11 means by requiring the brake and the
+  // flight descent not to conflict: they are the same input in two states that
+  // cannot occur at once.
+  ControlLeft: 'brake',
+  ControlRight: 'brake',
+  KeyF: 'toggleFlight',
 };
 
 export interface InputManagerCallbacks {
@@ -86,6 +109,7 @@ export class InputManager {
   private readonly callbacks: InputManagerCallbacks;
   private clearedCount = 0;
   private pendingRunTargetDelta = 0;
+  private pendingFlightToggles = 0;
   private lastClearReason = 'none';
 
   constructor(
@@ -106,6 +130,8 @@ export class InputManager {
   get snapshot(): InputSnapshot {
     const runTargetDelta = this.pendingRunTargetDelta;
     this.pendingRunTargetDelta = 0;
+    const flightToggles = this.pendingFlightToggles;
+    this.pendingFlightToggles = 0;
     return {
       forward: this.held.has('forward'),
       backward: this.held.has('backward'),
@@ -113,8 +139,15 @@ export class InputManager {
       steerRight: this.held.has('steerRight'),
       run: this.held.has('run'),
       jump: this.held.has('jump'),
+      brake: this.held.has('brake'),
       runTargetDelta,
+      flightToggles,
     };
+  }
+
+  /** Requests a flight toggle, as the dev panel's button does. */
+  toggleFlight(): void {
+    this.pendingFlightToggles += 1;
   }
 
   /** Applies a wheel or key notch to the running-speed target. */
@@ -146,6 +179,10 @@ export class InputManager {
     }
     if (action === 'runTargetDown') {
       this.pendingRunTargetDelta -= 1;
+      return true;
+    }
+    if (action === 'toggleFlight') {
+      this.pendingFlightToggles += 1;
       return true;
     }
     this.held.add(action);

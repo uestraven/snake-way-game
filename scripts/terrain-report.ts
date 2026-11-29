@@ -81,15 +81,20 @@ const M1_DENSITY_WEIGHTS: Record<string, ReadonlyArray<readonly [FormationType, 
 
 /** Section 5's experimental targets, by total route length. */
 const TARGETS: Readonly<Record<FormationCategory, number>> = {
-  straightaway: 0.3,
-  rolling: 0.25,
-  serpentine: 0.3,
-  tight: 0.1,
-  exceptional: 0.05,
+  straightaway: 0.15,
+  winding: 0.3,
+  rolling: 0.3,
+  serpentine: 0.2,
+  // Section 5 gives "tight coils and exceptional formations" a single 5%
+  // target. Split here because they are separate categories in the generator,
+  // and the report prints their sum against the brief's figure.
+  tight: 0.035,
+  exceptional: 0.015,
 };
 
 const categoryCells: Record<FormationCategory, number> = {
   straightaway: 0,
+  winding: 0,
   rolling: 0,
   serpentine: 0,
   tight: 0,
@@ -101,6 +106,7 @@ const densityCells = new Map<string, number>();
 /** Runs of consecutive cells sharing a category, in cells. */
 const runLengths: Record<FormationCategory, number[]> = {
   straightaway: [],
+  winding: [],
   rolling: [],
   serpentine: [],
   tight: [],
@@ -206,6 +212,7 @@ lines.push('');
 // rather than quoted.
 const m1CategoryShare: Record<FormationCategory, number> = {
   straightaway: 0,
+  winding: 0,
   rolling: 0,
   serpentine: 0,
   tight: 0,

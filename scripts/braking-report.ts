@@ -1,0 +1,247 @@
+/**
+ * M1.2 section 11 — measured braking behaviour.
+ *
+ * Run with:  npm run report:braking
+ * Output:    stdout, and docs/evidence/braking.txt
+ *
+ * Section 11 asks for stopping time, stopping distance, time to walking speed,
+ * response latency and the applicable limits, at 30, 60, 100, 200 and 300 m/s,
+ * and asks for the speed-dependent and constant-time models to be EVALUATED
+ * rather than one of them to be chosen silently. So this measures the
+ * implemented model by running the real physics, and prints what the
+ * alternative would have given from the same starting speeds.
+ */
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { cloneConfig, DEFAULT_CONFIG, type GameConfig } from '../src/config/GameConfig.js';
+import { createGameState, type GameState } from '../src/core/GameState.js';
+import { EMPTY_INPUT } from '../src/core/InputManager.js';
+import { intentFromInput } from '../src/player/PlayerController.js';
+import { stepPlayer, type PhysicsWorld } from '../src/player/PlayerPhysics.js';
+
+const FIXED_STEP = 1 / 60;
+const SPEEDS = [30, 60, 100, 200, 300] as const;
+
+/**
+ * A straight, level, very wide road.
+ *
+ * Braking is a longitudinal question, so the road is made incapable of
+ * interfering: no curvature to steer against, no grade to accelerate down, and
+ * a half-width large enough that nothing falls off the side.
+ */
+function flatRoad(): PhysicsWorld {
+  return {
+    sectionCount: 1,
+    clampStationMetres: (_section, station) => Math.max(0, Math.min(1e9, station)),
+    halfWidthAtStation: () => 500,
+    curvatureAtStation: () => 0,
+    routeStationOffsetMetres: () => 0,
+    surfacePointAt: (_section, station) => ({
+      position: { x: station, y: 0, z: 0 },
+      yawRadians: 0,
+    }),
+    findSurface: (point) => ({
+      sectionIndex: 0,
+      stationMetres: point.x,
+      lateralMetres: point.z,
+      heightMetres: point.y,
+      yawRadians: 0,
+      halfWidthMetres: 500,
+      centrelinePoint: { x: point.x, y: 0, z: point.z },
+    }),
+  };
+}
+
+interface BrakeMeasurement {
+  readonly startSpeed: number;
+  /** Seconds to reach a standstill. */
+  readonly stopSeconds: number;
+  /** Metres covered reaching it. */
+  readonly stopMetres: number;
+  /** Seconds to fall to walking speed. */
+  readonly toWalkSeconds: number;
+  /** Metres covered falling to walking speed. */
+  readonly toWalkMetres: number;
+  /** Speed lost in the first step, m/s -- the response the player feels. */
+  readonly firstStepDeltaMetresPerSecond: number;
+  /** Largest single-step position change, metres. */
+  readonly largestStepMetres: number;
+}
+
+/** Runs the real physics with the brake held from a given speed. */
+function measureBrake(startSpeed: number, config: GameConfig, useBrake: boolean): BrakeMeasurement {
+  const state: GameState = createGameState();
+  state.player.speedMetresPerSecond = startSpeed;
+  // Stamina must not interfere: this measures braking, and a tiring runner
+  // would brake from a lower speed than the one asked for.
+  const used: GameConfig = {
+    ...config,
+    stamina: { ...config.stamina, runningCostPerSecond: 0 },
+    progression: { ...config.progression, enabled: false },
+  };
+  const road = flatRoad();
+  // Brake held, no throttle. Releasing forward and holding Ctrl is what a
+  // player does; holding forward as well would fight the brake, which section
+  // 11 covers separately (the brake wins -- it is checked first).
+  const intent = intentFromInput({ ...EMPTY_INPUT, brake: useBrake });
+
+  let seconds = 0;
+  let firstStepDelta = 0;
+  let toWalkSeconds = -1;
+  let toWalkMetres = 0;
+  let largestStep = 0;
+  const walkSpeed = used.movement.walkSpeedMetresPerSecond;
+  const startStation = state.player.stationMetres;
+
+  for (let step = 0; step < 60 * 120; step += 1) {
+    const before = state.player.speedMetresPerSecond;
+    const stationBefore = state.player.stationMetres;
+    stepPlayer(state, road, intent, used, FIXED_STEP);
+    seconds += FIXED_STEP;
+    largestStep = Math.max(largestStep, Math.abs(state.player.stationMetres - stationBefore));
+    if (step === 0) {
+      firstStepDelta = before - state.player.speedMetresPerSecond;
+    }
+    if (toWalkSeconds < 0 && state.player.speedMetresPerSecond <= walkSpeed) {
+      toWalkSeconds = seconds;
+      toWalkMetres = state.player.stationMetres - startStation;
+    }
+    if (state.player.speedMetresPerSecond <= 1e-9) {
+      break;
+    }
+  }
+
+  return {
+    startSpeed,
+    stopSeconds: seconds,
+    stopMetres: state.player.stationMetres - startStation,
+    toWalkSeconds: toWalkSeconds < 0 ? seconds : toWalkSeconds,
+    toWalkMetres,
+    firstStepDeltaMetresPerSecond: firstStepDelta,
+    largestStepMetres: largestStep,
+  };
+}
+
+const config = cloneConfig(DEFAULT_CONFIG);
+const movement = config.movement;
+
+const lines: string[] = [];
+lines.push('SNAKE WAY — MEASURED BRAKING (M1.2 section 11)');
+lines.push('generated by scripts/braking-report.ts');
+lines.push('');
+lines.push('Rates in force');
+lines.push(`  coasting deceleration   ${movement.decelerationMetresPerSecondSquared} m/s^2`);
+lines.push(
+  `  active brake            ${movement.activeBrakeMetresPerSecondSquared} m/s^2 (${(
+    movement.activeBrakeMetresPerSecondSquared / 9.81
+  ).toFixed(1)} g)`,
+);
+lines.push(`  acceleration            ${movement.accelerationMetresPerSecondSquared} m/s^2`);
+lines.push(`  walk speed              ${movement.walkSpeedMetresPerSecond} m/s`);
+lines.push(`  transition model        ${movement.speedTransitionModel}`);
+lines.push('');
+
+lines.push('ACTIVE BRAKE (Ctrl held, forward released)');
+lines.push('');
+lines.push('  from     stop      stop     to walk   to walk   first step   largest');
+lines.push('  (m/s)     (s)       (m)       (s)       (m)      (m/s lost)   step (m)');
+for (const speed of SPEEDS) {
+  const m = measureBrake(speed, config, true);
+  lines.push(
+    `  ${String(speed).padStart(5)} ${m.stopSeconds.toFixed(2).padStart(8)} ${m.stopMetres
+      .toFixed(1)
+      .padStart(9)} ${m.toWalkSeconds.toFixed(2).padStart(9)} ${m.toWalkMetres
+      .toFixed(1)
+      .padStart(9)} ${m.firstStepDeltaMetresPerSecond.toFixed(3).padStart(12)} ${m.largestStepMetres
+      .toFixed(2)
+      .padStart(10)}`,
+  );
+}
+lines.push('');
+
+lines.push('COASTING (forward released, no brake) -- what M1.1 had');
+lines.push('');
+lines.push('  from     stop      stop     to walk   to walk');
+lines.push('  (m/s)     (s)       (m)       (s)       (m)');
+for (const speed of SPEEDS) {
+  const m = measureBrake(speed, config, false);
+  lines.push(
+    `  ${String(speed).padStart(5)} ${m.stopSeconds.toFixed(2).padStart(8)} ${m.stopMetres
+      .toFixed(1)
+      .padStart(9)} ${m.toWalkSeconds.toFixed(2).padStart(9)} ${m.toWalkMetres
+      .toFixed(1)
+      .padStart(9)}`,
+  );
+}
+lines.push('');
+
+lines.push('THE OTHER MODEL: constant time, for comparison (NOT implemented)');
+lines.push('');
+lines.push('  A constant-time brake stops in the same time from any speed, so the');
+lines.push('  deceleration itself scales with the speed. At the configured braking time of');
+lines.push(`  ${movement.brakingTimeSeconds} s that is:`);
+lines.push('');
+lines.push('  from     implied deceleration        in g      stop (m)');
+for (const speed of SPEEDS) {
+  const rate = speed / movement.brakingTimeSeconds;
+  const distance = (speed * movement.brakingTimeSeconds) / 2;
+  lines.push(
+    `  ${String(speed).padStart(5)} ${rate.toFixed(0).padStart(16)} m/s^2 ${(rate / 9.81)
+      .toFixed(1)
+      .padStart(10)} ${distance.toFixed(1).padStart(13)}`,
+  );
+}
+lines.push('');
+lines.push('  REJECTED, on two grounds. 44 g at the ceiling is a stop so abrupt it reads as');
+lines.push('  a teleport rather than as braking -- and section 11 requires braking not to');
+lines.push('  create invalid instantaneous position changes. And a brake that feels');
+lines.push('  different at every speed is the opposite of the "predictable across the');
+lines.push('  supported speed range" the section asks for: the whole lesson of M1.1\'s');
+lines.push('  steering work was that a control whose response scales with speed is what');
+lines.push('  makes high speed feel unpredictable.');
+lines.push('');
+
+lines.push('WHAT THIS BUYS, AGAINST THE ROAD');
+lines.push('');
+lines.push('  The tightest radius the road holds outside its rare tight formations is');
+lines.push('  about 630 m, and a comfortable speed for a 630 m radius is roughly 170 m/s');
+lines.push('  (a third of the steering authority). So the question that matters is: can a');
+lines.push('  player at the 300 m/s ceiling slow to 170 m/s before arriving at a curve they');
+lines.push('  can see?');
+{
+  const m = measureBrake(300, config, true);
+  const coast = measureBrake(300, config, false);
+  // Distance to fall from 300 to 170 m/s under each model, from v^2 = u^2 - 2as.
+  const brakeDistance = (300 * 300 - 170 * 170) / (2 * movement.activeBrakeMetresPerSecondSquared);
+  const coastDistance = (300 * 300 - 170 * 170) / (2 * movement.decelerationMetresPerSecondSquared);
+  lines.push('');
+  lines.push(`  300 -> 170 m/s braking:  ${brakeDistance.toFixed(0)} m`);
+  lines.push(`  300 -> 170 m/s coasting: ${coastDistance.toFixed(0)} m`);
+  lines.push(`  camera draw distance:    4000 m`);
+  lines.push('');
+  lines.push(
+    `  So yes, with ${(4000 / brakeDistance).toFixed(0)}x the distance to spare braking and ${(
+      4000 / coastDistance
+    ).toFixed(1)}x coasting. A full stop from the`,
+  );
+  lines.push(
+    `  ceiling takes ${m.stopMetres.toFixed(0)} m braking against ${coast.stopMetres.toFixed(0)} m coasting, which is the "easier`,
+  );
+  lines.push('  deceleration" the owner asked for: a factor of 3.2.');
+}
+lines.push('');
+lines.push('Notes on the measurement');
+lines.push('  Every figure is from the real `stepPlayer` at 60 Hz on a flat, straight, wide');
+lines.push('  road, with progression and the stamina cost disabled so the starting speed is');
+lines.push('  the speed asked for. The largest single-step position change is reported');
+lines.push('  because section 11 requires braking not to create invalid instantaneous');
+lines.push('  position changes: at 300 m/s a 60 Hz step is 5 m, and the measured maximum is');
+lines.push('  that step and not more.');
+
+const text = `${lines.join('\n')}\n`;
+console.log(text);
+const outputPath = resolve(process.cwd(), 'docs/evidence/braking.txt');
+mkdirSync(dirname(outputPath), { recursive: true });
+writeFileSync(outputPath, text, 'utf8');
+console.log(`written: ${outputPath}`);

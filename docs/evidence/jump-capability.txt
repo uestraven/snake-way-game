@@ -16,29 +16,29 @@ Measured arcs (flat, straight, wide test surface)
   standing (coasting)                      0.0      0.0     7.21    1.57s    yes
   standing (hold Space + forward)          0.0     14.6    13.35    2.22s    yes
   walking (coasting)                       8.0     12.4     7.21    1.57s    yes
-  walking (hold Space + forward)           8.0     32.2    13.35    2.22s    yes
+  walking (hold Space + forward)           8.0     32.0    13.35    2.22s    yes
   running 30 m/s (coasting)               30.0     46.5     7.21    1.57s    yes
-  running 30 m/s (hold Space + forward)    30.0     80.6    13.35    2.22s    yes
+  running 30 m/s (hold Space + forward)    30.0     80.4    13.35    2.22s    yes
   running 60 m/s (coasting)               60.0     93.0     7.21    1.57s    yes
-  running 60 m/s (hold Space + forward)    60.0    146.6    13.35    2.22s    yes
+  running 60 m/s (hold Space + forward)    60.0    146.4    13.35    2.22s    yes
   running 100 m/s (coasting)             100.0    159.2     7.47    1.60s    yes
-  running 100 m/s (hold Space + forward)   100.0    235.5    13.43    2.22s    yes
+  running 100 m/s (hold Space + forward)   100.0    235.3    13.43    2.22s    yes
   running 150 m/s (coasting)             150.0    238.8     7.47    1.60s    yes
-  running 150 m/s (hold Space + forward)   150.0    345.9    13.43    2.22s    yes
+  running 150 m/s (hold Space + forward)   150.0    345.7    13.43    2.22s    yes
   running 300 m/s (coasting)             300.0    478.9     7.59    1.60s    yes
-  running 300 m/s (hold Space + forward)   300.0    678.5    13.47    2.22s    yes
+  running 300 m/s (hold Space + forward)   300.0    678.2    13.47    2.22s    yes
   running 500 m/s (coasting)             500.0    807.1     7.63    1.62s    yes
-  running 500 m/s (hold Space + forward)   500.0   1121.7    13.48    2.22s    yes
+  running 500 m/s (hold Space + forward)   500.0   1121.4    13.48    2.22s    yes
 
 Closed form, for comparison (v * 2 * v0 / g, ignoring hold and thrust)
      0 m/s   closed form     0.0 m   measured    14.6 m   difference +14.6 m
-     8 m/s   closed form    13.1 m   measured    32.2 m   difference +19.1 m
-    30 m/s   closed form    49.1 m   measured    80.6 m   difference +31.5 m
-    60 m/s   closed form    98.2 m   measured   146.6 m   difference +48.4 m
-   100 m/s   closed form   163.6 m   measured   235.5 m   difference +71.9 m
-   150 m/s   closed form   245.5 m   measured   345.9 m   difference +100.5 m
-   300 m/s   closed form   490.9 m   measured   678.5 m   difference +187.6 m
-   500 m/s   closed form   818.2 m   measured  1121.7 m   difference +303.5 m
+     8 m/s   closed form    13.1 m   measured    32.0 m   difference +18.9 m
+    30 m/s   closed form    49.1 m   measured    80.4 m   difference +31.3 m
+    60 m/s   closed form    98.2 m   measured   146.4 m   difference +48.2 m
+   100 m/s   closed form   163.6 m   measured   235.3 m   difference +71.6 m
+   150 m/s   closed form   245.5 m   measured   345.7 m   difference +100.2 m
+   300 m/s   closed form   490.9 m   measured   678.2 m   difference +187.3 m
+   500 m/s   closed form   818.2 m   measured  1121.4 m   difference +303.2 m
 
 The difference is why the generator calibrates from measurement. The hold window
 and the airborne thrust both add range the closed form does not model, and the
@@ -55,12 +55,12 @@ opposed to merely being within range straight ahead.
 Landing on vertically separated surfaces (running 60 m/s, hold Space + forward)
 
   target height   range     landed
-         -40 m    146.6 m    yes
-         -20 m    146.6 m    yes
-         -10 m    146.6 m    yes
-           0 m    146.6 m    yes
-           5 m    146.6 m    yes
-           7 m    146.6 m    yes
+         -40 m    146.4 m    yes
+         -20 m    146.4 m    yes
+         -10 m    146.4 m    yes
+           0 m    146.4 m    yes
+           5 m    146.4 m    yes
+           7 m    146.4 m    yes
 
 Dropping to a lower surface extends the range (more airtime); rising to a higher
 one shortens it, and above the measured apex the landing cannot happen at all.

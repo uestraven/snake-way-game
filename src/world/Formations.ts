@@ -54,10 +54,13 @@ import {
   fixedStraight,
   planBreakpointsBetween,
   planGradeAt,
+  planNetElevationMetres,
   planNetYawRadians,
   planPeakCurvatureBetween,
   primitiveLateralOffsetMetres,
+  arcOfLength,
   straight,
+  withVerticalProfile,
   type FormationPlan,
   type Primitive,
 } from './FormationPlan.js';
@@ -66,11 +69,24 @@ import {
   shortcutTierForGap,
   SHORTCUT_TIERS,
 } from './ShortcutTiers.js';
+import { verticalProfileFor, type VerticalCharacter } from './VerticalProfiles.js';
+
+/**
+ * Gravity the crest-safety bound is derived against, m/s^2.
+ *
+ * Duplicated from the movement configuration rather than imported, for the
+ * same reason `YAW_RATE_AT_CAP_RADIANS_PER_SECOND` duplicates the steering
+ * formula: the dependency arrow runs rendering -> world, and `world` must not
+ * reach into `player` or depend on a mutable runtime config. The two are
+ * asserted equal in `tests/unit/verticalProfiles.test.ts`, so a change to
+ * gravity fails a test rather than silently flattening or sharpening every
+ * crest on the route.
+ */
+export const GRAVITY_FOR_CREST_SAFETY_METRES_PER_SECOND_SQUARED = 22;
 
 const PURPOSE_FORMATION_TYPE = 0x401;
 const PURPOSE_FORMATION_PARAMS = 0x402;
 const PURPOSE_FORMATION_SIGN = 0x403;
-const PURPOSE_FORMATION_PITCH = 0x404;
 /**
  * A second independent parameter per cell.
  *
@@ -84,6 +100,8 @@ const PURPOSE_FORMATION_PITCH = 0x404;
  */
 const PURPOSE_FORMATION_VARIANT = 0x405;
 const PURPOSE_STRETCH_CATEGORY = 0x406;
+/** Per-S-pair variation inside a winding formation (M1.2 section 5). */
+const PURPOSE_WINDING_PAIR = 0x407;
 
 /**
  * 20 km per formation cell, so 50,000 cells over the route.
@@ -99,6 +117,7 @@ export const FORMATION_CELL_LENGTH_METRES = 20_000;
 
 export type FormationType =
   | 'straightaway'
+  | 'winding'
   | 'rolling'
   | 'sweeping'
   | 'serpentine'
@@ -109,18 +128,33 @@ export type FormationType =
   | 'reserved';
 
 /**
- * The five terrain characters M1.1 section 5 asks to be balanced.
+ * The terrain characters M1.2 section 5 asks to be balanced.
  *
- * Section 5 is explicit that a formation must not be called a straightaway
- * "merely because its net heading change is zero" -- every formation here is
- * net-zero by construction (ADR-0010), so that would classify the whole route
- * as straight. A category is assigned by what the road DOES: the radius it
- * holds, the grade it carries, and whether it folds back on itself.
+ * A formation must not be called a straightaway "merely because its net
+ * heading change is zero" -- every formation here is net-zero by construction
+ * (ADR-0010), so that would classify the whole route as straight. A category
+ * is assigned by what the road DOES: the radius it holds and whether it folds
+ * back on itself.
+ *
+ * `winding` is new in M1.2 and is the category the owner was missing. M1.1 had
+ * only two horizontal registers -- effectively straight (any radius above
+ * about 4,100 m) and tight (radii of a few hundred metres, turning more than
+ * 90 degrees) -- so the road read as "long straightaways interrupted by random
+ * sections of extreme turns". `npm run report:geometry` measured 86.1% of the
+ * M1.1 route as effectively straight with 100% of its bends over 90 degrees.
+ * `winding` is the missing middle: continuous alternating curvature at radii
+ * that are both followable at the speed ceiling and visibly curved.
+ *
+ * Note that CATEGORY here is purely horizontal. Elevation is an independent
+ * layer (`VerticalProfiles.ts`), which is what section 5 means by requiring
+ * horizontal curvature and elevation to vary independently.
  */
-export type FormationCategory = 'straightaway' | 'rolling' | 'serpentine' | 'tight' | 'exceptional';
+export type FormationCategory =
+  'straightaway' | 'winding' | 'rolling' | 'serpentine' | 'tight' | 'exceptional';
 
 export const FORMATION_CATEGORY: Readonly<Record<FormationType, FormationCategory>> = {
   straightaway: 'straightaway',
+  winding: 'winding',
   rolling: 'rolling',
   sweeping: 'serpentine',
   serpentine: 'serpentine',
@@ -236,6 +270,8 @@ export interface Formation {
    * correction arc is absorbing its error.
    */
   readonly trunkCorrectionRadians?: number;
+  /** The independent vertical character applied to this cell (M1.2 §7). */
+  readonly verticalCharacter?: VerticalCharacter;
   readonly label: string;
 }
 
@@ -320,6 +356,48 @@ export const HIGH_SPEED_MINIMUM_RADIUS_METRES = Math.ceil(
 export const TIGHT_MINIMUM_RADIUS_METRES = 150;
 
 /**
+ * Bend angles a gently winding stretch turns, radians.
+ *
+ * Section 5: "curves do not need to turn 180 degrees" and "gentle directional
+ * changes". 20 to 55 degrees is a bend a player reads as a curve and steers
+ * through without slowing: at a 2,500 m radius a 35-degree bend is 1.5 km of
+ * arc, five seconds at the 300 m/s ceiling, and it needs
+ * `300 / 2500 = 0.12 rad/s` of yaw against the 0.48 rad/s available there.
+ *
+ * The upper bound is deliberately well under 90 degrees. M1.1's measured bend
+ * distribution had a MEDIAN of 111 degrees and nothing at all below 90, which
+ * is the "extreme turns" half of the owner's complaint.
+ */
+export const WINDING_MINIMUM_ANGLE_RADIANS = 0.35;
+export const WINDING_MAXIMUM_ANGLE_RADIANS = 0.96;
+
+/**
+ * Largest angle one half of a broad S may turn, radians.
+ *
+ * 70 degrees. Pronounced, and still well short of the 90 degrees that M1.1's
+ * median bend exceeded. The two halves cancel, so the formation's net turn is
+ * zero and the pair reads as an S rather than as a change of direction.
+ */
+export const SWEEP_MAXIMUM_ANGLE_RADIANS = 1.22;
+
+/**
+ * Lobe angles a pronounced serpentine turns, radians. 55 to 80 degrees.
+ *
+ * Section 5: "a serpentine formation does not need to reverse the player's
+ * heading by 180 degrees". M1.1's lobes were a fixed 92 degrees, which with
+ * alternating signs meant the road really did reverse every lobe.
+ *
+ * The lower bound is not a free choice. The radius needed to keep a lobe pair
+ * out of jump range is `(200 + roadWidth) / (2 (1 - cos(theta/2)))`, which
+ * grows without bound as theta falls: at 55 degrees it is 940 m, at 40 degrees
+ * it is 1,760 m, and at 20 degrees it is 7,000 m -- which would be effectively
+ * straight again. 55 degrees is where a lobe is still visibly a lobe at a
+ * radius that is still visibly curved.
+ */
+export const SERPENTINE_MINIMUM_LOBE_RADIANS = 0.96;
+export const SERPENTINE_MAXIMUM_LOBE_RADIANS = 1.4;
+
+/**
  * Smallest radius the generator will emit anywhere, metres.
  *
  * Hairpins live here, and the floor is set by the beginner shortcut tier
@@ -344,55 +422,72 @@ export const ABSOLUTE_MINIMUM_RADIUS_METRES = 12;
 /**
  * Category weights per region density.
  *
- * Tuned so the whole-route distribution lands on section 5's experimental
- * target: 30% long straightaways, 25% rolling, 30% sweeping serpentine, 10%
- * tight, 5% exceptional. The weights differ by region density so that an
- * `open` region really is open and a `coiled` region really is tight, with the
- * target met in aggregate rather than uniformly -- a route that was 30%
- * straight *everywhere* would have no geography at all.
+ * Tuned so the whole-route distribution lands on M1.2 section 5's experimental
+ * target: 15% long straightaways, 30% gently winding, 30% rolling and hilly,
+ * 20% pronounced serpentine, 5% tight and exceptional combined.
  *
- * `npm run report:terrain` measures the result; these numbers are the input to
- * that measurement, not a claim about it.
+ * The weights differ by region density so that an `open` region really is open
+ * and a `coiled` region really is tight, with the target met in aggregate
+ * rather than uniformly -- a route that was 15% straight *everywhere* would
+ * have no geography at all. Note that `open` is no longer mostly straight: an
+ * open region is now predominantly gently winding, because the owner's
+ * complaint was precisely that openness had been implemented as straightness.
+ *
+ * `npm run report:terrain` measures the resulting distribution and
+ * `npm run report:geometry` measures what the road actually does, which is the
+ * measurement that matters. These numbers are the input to both, not a claim
+ * about either.
  */
 const CATEGORY_WEIGHTS: Record<
   RegionDensity,
   ReadonlyArray<readonly [FormationCategory, number]>
 > = {
   open: [
-    ['straightaway', 0.46],
-    ['rolling', 0.3],
-    ['serpentine', 0.2],
-    ['tight', 0.02],
-    ['exceptional', 0.02],
+    ['straightaway', 0.37],
+    ['winding', 0.29],
+    ['rolling', 0.2865],
+    ['serpentine', 0.04],
+    ['tight', 0.006],
+    ['exceptional', 0.0075],
   ],
   mixed: [
-    ['straightaway', 0.27],
-    ['rolling', 0.26],
-    ['serpentine', 0.33],
-    ['tight', 0.09],
-    ['exceptional', 0.05],
+    ['straightaway', 0.15],
+    ['winding', 0.295],
+    ['rolling', 0.294],
+    ['serpentine', 0.21],
+    ['tight', 0.036],
+    ['exceptional', 0.015],
   ],
   coiled: [
-    ['straightaway', 0.12],
-    ['rolling', 0.17],
+    ['straightaway', 0.025],
+    ['winding', 0.235],
+    ['rolling', 0.238],
     ['serpentine', 0.4],
-    ['tight', 0.23],
-    ['exceptional', 0.08],
+    ['tight', 0.072],
+    ['exceptional', 0.03],
   ],
 };
 
 /** Type weights within a category. */
 const TYPE_WEIGHTS: Record<FormationCategory, ReadonlyArray<readonly [FormationType, number]>> = {
   straightaway: [['straightaway', 1]],
+  winding: [['winding', 1]],
   rolling: [['rolling', 1]],
+  // Both are pronounced curves; `sweeping` is a broad S and `serpentine` is a
+  // run of lobes. Section 5 asks for "broad S-shaped formations" and
+  // "pronounced serpentine sections" as distinct things, so both exist and the
+  // broader one is commoner.
   serpentine: [
-    ['sweeping', 0.55],
-    ['serpentine', 0.45],
+    ['sweeping', 0.6],
+    ['serpentine', 0.4],
   ],
+  // Section 5: "occasional tighter coils" and "rare hairpins". With the tight
+  // category at about 3% of cells, hairpins at a quarter of that is roughly
+  // one formation every 2,600 km.
   tight: [
-    ['coil', 0.5],
-    ['hairpins', 0.33],
-    ['coil-gate', 0.17],
+    ['coil', 0.55],
+    ['hairpins', 0.25],
+    ['coil-gate', 0.2],
   ],
   exceptional: [['vertical-stack', 1]],
 };
@@ -438,6 +533,26 @@ export const M1_DENSITY_WEIGHTS: Record<
   ],
 };
 
+/**
+ * The same weights with one option removed and the rest rescaled to sum to 1.
+ *
+ * Used to forbid a category that the previous stretch already used. Rescaling
+ * rather than merely skipping matters: skipping would make the removed
+ * option's share fall through to whichever option happens to follow it in the
+ * list, which would quietly bias the distribution toward that one.
+ */
+function renormalisedWithout<T>(
+  weights: ReadonlyArray<readonly [T, number]>,
+  excluded: T,
+): ReadonlyArray<readonly [T, number]> {
+  const kept = weights.filter(([value]) => value !== excluded);
+  const total = kept.reduce((sum, [, weight]) => sum + weight, 0);
+  if (total <= 0) {
+    return weights;
+  }
+  return kept.map(([value, weight]) => [value, weight / total] as const);
+}
+
 function pickWeighted<T>(unit: number, weights: ReadonlyArray<readonly [T, number]>): T {
   let cumulative = 0;
   for (const [value, weight] of weights) {
@@ -471,6 +586,7 @@ export function formationForCell(
 
   if (reservation !== null) {
     const reserved = buildFormation({
+      worldSeedWord,
       cellIndex,
       type: 'reserved',
       sign: 1,
@@ -480,7 +596,25 @@ export function formationForCell(
       route,
       elevationGrade: 0,
     });
-    return withTrunkTurn({ ...reserved, label: `reserved (${reservation.id})` });
+    // A reservation is where handcrafted content attaches, so it is level as
+    // well as near-straight: a landmark should not have to be built on a hill
+    // whose shape the generator chose.
+    const reservedVertical = verticalProfileFor({
+      worldSeedWord,
+      cellIndex,
+      lengthMetres: FORMATION_CELL_LENGTH_METRES,
+      character: 'level',
+      speedCeilingMetresPerSecond: PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+      gravityMetresPerSecondSquared: GRAVITY_FOR_CREST_SAFETY_METRES_PER_SECOND_SQUARED,
+      maximumGrade: route.maximumGrade,
+    });
+    const withProfile = withTrunkTurn(reserved);
+    return {
+      ...withProfile,
+      plan: withVerticalProfile(withProfile.plan, reservedVertical.breakpoints),
+      verticalCharacter: 'level',
+      label: `reserved (${reservation.id})`,
+    };
   }
 
   const typeUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_TYPE);
@@ -496,18 +630,67 @@ export function formationForCell(
     stretchIndexForCell(cellIndex),
     PURPOSE_STRETCH_CATEGORY,
   );
-  const category = pickWeighted(stretchUnit, CATEGORY_WEIGHTS[region.density]);
+  // No two consecutive stretches may both be straightaways.
+  //
+  // A stretch fixes the category for four cells (80 km), and nothing stopped
+  // several adjacent stretches rolling `straightaway`: the measured result on
+  // the M1.1 world was a continuous straight run of 2,090 km, and on the first
+  // M1.2 draft it was still 481 km. The owner's complaint was precisely about
+  // long straights, and 481 km of them is 27 minutes at the speed ceiling.
+  //
+  // The lookback is exactly one stretch and costs one extra hash, so cell
+  // generation stays O(1) with no neighbour walk -- the property ADR-0010
+  // depends on. The bound this gives is 80 km of straightaway plus the
+  // lead-ins of the cells on either side.
+  const previousStretch = stretchIndexForCell(cellIndex) - 1;
+  const previousCategory =
+    previousStretch < 0
+      ? null
+      : pickWeighted(
+          hashUnitScalar(worldSeedWord, previousStretch, PURPOSE_STRETCH_CATEGORY),
+          CATEGORY_WEIGHTS[
+            regionForStation(
+              worldSeedWord,
+              previousStretch * STRETCH_CELLS * FORMATION_CELL_LENGTH_METRES,
+            ).density
+          ],
+        );
+  const weights =
+    previousCategory === 'straightaway'
+      ? renormalisedWithout(CATEGORY_WEIGHTS[region.density], 'straightaway')
+      : CATEGORY_WEIGHTS[region.density];
+  const category = pickWeighted(stretchUnit, weights);
   const type = pickWeighted(typeUnit, TYPE_WEIGHTS[category]);
   const sign = signUnit < 0.5 ? -1 : 1;
 
-  // Elevation drifts toward the macro region's band. The grade is small and
-  // signed by which side of its band the formation starts on, so the road
-  // trends back toward the band rather than wandering without bound.
-  const pitchUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_PITCH);
-  const elevationGrade = (pitchUnit * 2 - 1) * route.maximumGrade * 0.5;
+  // ---- the vertical layer (M1.2 section 7) --------------------------------
+  //
+  // Elevation is chosen INDEPENDENTLY of the horizontal category, from its own
+  // stretch hash, so a winding formation may climb and a straight one may
+  // roll. The one deliberate exception is the `rolling` category, which pins
+  // the vertical character to `hilly`: that category exists to deliver
+  // section 5's "rolling, hilly sections: 30%", and leaving its hilliness to
+  // an independent roll would make that share a matter of luck.
+  //
+  // The vertical stretch is offset from the horizontal one by a prime number
+  // of cells so the two layers' boundaries do not coincide. If they did, the
+  // road's character would change in both axes at the same station every time,
+  // which is the regular, authored rhythm section 5 asks to avoid.
+  const verticalStretch = stretchIndexForCell(cellIndex + 7);
+  const vertical = verticalProfileFor({
+    worldSeedWord: worldSeedWord ^ (verticalStretch * 0x9e37),
+    cellIndex,
+    lengthMetres: FORMATION_CELL_LENGTH_METRES,
+    // `rolling` pins the character; everything else rolls its own.
+    ...(type === 'rolling' ? { character: 'hilly' } : {}),
+    speedCeilingMetresPerSecond: PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+    gravityMetresPerSecondSquared: GRAVITY_FOR_CREST_SAFETY_METRES_PER_SECOND_SQUARED,
+    maximumGrade: route.maximumGrade,
+  });
 
-  return withTrunkTurn(
+  const formation = withTrunkTurn(
     buildFormation({
+      worldSeedWord,
       cellIndex,
       type,
       sign,
@@ -515,9 +698,23 @@ export function formationForCell(
       variantUnit,
       startStation,
       route,
-      elevationGrade,
+      // The horizontal templates no longer carry elevation. The parameter
+      // remains because `vertical-stack` is a genuinely three-dimensional
+      // formation: its decks ARE its grade, so it sets its own and opts out of
+      // the vertical profile below.
+      elevationGrade: 0,
     }),
   );
+
+  return {
+    ...formation,
+    plan:
+      type === 'vertical-stack'
+        ? formation.plan
+        : withVerticalProfile(formation.plan, vertical.breakpoints),
+    verticalCharacter: type === 'vertical-stack' ? 'ridge' : vertical.character,
+    label: `${formation.label}, ${vertical.character} (${vertical.reliefMetres.toFixed(0)} m relief)`,
+  };
 }
 
 /**
@@ -569,6 +766,40 @@ function halfCircleRadiusForOffset(wantedOffsetMetres: number, grade: number): n
  */
 const MAX_TRUNK_CORRECTION_RADIANS = 0.08;
 
+/**
+ * Cell length a template must leave free for the trunk correction, metres.
+ *
+ * `withTrunkTurn` appends a correction arc AFTER the template is fitted, so a
+ * template that fills its cell exactly overflows it. That is not hypothetical:
+ * the first version of M1.2's winding template packed arcs into every metre of
+ * the cell and `fitPlanToLength` threw on the first cell it reached, which is
+ * what that guard is for.
+ *
+ * The reserve is the worst-case correction arc: `MAX_TRUNK_CORRECTION_RADIANS`
+ * at the 8 km radius `withTrunkTurn` uses, plus its ramp. In practice the
+ * correction is about 0.012 rad -- the trunk's own turn per cell -- so a
+ * 130 m arc, and the difference is absorbed by a single flexible filler.
+ *
+ * A template that reserves this must contain exactly one flexible primitive to
+ * take up the slack, or the plan ends up SHORT of its cell, which breaks cell
+ * addressing just as badly as overflowing it.
+ */
+/**
+ * Length a vertical stack climbs back over, metres (D-19).
+ *
+ * Long and therefore gentle: cancelling a 120 m descent over 9 km is a 1.3%
+ * grade, which is well inside the crest-safe bound at any speed and reads as a
+ * long gradual climb out of the stack rather than as a ramp.
+ */
+export const VERTICAL_STACK_RECOVERY_METRES = 9_000;
+
+/** How much net elevation a stack may leave behind, metres. */
+export const VERTICAL_STACK_RESIDUAL_TOLERANCE_METRES = 1;
+
+export const TRUNK_CORRECTION_RESERVE_METRES = Math.ceil(
+  8_000 * MAX_TRUNK_CORRECTION_RADIANS + 150,
+);
+
 /** Wraps an angle to (-pi, pi]. */
 function wrapToPi(radians: number): number {
   const twoPi = Math.PI * 2;
@@ -582,10 +813,8 @@ function wrapToPi(radians: number): number {
   return wrapped;
 }
 
-/** Yaw turned by one lobe of a serpentine. About 92 degrees. */
-const SERPENTINE_LOBE_RADIANS = 1.6;
-
 function buildFormation(options: {
+  readonly worldSeedWord: number;
   readonly cellIndex: number;
   readonly type: FormationType;
   readonly sign: number;
@@ -595,8 +824,17 @@ function buildFormation(options: {
   readonly route: RouteConfig;
   readonly elevationGrade: number;
 }): Formation {
-  const { cellIndex, type, sign, paramUnit, variantUnit, startStation, route, elevationGrade } =
-    options;
+  const {
+    worldSeedWord,
+    cellIndex,
+    type,
+    sign,
+    paramUnit,
+    variantUnit,
+    startStation,
+    route,
+    elevationGrade,
+  } = options;
   const length = FORMATION_CELL_LENGTH_METRES;
   const base = { cellIndex, startStationMetres: startStation, lengthMetres: length, sign };
   // Lead-in length varies so that two formations of the same type and radius
@@ -637,59 +875,170 @@ function buildFormation(options: {
       };
     }
     case 'rolling': {
-      // Gently rolling terrain (M1.1 section 5): broad hills, shallow valleys
-      // and mild horizontal bends, all long and all gentle.
+      // ROLLING AND HILLY. In M1.2 the hills come from the INDEPENDENT
+      // vertical profile (`VerticalProfiles.ts`), which this category pins to
+      // `hilly` -- so what remains here is the horizontal shape a hilly
+      // stretch should have.
       //
-      // Section 5 forbids "abrupt launch ramps, invisible collision
-      // discontinuities or unintended airborne states", and the constraint
-      // that matters is the rate of change of grade, not the grade itself. A
-      // crest throws the character off the road when the road's downward
-      // curvature exceeds what gravity can hold it to: the road falls away at
-      // `v^2 * d2y/ds2` and gravity pulls down at `g`, so staying in contact
-      // needs `v^2 * kappa_vertical <= g`. At the 500 m/s cap with
-      // g = 22 m/s^2 that is a vertical radius of at least
-      // `v^2 / g = 11,364 m`.
+      // M1.1 built this as `straight, graded straight, straight, long arc,
+      // graded straight, ...` with bends at 6,250 to 16,700 m. Every one of
+      // those radii is above the 4,091 m threshold at which road stops reading
+      // as curved, so a rolling formation was measured as 100% effectively
+      // straight: the owner saw a straight road that went up and down.
       //
-      // `planGradeAt` ramps each primitive's grade over 60 m, so a grade
-      // change of `dg` has a vertical curvature of about `dg / 60`. Keeping
-      // that under `g / v^2` caps the grade change per primitive at
-      // `60 * 22 / 250,000 = 0.0053`. That is far too small to build a hill
-      // from, so rolling terrain instead uses LONG grade primitives whose
-      // transitions are stretched: the crest radius is what matters, and a
-      // 2 km grade segment changing by 4% has a vertical radius of 50 km.
-      const crestSafeGradeStep = 0.04;
-      const grade = crestSafeGradeStep * (0.4 + paramUnit * 0.6);
-      const bendRadius = HIGH_SPEED_MINIMUM_RADIUS_METRES * (1.2 + variantUnit * 2);
-      const hillMetres = 2_600 + variantUnit * 1_400;
+      // Now it winds gently as well, at a slightly broader radius than the
+      // `winding` category so the two are distinguishable: a hilly stretch
+      // reads as open and rolling, a winding one as a road that is going
+      // somewhere. The arcs carry no grade -- the vertical layer does that,
+      // and it does it continuously rather than at primitive boundaries.
+      const bendRadius = HIGH_SPEED_MINIMUM_RADIUS_METRES * (1.25 + paramUnit * 0.55);
+      const leadMetres = 200 + variantUnit * 150;
+      // A breather between the bends, which is what makes this read as open
+      // country rather than as a winding road. FIXED, so it cannot absorb the
+      // cell's slack and grow into the straightaway this category replaced.
+      const breatherMetres = 260;
+      const available = length - leadMetres * 2 - TRUNK_CORRECTION_RESERVE_METRES;
 
-      // Up, over, down, and a mild bend in the middle: a hill with a view.
-      // The graded segments are FIXED. Their length is load-bearing: it sets
-      // the crest radius, and leaving them flexible let `fitPlanToLength`
-      // shrink a 2,600 m hill to 948 m to make the cell fit -- which sharpens
-      // exactly the crest this formation exists to keep gentle.
-      const plan = fitPlanToLength(
-        [
-          level(600),
-          fixedStraight(hillMetres, grade),
-          level(900),
-          arcOverLength(bendRadius, hillMetres * 0.8, sign, 0),
-          fixedStraight(hillMetres, -grade),
-          level(900),
-          arcOverLength(bendRadius, hillMetres * 0.8, -sign, 0),
-          level(600),
-        ],
-        length,
+      // Same construction as `winding`, with broader, shallower bends and a
+      // breather between them. Pair count from the angle band, arcs sized to
+      // fill what the breathers leave.
+      const minimumAngle = 0.21;
+      const maximumAngle = 0.52;
+      const perPairOverhead = breatherMetres * 2;
+      const minimumPairs = Math.ceil(available / (2 * bendRadius * maximumAngle + perPairOverhead));
+      const maximumPairs = Math.floor(
+        available / (2 * bendRadius * minimumAngle + perPairOverhead),
       );
+      if (maximumPairs < minimumPairs) {
+        throw new Error(
+          `rolling: no bend pair count fits in ${available} m at R=${bendRadius.toFixed(0)} m.`,
+        );
+      }
+      const pairs =
+        minimumPairs + Math.floor(variantUnit * (maximumPairs - minimumPairs + 1 - 1e-9));
+      const arcLength = (available - pairs * perPairOverhead) / (2 * pairs);
+
+      const primitives: Primitive[] = [fixedStraight(leadMetres), filler()];
+      let direction = sign;
+      for (let index = 0; index < pairs; index += 1) {
+        const pairUnit = hashUnitScalar(
+          worldSeedWord,
+          cellIndex * 64 + index,
+          PURPOSE_WINDING_PAIR,
+        );
+        const radius = bendRadius * (0.88 + pairUnit * 0.3);
+        primitives.push(arcOfLength(radius, arcLength, direction));
+        primitives.push(fixedStraight(breatherMetres));
+        primitives.push(arcOfLength(radius, arcLength, -direction));
+        primitives.push(fixedStraight(breatherMetres));
+        direction = -direction;
+      }
+      primitives.push(fixedStraight(leadMetres));
+      const plan = fitPlanToLength(primitives, length);
       return {
         ...base,
         type,
         radiusMetres: bendRadius,
-        repeats: 2,
+        repeats: pairs,
         proximity: null,
         plan,
-        label: `rolling (hills of ${(grade * 100).toFixed(1)}% over ${Math.round(
-          hillMetres,
-        )} m, bends R=${Math.round(bendRadius)} m)`,
+        label: `rolling (${pairs} broad bends, R=${Math.round(bendRadius)} m, ${(
+          ((arcLength / bendRadius) * 180) /
+          Math.PI
+        ).toFixed(0)} deg each)`,
+      };
+    }
+    case 'winding': {
+      // GENTLY WINDING: the register M1.1 did not have, and the reason the
+      // road read as "long straightaways interrupted by random sections of
+      // extreme turns".
+      //
+      // The construction is a chain of alternating arcs with no straights
+      // between them, so curvature is never zero for long and the road is
+      // continuously turning. Three properties are load-bearing:
+      //
+      //  1. **Radius between `HIGH_SPEED_MINIMUM_RADIUS_METRES` and about
+      //     twice it.** The lower bound is what makes the stretch followable
+      //     at the speed ceiling with two thirds of the steering authority
+      //     spare; the upper bound is what keeps it VISIBLY curved. At the
+      //     300 m/s ceiling those two bounds finally overlap -- 1,875 m to
+      //     4,091 m -- which they did not at 500 m/s, where the followable
+      //     minimum was already above the straight-looking threshold.
+      //  2. **Bend angles of 20 to 55 degrees.** Section 5: "curves do not
+      //     need to turn 180 degrees". A 35-degree bend at a 2,500 m radius is
+      //     1.5 km of arc, which is five seconds at the ceiling.
+      //  3. **Alternating, in pairs.** Each pair cancels exactly, so the
+      //     formation is net-zero however many pairs fit (ADR-0010).
+      //
+      // The angles within a pair are equal but the pairs differ from each
+      // other, and each pair's radius differs too, so the result is not the
+      // "excessively repetitive sinusoidal pattern" section 5 forbids.
+      const baseRadius = HIGH_SPEED_MINIMUM_RADIUS_METRES * (1 + paramUnit * 0.6);
+      // FIXED leads. A flexible straight absorbs the cell's spare length, and
+      // with the arcs sized below to fill the cell exactly there is no spare
+      // length to absorb -- but leaving them flexible meant any rounding went
+      // into them, and the first version of this template put 1.8 km straights
+      // at both ends of a formation whose entire purpose is to be winding.
+      const leadMetres = 150 + variantUnit * 120;
+      const available = length - leadMetres * 2 - TRUNK_CORRECTION_RESERVE_METRES;
+
+      // How many S-pairs fit, chosen so the ANGLE lands inside the band the
+      // owner asked for. Each pair is two arcs of equal and opposite angle, so
+      // `available = 2 * pairs * arcLength` and `angle = arcLength / R`:
+      //
+      //     pairs = available / (2 * R * angle)
+      //
+      // which inverts to a range of pair counts for the angle band. Picking
+      // the count from that range and then deriving the angle keeps the cell
+      // exactly filled with arcs and the angle inside the band, instead of
+      // leaving a remainder for a straight.
+      const minimumPairs = Math.ceil(available / (2 * baseRadius * WINDING_MAXIMUM_ANGLE_RADIANS));
+      const maximumPairs = Math.floor(available / (2 * baseRadius * WINDING_MINIMUM_ANGLE_RADIANS));
+      if (maximumPairs < minimumPairs) {
+        throw new Error(
+          `winding: no pair count gives a bend angle in [${WINDING_MINIMUM_ANGLE_RADIANS}, ` +
+            `${WINDING_MAXIMUM_ANGLE_RADIANS}] rad at R=${baseRadius.toFixed(0)} m in ${available} m.`,
+        );
+      }
+      const pairs =
+        minimumPairs + Math.floor(variantUnit * (maximumPairs - minimumPairs + 1 - 1e-9));
+      const arcLength = available / (2 * pairs);
+
+      // The filler is the ONLY flexible primitive, and it sits immediately
+      // after the lead so the slack is at the formation's start rather than
+      // between two arcs of an S.
+      const primitives: Primitive[] = [fixedStraight(leadMetres), filler()];
+      let direction = sign;
+      for (let index = 0; index < pairs; index += 1) {
+        // Each pair's radius varies, and the arc LENGTHS stay equal, so the
+        // angles differ between pairs while every pair still cancels exactly.
+        // Varying the radius rather than the angle is what keeps the cell
+        // exactly filled.
+        const pairUnit = hashUnitScalar(
+          worldSeedWord,
+          cellIndex * 64 + index,
+          PURPOSE_WINDING_PAIR,
+        );
+        const radius = baseRadius * (0.82 + pairUnit * 0.36);
+        primitives.push(arcOfLength(radius, arcLength, direction));
+        primitives.push(arcOfLength(radius, arcLength, -direction));
+        // Alternate which way each pair leads, so the road does not lean the
+        // same way into every S.
+        direction = -direction;
+      }
+      primitives.push(fixedStraight(leadMetres));
+      const plan = fitPlanToLength(primitives, length);
+      return {
+        ...base,
+        type,
+        radiusMetres: baseRadius,
+        repeats: pairs,
+        proximity: null,
+        plan,
+        label: `winding (${pairs} S-pairs, R=${Math.round(baseRadius)} m, ${(
+          ((arcLength / baseRadius) * 180) /
+          Math.PI
+        ).toFixed(0)} deg bends)`,
       };
     }
     case 'straightaway': {
@@ -719,31 +1068,36 @@ function buildFormation(options: {
       };
     }
     case 'sweeping': {
-      const radius = HIGH_SPEED_MINIMUM_RADIUS_METRES + paramUnit * 2_500;
-      // Two opposed sweeps, so the cell does not read as one long bend.
-      // Two opposed sweeps that cancel EXACTLY, specified by ANGLE.
+      // A PRONOUNCED BROAD S -- section 5's "broad S-shaped formations".
       //
-      // Specifying these by length is how the sweeping template came to turn
-      // 7.1 radians: 30% of a 20 km cell is 6 km of arc, which at R = 840 m is
-      // a loop and a bit, and the curve crossed itself. A sweep is a sweep
+      // Two opposed sweeps that cancel EXACTLY, specified by ANGLE. Specifying
+      // these by length is how the sweeping template once came to turn 7.1
+      // radians: 30% of a 20 km cell is 6 km of arc, which at R = 840 m is a
+      // loop and a bit, and the curve crossed itself. A sweep is a sweep
       // because of the angle it turns; the length follows from the radius.
-      // The angle is DERIVED from the radius, not hashed independently. With
-      // M1.1's 5,208 m minimum radius a 1.5 rad sweep is 7.8 km of arc, and
-      // two of them plus the opposed sweep's 1.3x radius came to 26.6 km
-      // inside a 20 km cell -- `fitPlanToLength` threw, which is what it is
-      // for. The two sweeps together occupy `R * theta * 2.3`, so the angle
-      // that fits is bounded by the cell.
-      const secondRadius = radius * 1.3;
-      const availableForArcs = length - 1_400;
-      const maximumAngle = availableForArcs / (radius * 2.3);
-      const angle = maximumAngle * (0.45 + paramUnit * 0.5);
+      //
+      // M1.2 recalibrated the radius DOWNWARD. M1.1 used
+      // `HIGH_SPEED_MINIMUM_RADIUS_METRES + up to 2,500`, which at the 500 m/s
+      // ceiling meant 5,208 to 7,708 m -- every one of them above the 4,091 m
+      // threshold at which road stops reading as curved. So the whole
+      // "serpentine" category was measured as effectively straight. At the
+      // 300 m/s ceiling the followable minimum is 1,875 m, and a sweep at
+      // 1,875 to 3,400 m is both runnable at the cap and unmistakably a curve.
+      const radius = HIGH_SPEED_MINIMUM_RADIUS_METRES * (1 + paramUnit * 0.8);
+      // The second sweep is slightly broader, so the S is not symmetric.
+      const secondRadius = radius * 1.25;
+      // Bounded well under a half-turn. Section 5: "a serpentine formation
+      // does not need to reverse the player's heading by 180 degrees." A
+      // 50-degree sweep at 2,500 m is 2.2 km of arc.
+      const maximumAngle = Math.min(SWEEP_MAXIMUM_ANGLE_RADIANS, (length - 2_000) / (radius * 2.3));
+      const angle = Math.max(WINDING_MAXIMUM_ANGLE_RADIANS, maximumAngle * (0.6 + paramUnit * 0.4));
       const plan = fitPlanToLength(
         [
-          level(400),
-          arc(radius, sign * angle, elevationGrade),
-          level(600),
+          straight(400),
+          arc(radius, sign * angle),
+          straight(600),
           arc(secondRadius, -sign * angle),
-          level(400),
+          straight(400),
         ],
         length,
       );
@@ -754,34 +1108,46 @@ function buildFormation(options: {
         repeats: 2,
         proximity: null,
         plan,
-        label: `sweeping curve (R=${Math.round(radius)} m, runnable at the cap)`,
+        label: `broad S (R=${Math.round(radius)} m, ${((angle * 180) / Math.PI).toFixed(
+          0,
+        )} deg each way)`,
       };
     }
     case 'serpentine': {
-      // TIGHT, NOT JUMPABLE. Two consecutive lobes bend opposite ways, so the
-      // road doubles back and the entry and exit tangents of a lobe pair come
-      // within `2R(1 - cos(theta/2))` of each other. At theta = 1.6 rad that
-      // is 0.606R, so keeping the closest approach above the 200 m reachable
-      // limit requires R > (200 + roadWidth) / 0.606 = 348 m. The radius floor
-      // below is that bound, not a taste judgement: a tighter serpentine would
-      // be a shortcut ladder rather than a demanding stretch of road.
-      const approachFactor = 2 * (1 - Math.cos(SERPENTINE_LOBE_RADIANS / 2));
+      // PRONOUNCED SERPENTINE: a run of alternating lobes. Tight enough to
+      // demand real steering, and deliberately NOT jumpable across.
+      //
+      // Two consecutive lobes bend opposite ways, so the entry and exit
+      // tangents of a lobe pair come within `2R(1 - cos(theta/2))` of each
+      // other. Keeping that above the reachable limit sets a MINIMUM radius
+      // for a given lobe angle -- and note which way round that works: a
+      // GENTLER lobe needs a LARGER radius to stay out of jump range, because
+      // a gentle lobe doubles back less and therefore passes closer to itself.
+      //
+      // M1.1 used a fixed 1.6 rad (92 degree) lobe. M1.2 turns the lobe angle
+      // down to 55-80 degrees, because the owner asked for curves that do not
+      // reverse the heading, and derives the radius from whatever angle is
+      // chosen rather than from a constant.
+      const lobeAngle =
+        SERPENTINE_MINIMUM_LOBE_RADIANS +
+        paramUnit * (SERPENTINE_MAXIMUM_LOBE_RADIANS - SERPENTINE_MINIMUM_LOBE_RADIANS);
+      const approachFactor = 2 * (1 - Math.cos(lobeAngle / 2));
       const minimumRadius = (MAXIMUM_REACHABLE_GAP_METRES + route.roadWidthMetres) / approachFactor;
-      const radius = minimumRadius + paramUnit * 250;
-      const lobeLength = arcTotalLength(radius, SERPENTINE_LOBE_RADIANS);
-      const linkLength = 60;
+      const radius = minimumRadius * (1.05 + variantUnit * 0.35);
+      const lobeLength = arcTotalLength(radius, lobeAngle);
+      const linkLength = 80;
       // EVEN, so the alternating lobes cancel to a net zero turn.
       const repeats = Math.max(
         2,
         2 * Math.floor((length - 2 * lead) / (2 * (lobeLength + linkLength))),
       );
-      const primitives = [level(lead)];
+      const primitives: Primitive[] = [straight(lead)];
       for (let i = 0; i < repeats; i += 1) {
         const direction = i % 2 === 0 ? sign : -sign;
-        primitives.push(arc(radius, direction * SERPENTINE_LOBE_RADIANS, elevationGrade));
-        primitives.push(level(linkLength));
+        primitives.push(arc(radius, direction * lobeAngle));
+        primitives.push(straight(linkLength));
       }
-      primitives.push(level(lead));
+      primitives.push(straight(lead));
       const plan = fitPlanToLength(primitives, length);
       return {
         ...base,
@@ -790,7 +1156,9 @@ function buildFormation(options: {
         repeats,
         proximity: null,
         plan,
-        label: `serpentine (${repeats} lobes, R=${Math.round(radius)} m, closest approach ${Math.round(
+        label: `serpentine (${repeats} lobes of ${((lobeAngle * 180) / Math.PI).toFixed(
+          0,
+        )} deg, R=${Math.round(radius)} m, closest approach ${Math.round(
           approachFactor * radius - route.roadWidthMetres,
         )} m)`,
       };
@@ -929,12 +1297,47 @@ function buildFormation(options: {
         3,
         Math.max(2, Math.floor((length - 2 * TIGHT_FORMATION_LEAD_METRES) / turnLength)),
       );
-      const primitives = [level(lead)];
-      for (let i = 0; i < turns; i += 1) {
-        primitives.push(arc(radius, sign * 2 * Math.PI, -grade));
+      // D-19: a stack descends by design, and until M1.2 nothing climbed back.
+      //
+      // Measured over the whole route, the road ended 68.9 km BELOW its
+      // starting elevation: about 800 stacks, each dropping two or three deck
+      // heights, with no compensation. Every other formation is net-zero in
+      // elevation for exactly this reason (and net-zero in heading, for the
+      // same reason, which is ADR-0010).
+      //
+      // The fix is a recovery climb after the stack, sized from the elevation
+      // the finished plan actually delivers rather than from the grade its
+      // primitives declare -- `planGradeAt` ramps each primitive's grade to
+      // zero at both ends, so the two differ by about a ramp's worth per
+      // primitive. Building the plan, measuring it, and then setting the
+      // recovery grade to cancel what was measured is self-correcting: it
+      // stays right if the ramping ever changes.
+      const stackPrimitives = (recoveryGrade: number): readonly Primitive[] => {
+        const list: Primitive[] = [level(lead)];
+        for (let i = 0; i < turns; i += 1) {
+          list.push(arc(radius, sign * 2 * Math.PI, -grade));
+        }
+        list.push(fixedStraight(VERTICAL_STACK_RECOVERY_METRES, recoveryGrade));
+        list.push(level(lead));
+        return list;
+      };
+      const descended = planNetElevationMetres(fitPlanToLength(stackPrimitives(0), length));
+      // The recovery straight loses a ramp's worth of its own, so solve for the
+      // grade that delivers `-descended` over the length it effectively holds.
+      const effectiveRecoveryMetres = VERTICAL_STACK_RECOVERY_METRES - 60;
+      const recoveryGrade = Math.max(
+        -route.maximumGrade,
+        Math.min(route.maximumGrade, -descended / effectiveRecoveryMetres),
+      );
+      const plan = fitPlanToLength(stackPrimitives(recoveryGrade), length);
+      const residual = planNetElevationMetres(plan);
+      if (Math.abs(residual) > VERTICAL_STACK_RESIDUAL_TOLERANCE_METRES) {
+        throw new Error(
+          `vertical-stack in cell ${cellIndex} leaves ${residual.toFixed(1)} m of net elevation ` +
+            `after its recovery climb (tolerance ${VERTICAL_STACK_RESIDUAL_TOLERANCE_METRES} m). ` +
+            'A non-zero net makes the whole route drift; see D-19.',
+        );
       }
-      primitives.push(level(lead));
-      const plan = fitPlanToLength(primitives, length);
       return {
         ...base,
         type,
@@ -949,7 +1352,9 @@ function buildFormation(options: {
         plan,
         label: `vertical stack (${turns} decks, ${(grade * turnLength).toFixed(
           0,
-        )} m apart, R=${Math.round(radius)} m, downward only)`,
+        )} m apart, R=${Math.round(radius)} m, downward only, ${Math.abs(descended).toFixed(
+          0,
+        )} m recovered)`,
       };
     }
     case 'hairpins': {
@@ -1098,6 +1503,41 @@ export function curvatureAtStation(
   const cellIndex = cellIndexForStation(stationMetres);
   const formation = cachedFormation(worldSeedWord, cellIndex, route);
   return planCurvatureAt(formation.plan, stationMetres - formation.startStationMetres);
+}
+
+/**
+ * The road's elevation at a global station, metres above the entrance (M1.2 §8).
+ *
+ * This is computable in O(1) only because every formation is net-zero in
+ * elevation: a cell's profile returns to the grade and the height it started
+ * at, so the road's absolute elevation at any CELL BOUNDARY is the entrance's,
+ * and the elevation at a station inside a cell is just that cell's profile
+ * integrated from its start. Nothing has to be walked from kilometre zero.
+ *
+ * That property is not free -- it is what D-19 was about. Until M1.2 the
+ * `vertical-stack` formation descended without climbing back and the route's
+ * elevation drifted 68.9 km below its start, which would have made this
+ * function meaningless and an absolute cloud surface impossible.
+ *
+ * The residual is the integration error of the profile's own net-zero
+ * correction, measured at under 300 m over the whole million kilometres and
+ * not accumulated here at all (each call integrates one cell from scratch).
+ */
+export function roadElevationAtStation(
+  worldSeedWord: number,
+  stationMetres: number,
+  route: RouteConfig,
+  stepMetres = 20,
+): number {
+  const cellIndex = cellIndexForStation(stationMetres);
+  const formation = cachedFormation(worldSeedWord, cellIndex, route);
+  const local = stationMetres - formation.startStationMetres;
+  let elevation = 0;
+  for (let station = 0; station < local; station += stepMetres) {
+    const step = Math.min(stepMetres, local - station);
+    elevation += planGradeAt(formation.plan, station + step / 2) * step;
+  }
+  return elevation;
 }
 
 /** Pitch at a global station, radians. */

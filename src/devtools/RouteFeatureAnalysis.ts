@@ -29,10 +29,33 @@ export interface FeatureThresholds {
   readonly minGradeRunMetres: number;
 }
 
+/**
+ * Thresholds, recalibrated for M1.2's road.
+ *
+ * The M0-era values described a road with only two registers: `straight` was
+ * anything above a 2,000 m radius and a `curve` was anything below 600 m. That
+ * was an accurate description of the M0 and M1.1 generators -- measured, 86.1%
+ * of the M1.1 route was effectively straight and every bend turned more than
+ * 90 degrees -- and it is the wrong description of M1.2's, where the road
+ * winds continuously at 1,875 to 3,500 m. Under the old values NONE of M1.2's
+ * winding road counted as a curve at all, and the seed search looked for an
+ * opening containing a hairpin, which M1.2 deliberately makes rare.
+ *
+ * The new values come from perception rather than from the templates:
+ *
+ *  - **a straight** is road that deflects less than a road width over a 300 m
+ *    sight line, which is a radius above 4,091 m. Rounded to 4,000 m.
+ *  - **a curve** is anything at or below that, so the winding register counts.
+ *  - **a tight curve** is the pronounced-serpentine band (459 to 1,295 m by
+ *    construction), so a demonstration opening contains a curve that must
+ *    actually be steered rather than leaned through. It is NOT the hairpin
+ *    floor: hairpins are 3% of the route by design and an opening that
+ *    contained one would misrepresent the road.
+ */
 export const DEFAULT_FEATURE_THRESHOLDS: FeatureThresholds = {
-  straightMaxCurvature: 1 / 2000,
-  curveMinCurvature: 1 / 600,
-  tightRadiusMetres: 220,
+  straightMaxCurvature: 1 / 4000,
+  curveMinCurvature: 1 / 4000,
+  tightRadiusMetres: 1300,
   gradeMin: 0.02,
   minStraightMetres: 200,
   minCurveMetres: 120,

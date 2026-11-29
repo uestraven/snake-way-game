@@ -270,7 +270,17 @@ describe('the generated route keeps its distance accounting separate', () => {
       const experienceBefore = simulation.state.progression.experienceMetres;
       const movementBefore = simulation.state.distances.actualMovementMetres;
 
-      simulation.setInput(held({ forward: true, run: true, steerLeft: true }));
+      // Run along the road and JUMP periodically, rather than holding a
+      // steering input that drives off it.
+      //
+      // This used to hold steerLeft, which left the road -- and it only
+      // collected enough grounded steps because of D-21: a character that fell
+      // off the edge was landed back onto the road from as much as 99 m below,
+      // so it never actually fell. With that defect fixed the attempt ends
+      // after 53 grounded steps, which is the correct outcome of steering off
+      // a road and the wrong setup for a test about experience accrual.
+      const wantsJump = i % 90 === 0;
+      simulation.setInput(held({ forward: true, run: true, jump: wantsJump }));
       simulation.step(FIXED_STEP);
 
       const gained = simulation.state.progression.experienceMetres - experienceBefore;

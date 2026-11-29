@@ -450,18 +450,21 @@ describe('fitPlanToLength', () => {
   });
 });
 
-describe('M1.1 terrain distribution (section 5)', () => {
+describe('M1.2 terrain distribution (section 5)', () => {
   it('lands within two points of every target category share', () => {
     // Section 5's experimental targets. Measured over all 50,000 cells, which
     // is exact -- no chunk is built. Two points of slack, because the targets
     // are reached by weighting hashed choices rather than by construction, and
     // a tighter bound would be asserting the hash rather than the design.
     const targets: ReadonlyArray<readonly [FormationCategory, number]> = [
-      ['straightaway', 0.3],
-      ['rolling', 0.25],
-      ['serpentine', 0.3],
-      ['tight', 0.1],
-      ['exceptional', 0.05],
+      ['straightaway', 0.15],
+      ['winding', 0.3],
+      ['rolling', 0.3],
+      ['serpentine', 0.2],
+      // The brief gives tight and exceptional a combined 5%; they are separate
+      // categories here, so each is asserted against its own share of it.
+      ['tight', 0.035],
+      ['exceptional', 0.015],
     ];
     const cellCount = 50_000;
     const counts = new Map<FormationCategory, number>();

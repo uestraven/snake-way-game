@@ -88,9 +88,27 @@ describe('reconciling the reported drift figures', () => {
   });
 });
 
+/**
+ * A configuration whose runner never tires.
+ *
+ * These tests assert the ARITHMETIC of station accumulation against a Kahan
+ * reference built from a constant increment, so the speed has to be constant.
+ * M1.2's stamina system makes it not: running costs 0.1 units per second
+ * against a 100-unit bar, so after 1,000 seconds the speed tapers toward
+ * walking and a 200,000-step run diverges from the reference by 52 km -- which
+ * is the stamina system working, not the accumulator failing.
+ *
+ * Zeroing the running cost is the narrowest way to keep this a test of one
+ * thing. The stamina system has its own tests.
+ */
+function untiringConfig(): ReturnType<typeof cloneConfig> {
+  const config = cloneConfig(DEFAULT_CONFIG);
+  return { ...config, stamina: { ...config.stamina, runningCostPerSecond: 0 } };
+}
+
 describe('compensated station accumulation', () => {
   it('matches an independent Kahan reference over many steps near 1e9', () => {
-    const config = cloneConfig(DEFAULT_CONFIG);
+    const config = untiringConfig();
     const speed = config.movement.runSpeedMetresPerSecond;
     const start = 999_000_000;
     const steps = 200_000;
@@ -119,7 +137,7 @@ describe('compensated station accumulation', () => {
     // no rounding error at all -- so it cannot demonstrate the compensation.
     // The drift depends on the increment's binary representation, which is
     // itself worth knowing: the M0.1 figures were measured at 11 m/s.
-    const base = cloneConfig(DEFAULT_CONFIG);
+    const base = untiringConfig();
     const config = {
       ...base,
       movement: { ...base.movement, runSpeedMetresPerSecond: 11 },

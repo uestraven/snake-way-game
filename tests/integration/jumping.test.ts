@@ -335,15 +335,30 @@ describe('jump takeoff and ballistics', () => {
 describe('cross-section landing', () => {
   it('lands on a parallel section to the right', () => {
     const simulation = jumpLab();
-    // Reach the overlap region, aim right, jump.
     stepUntil(
       simulation,
       held({ forward: true, run: true }),
       (s) => s.state.player.stationMetres > 340,
     );
-    stepFor(simulation, held({ forward: true, run: true, steerRight: true }), 24);
-    simulation.setInput(held({ forward: true, run: true, steerRight: true, jump: true }));
+    // PLACED and aimed, for the same reason as the two tests below.
+    //
+    // This was "steer right for 24 steps, then jump", which put the character
+    // at a lateral offset of 5.54 m against a half-width of 5.5 -- a tenth of
+    // a metre past the edge. Whether the jump fired or the character simply
+    // stepped off depended on which happened first inside the substep, and
+    // that made the test hostage to anything that shifts the timing by a
+    // fraction of a step. M1.2's airborne-thrust bound (D-20) shifted it, and
+    // the trace showed the character leaving the ground with a vertical
+    // velocity of -0.4 m/s: it had fallen off the edge, not jumped.
+    //
+    // The subject here is how a landing resolves onto a parallel section, so
+    // the character is placed inside the road, aimed at the neighbour, and
+    // jumped deliberately.
+    simulation.state.player.lateralMetres = 4.6;
+    simulation.state.player.headingOffsetRadians = -0.45;
+    simulation.setInput(held({ forward: true, run: true, jump: true }));
     simulation.step(FIXED_STEP);
+    expect(simulation.state.player.grounded).toBe(false);
     stepUntil(simulation, held({ forward: true, run: true }), (s) => s.state.player.grounded);
 
     expect(simulation.state.player.sectionIndex).toBe(1);

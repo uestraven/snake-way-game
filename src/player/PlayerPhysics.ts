@@ -33,6 +33,7 @@ import type { GameState, PlayerState } from '../core/GameState.js';
 import { forwardHorizontal, lateralDirection, type Vector3Like } from '../world/Frames.js';
 import type { FindSurfaceOptions, SurfaceHit } from '../world/World.js';
 import type { MovementIntent } from './PlayerController.js';
+import { applyFlightToggles, staminaSpeedCeiling, stepStamina } from './StaminaAndFlight.js';
 
 /**
  * Everything the physics needs from the world.
@@ -148,6 +149,24 @@ export function selectedRunSpeed(state: GameState, movement: MovementConfig): nu
 }
 
 /**
+ * The running speed stamina currently permits (M1.2 section 13).
+ *
+ * Three limits compose, and the order is the design: progression sets what has
+ * been EARNED, the speed target sets what has been CHOSEN, and stamina sets
+ * what the body can currently DELIVER. Stamina is last because it is the only
+ * one that changes second by second.
+ */
+export function runSpeedAfterStamina(state: GameState, config: GameConfig): number {
+  const movement = config.movement;
+  return staminaSpeedCeiling(
+    state.player.staminaUnits,
+    selectedRunSpeed(state, movement),
+    movement.walkSpeedMetresPerSecond,
+    config.stamina,
+  );
+}
+
+/**
  * Applies a target adjustment, clamped to what the player has earned.
  *
  * Edge-triggered: `runTargetDelta` counts control events, so holding the key
@@ -216,6 +235,24 @@ export function stoppingDistanceMetres(
     return Number.POSITIVE_INFINITY;
   }
   return (speed * speed) / (2 * rate);
+}
+
+/**
+ * Horizontal speed one flight's worth of airborne thrust can add, m/s (D-20).
+ *
+ * The thrust is 6 m/s^2 and a jump's flight is about 2.2 s, so a full flight
+ * of holding forward adds about 13 m/s. Derived rather than written down so it
+ * tracks the configuration: a change to the thrust or to the jump's duration
+ * moves the bound with it.
+ */
+export function airborneThrustAllowanceMetresPerSecond(movement: MovementConfig): number {
+  // Flight time of a jump from the impulse alone, plus the hold window:
+  // `2 * v0 / g` and then the hold extends the rise.
+  const ballisticSeconds =
+    (2 * movement.jumpImpulseMetresPerSecond) /
+    Math.max(1e-6, movement.gravityMetresPerSecondSquared);
+  const flightSeconds = ballisticSeconds + movement.jumpHoldSeconds;
+  return movement.airborneAccelerationMetresPerSecondSquared * flightSeconds;
 }
 
 /** Maximum yaw rate available at a given speed, radians per second. */
@@ -364,6 +401,7 @@ function beginFlight(
   player.flightHorizontalMetres = 0;
   player.takeoffStationMetres = player.stationMetres;
   player.takeoffSectionIndex = player.sectionIndex;
+  player.takeoffSpeedMetresPerSecond = Math.abs(player.speedMetresPerSecond);
   player.jumpHoldRemainingSeconds = verticalSpeed > 0 ? movement.jumpHoldSeconds : 0;
 }
 
@@ -431,14 +469,37 @@ function integrateGroundedSubstep(
 ): SubstepOutcome {
   const player = state.player;
   const movement = config.movement;
-  const runSpeed = effectiveRunSpeed(state, movement);
+  // Stamina bounds the run speed, so a tiring runner slows toward a walk
+  // rather than stopping dead (section 13).
+  const runSpeed = runSpeedAfterStamina(state, config);
   const section = player.sectionIndex;
   const halfWidth = world.halfWidthAtStation(section, player.stationMetres);
   const curvature = world.curvatureAtStation(section, player.stationMetres);
 
   // ---- longitudinal speed -------------------------------------------------
+  //
+  // Four cases, in priority order (M1.2 section 11):
+  //
+  //   1. the active brake is held      -> decelerate hard toward a standstill
+  //   2. backward input while moving forward -> brake before reversing
+  //   3. no throttle                   -> coast down
+  //   4. throttle                      -> approach the target speed
+  //
+  // Case 2 is explicit in the brief and is not what case 4 would do on its
+  // own: `targetSpeedFor` returns the backward speed, and approaching it from
+  // +300 m/s would pass through zero and reverse in one continuous sweep at
+  // the coasting rate. Braking first makes "S" mean "stop, then back up",
+  // which is what a player pressing it at speed intends.
   const targetSpeed = targetSpeedFor(intent, movement, runSpeed);
-  if (intent.throttle === 0) {
+  const movingForward = player.speedMetresPerSecond > 0;
+  const brakingToReverse = intent.throttle < 0 && movingForward;
+  if (intent.wantsBrake || brakingToReverse) {
+    player.speedMetresPerSecond = approach(
+      player.speedMetresPerSecond,
+      0,
+      movement.activeBrakeMetresPerSecondSquared * deltaSeconds,
+    );
+  } else if (intent.throttle === 0) {
     player.speedMetresPerSecond = approach(
       player.speedMetresPerSecond,
       0,
@@ -551,19 +612,95 @@ function integrateAirborneSubstep(
 ): SubstepOutcome {
   const player = state.player;
   const movement = config.movement;
+  const flight = config.flight;
+  const flyingUnderPower = player.flying;
+  const runSpeedCeiling = runSpeedAfterStamina(state, config);
 
   // ---- airborne steering and thrust ---------------------------------------
-  // Limited, configurable, and it cannot create flight: the horizontal speed
-  // can be nudged, the vertical speed cannot (except during the jump-hold
-  // window, which only extends a rise already in progress).
+  //
+  // Two regimes share this integrator, and the difference between them is
+  // exactly the difference between a jump and flight:
+  //
+  //  - **ballistic** (a jump, or a fall): horizontal velocity can be nudged
+  //    and the vertical velocity belongs to gravity. The character cannot
+  //    create lift, which is what keeps a jump a jump.
+  //  - **powered flight** (M1.2 section 14): the player also commands the
+  //    vertical velocity directly, with Space to climb and Ctrl to descend,
+  //    and gravity is suspended while they do.
+  //
+  // Both are MANUAL. Nothing moves the character without held input, nothing
+  // steers for them, and nothing aims at a landing surface.
   let horizontalSpeed = Math.hypot(player.airVelocityX, player.airVelocityZ);
   let yaw = Math.atan2(-player.airVelocityZ, player.airVelocityX);
-  yaw -= intent.steer * movement.airborneSteeringRadiansPerSecond * deltaSeconds;
-  if (intent.throttle !== 0) {
+  const steerRate = flyingUnderPower
+    ? flight.steeringRadiansPerSecond
+    : movement.airborneSteeringRadiansPerSecond;
+  yaw -= intent.steer * steerRate * deltaSeconds;
+  if (flyingUnderPower) {
+    const ceiling = intent.wantsRun
+      ? flight.maxSpeedMetresPerSecond
+      : flight.maxSpeedMetresPerSecond * 0.6;
+    if (intent.throttle > 0) {
+      horizontalSpeed = Math.min(
+        ceiling,
+        horizontalSpeed + flight.accelerationMetresPerSecondSquared * deltaSeconds,
+      );
+    } else if (intent.throttle < 0) {
+      // Backward in flight brakes to a hover rather than reversing: a
+      // character flying backwards at speed is not something the camera or the
+      // landing logic has any reason to support.
+      horizontalSpeed = Math.max(
+        0,
+        horizontalSpeed - flight.accelerationMetresPerSecondSquared * deltaSeconds,
+      );
+    } else {
+      // Releasing forward in flight coasts down rather than stopping dead.
+      horizontalSpeed = Math.max(
+        0,
+        horizontalSpeed - flight.accelerationMetresPerSecondSquared * 0.5 * deltaSeconds,
+      );
+    }
+  } else if (intent.throttle !== 0) {
+    // D-20: airborne thrust is bounded by what the character could RUN.
+    //
+    // Found by an M1.2 flight test. The thrust had no upper bound at all, so a
+    // character that stayed airborne while holding forward accelerated without
+    // limit: measured, 30 seconds of holding forward and steering off a 30 m/s
+    // road reached 263 m/s, by repeatedly leaving the surface, accelerating in
+    // the air and landing again. The ground speed inherits the airborne
+    // horizontal speed on landing, so this was a way to exceed the speed cap
+    // and the progression curve together, with no stamina cost and no
+    // experience earned.
+    //
+    // M1.2 section 9 says the running cap "does not necessarily constrain
+    // vertical fall velocity or inherited airborne momentum", and that is
+    // respected: a character who loses the road at 300 m/s keeps 300 m/s.
+    //
+    // The bound is `max(takeoffSpeed, runSpeed + allowance)`, and the shape of
+    // it is what stops the ratchet. The allowance is the full nudge one flight
+    // can supply, so a single jump behaves exactly as it did before -- the
+    // measured jump ranges are unchanged, and the shortcut tiers derived from
+    // them still hold. What it removes is COMPOUNDING: the ceiling depends on
+    // the run speed plus a constant, not on the previous flight's gain, so
+    //
+    //   jump 1: takeoff v, ceiling v + a, lands at v + a
+    //   jump 2: takeoff v + a, ceiling max(v + a, v + a) = v + a
+    //
+    // reaches a fixed point immediately instead of climbing by `a` every jump.
+    // A ceiling of `max(takeoff, runSpeed)` alone was too tight and broke a
+    // cross-section jump that legitimately needs the nudge; a ceiling of
+    // `takeoff + a` compounds. This is the one that does neither.
+    const inheritedCeiling = Math.max(
+      Math.abs(player.takeoffSpeedMetresPerSecond),
+      runSpeedCeiling + airborneThrustAllowanceMetresPerSecond(movement),
+    );
+    const thrust =
+      intent.throttle * movement.airborneAccelerationMetresPerSecondSquared * deltaSeconds;
     horizontalSpeed = Math.max(
       0,
-      horizontalSpeed +
-        intent.throttle * movement.airborneAccelerationMetresPerSecondSquared * deltaSeconds,
+      intent.throttle > 0
+        ? Math.min(inheritedCeiling, horizontalSpeed + thrust)
+        : horizontalSpeed + thrust,
     );
   }
   player.airVelocityX = Math.cos(yaw) * horizontalSpeed;
@@ -607,8 +744,33 @@ function integrateAirborneSubstep(
   };
   const beforeHit = world.findSurface(beforePoint, searchOptions);
 
-  // ---- gravity and integration --------------------------------------------
-  player.airVelocityY -= movement.gravityMetresPerSecondSquared * deltaSeconds;
+  // ---- gravity, or powered vertical control -------------------------------
+  //
+  // In powered flight the player commands the vertical velocity and gravity is
+  // suspended; otherwise gravity owns it. The altitude bound (section 14
+  // forbids unlimited altitude) is enforced on the WAY UP only, so a character
+  // that is somehow above it can always come down.
+  if (flyingUnderPower) {
+    const wantsUp = intent.wantsJump;
+    const wantsDown = intent.wantsBrake;
+    const reference = player.airReferenceSurfaceY;
+    const altitude = player.airPositionY - reference;
+    let verticalCommand = 0;
+    if (wantsUp && !wantsDown && altitude < flight.maxAltitudeAboveRoadMetres) {
+      verticalCommand = flight.verticalSpeedMetresPerSecond;
+    } else if (wantsDown && !wantsUp) {
+      verticalCommand = -flight.verticalSpeedMetresPerSecond;
+    }
+    // Approach the commanded vertical speed rather than snapping to it, so
+    // releasing Space does not stop the climb in one frame.
+    player.airVelocityY = approach(
+      player.airVelocityY,
+      verticalCommand,
+      flight.accelerationMetresPerSecondSquared * 2 * deltaSeconds,
+    );
+  } else {
+    player.airVelocityY -= movement.gravityMetresPerSecondSquared * deltaSeconds;
+  }
   const dx = player.airVelocityX * deltaSeconds;
   const dy = player.airVelocityY * deltaSeconds;
   const dz = player.airVelocityZ * deltaSeconds;
@@ -636,6 +798,14 @@ function integrateAirborneSubstep(
   // flying between two legs of a switchback would compare its height above one
   // leg against its height above the other and "cross" a surface that is not
   // there.
+  // How far below a surface the "already inside" landing may fire (D-21).
+  //
+  // One substep's vertical travel plus the landing tolerance. At 300 m/s with
+  // six substeps a step is 2.8 ms, so this is a couple of metres for a jump
+  // and a few more for a fast fall -- enough for a road that climbed into the
+  // character, and nothing like enough to recover a fall.
+  const alreadyInsideLimit = Math.abs(dy) + movement.landingToleranceMetres;
+
   const sameSurface =
     beforeHit !== null &&
     hit !== null &&
@@ -687,18 +857,48 @@ function integrateAirborneSubstep(
       );
       land(state, world, contactHit ?? hit);
       landed = true;
-    } else if (gapClosing && afterHeight < 0) {
+    } else if (gapClosing && afterHeight < 0 && afterHeight >= -alreadyInsideLimit) {
       // Already inside the road and still sinking into it. This is the case a
       // road climbing faster than the jump produces: there is no crossing
       // within this substep because the character was already below the
       // surface when the substep began. Landing is the only physical answer --
       // the alternative is to keep descending through solid road.
+      //
+      // D-21: bounded by HOW FAR inside, and the bound is load-bearing.
+      //
+      // Without it this branch landed a character 99 m below the road, falling
+      // at 66 m/s, back onto the road it had fallen off -- measured, by
+      // steering off the edge and watching the attempt refuse to end. The
+      // surface search looks `verticalRangeMetres` up and down, so road a
+      // hundred metres overhead is still "found", and a falling character is
+      // always "gap closing" with respect to it. The result was that falling
+      // off the edge was survivable indefinitely: exactly the safety snapping
+      // section 19 forbids, and a silent weakening of the full-attempt reset
+      // rule that section 28 forbids.
+      //
+      // The legitimate case is bounded by physics: within ONE substep a road
+      // can only have overtaken the character by the relative vertical
+      // displacement of that substep, plus the landing tolerance. Anything
+      // deeper than that is not a road arriving, it is a character that is
+      // somewhere else.
       land(state, world, hit);
       landed = true;
     }
   }
 
-  if (!landed && hit !== null && player.airVelocityY <= 0) {
+  // While flying under power, landing requires a STRICTLY descending velocity.
+  //
+  // A hover has a vertical velocity of exactly zero, and `<= 0` grounded it
+  // instantly: activating flight from the road put the character back on the
+  // road in the same step, so flight could never start. A character holding
+  // position a metre above the road is hovering, not touching down; a
+  // character descending onto it is landing. (Ballistic trajectories keep the
+  // old `<= 0`, because the apex of a jump has zero velocity too and must not
+  // be treated as a hover.)
+  const descendingEnoughToLand = flyingUnderPower
+    ? player.airVelocityY < 0
+    : player.airVelocityY <= 0;
+  if (!landed && hit !== null && descendingEnoughToLand) {
     // The ordinary case, unchanged from M0.2: a descending character meeting a
     // surface within one substep's reach. Still needed, because a trajectory
     // can arrive within the landing tolerance without the sign of the height
@@ -732,11 +932,40 @@ export function stepPlayer(
   const player = state.player;
   const movement = config.movement;
   applyRunTargetDelta(state, movement, intent.runTargetDelta);
-  const runSpeed = selectedRunSpeed(state, movement);
+  const runSpeed = runSpeedAfterStamina(state, config);
 
   // Re-arm the jump as soon as the input is released.
   if (!intent.wantsJump) {
     player.jumpArmed = true;
+  }
+
+  // ---- powered flight: toggles (M1.2 section 14) --------------------------
+  //
+  // Applied once per STEP rather than per substep, because a toggle is an
+  // event and the substep count varies with speed -- applying it per substep
+  // would make activation cost six times as much stamina at 300 m/s as at
+  // 30 m/s (D-18's lesson, in a new place).
+  const toggle = applyFlightToggles(state, intent, config.stamina, config.flight);
+  player.staminaUnits = toggle.staminaUnits;
+  if (toggle.activated && !player.flying) {
+    player.flying = true;
+    // Entering flight from the ground is a takeoff: the Cartesian airborne
+    // chart has to exist before the flight integrator can move the character,
+    // and `beginFlight` is what establishes it (including the reference
+    // surface the failure boundary is measured from).
+    if (player.grounded) {
+      // A small initial lift, so activating flight visibly leaves the ground
+      // rather than hovering at exactly road height. A quarter of the powered
+      // climb rate reads as a push-off and is gone in a fraction of a second
+      // if the player does not hold Space.
+      beginFlight(player, world, config.flight.verticalSpeedMetresPerSecond * 0.25, movement);
+      player.grounded = false;
+    }
+  } else if (toggle.deactivated && player.flying) {
+    // Section 14: "Normal gravity resumes when flight ends." The character
+    // keeps its momentum and starts falling; nothing teleports and nothing
+    // stops.
+    player.flying = false;
   }
 
   // `grounded` is the authority on which chart applies. If a caller (or a
@@ -766,6 +995,12 @@ export function stepPlayer(
 
   const globalStationBefore =
     world.routeStationOffsetMetres(player.sectionIndex) + player.stationMetres;
+  // Recorded before the substeps, because a successful recovery ends with the
+  // character grounded and no longer flying -- so the facts that made it a
+  // recovery are gone by the time the ledger is written.
+  const wasFlyingThisStep = player.flying;
+  const heightBeforeStep = player.heightMetres;
+  const flightActivated = toggle.activated;
   let pathMetres = 0;
   let eligibleRunningMetres = 0;
   let landed = false;
@@ -786,16 +1021,41 @@ export function stepPlayer(
   }
 
   // ---- movement state -----------------------------------------------------
-  if (!player.grounded) {
+  if (player.flying) {
+    player.movementState = 'flying';
+  } else if (!player.grounded) {
     player.movementState = 'airborne';
   } else if (Math.abs(player.speedMetresPerSecond) < IDLE_SPEED_THRESHOLD) {
     player.movementState = 'idle';
   } else if (player.speedMetresPerSecond < 0) {
     player.movementState = 'reversing';
+  } else if (intent.wantsBrake) {
+    player.movementState = 'braking';
   } else if (intent.throttle > 0 && intent.wantsRun) {
     player.movementState = 'running';
   } else {
     player.movementState = 'walking';
+  }
+
+  // ---- stamina (M1.2 section 13) ------------------------------------------
+  //
+  // After the movement state, because the cost depends on it, and once per
+  // step rather than per substep for the same reason the toggles are.
+  const staminaStep = stepStamina({
+    units: player.staminaUnits,
+    movementState: player.movementState,
+    flying: player.flying,
+    acceleratedFlight: player.flying && intent.wantsRun,
+    stamina: config.stamina,
+    deltaSeconds,
+  });
+  player.staminaUnits = staminaStep.units;
+  if (staminaStep.exhausted) {
+    // Section 14: "Exhausting stamina terminates powered flight." The
+    // character does not stop in mid-air -- it falls, with whatever velocity
+    // it had.
+    player.flying = false;
+    player.movementState = 'airborne';
   }
 
   // ---- ledgers ------------------------------------------------------------
@@ -810,9 +1070,52 @@ export function stepPlayer(
     distances.lifetimeRunningMetres += pathMetres;
   }
 
+  // ---- flight and airborne ledgers (M1.2 section 17) ----------------------
+  //
+  // Three separate quantities, because section 17 requires them separate:
+  // grounded running earns experience, unpowered airborne movement earns
+  // nothing, and powered flight earns nothing and is tracked on its own.
+  // `eligibleRunningMetres` already excludes everything airborne (the airborne
+  // integrator returns zero), so flight cannot earn running experience by
+  // construction rather than by a check.
+  if (player.flying) {
+    distances.poweredFlightMetres += pathMetres;
+  } else if (!player.grounded) {
+    distances.unpoweredAirborneMetres += pathMetres;
+  }
+  if (flightActivated) {
+    distances.flightActivations += 1;
+  }
+
+  // ---- the failure boundary (M1.2 sections 8 and 15) ----------------------
+  //
+  // `heightMetres` is measured from the surface the character LEFT, not from a
+  // global altitude, which is what section 8 requires: a road that legitimately
+  // descends -- into a valley, beneath the cloud surface, down a vertical
+  // stack -- cannot trip a boundary that moves with it.
+  //
+  // The boundary applies to powered flight too. A character flying 140 m below
+  // the road it left has crossed it and the attempt is over. That is a
+  // deliberate reading of section 15: flight's job is to RESCUE a fall before
+  // the boundary, not to make the boundary conditional on how the character
+  // got there. At the configured 40 m/s descent that is 3.5 seconds of warning,
+  // and it keeps the boundary meaning one thing.
   const fell = player.heightMetres < config.presentation.fallResetHeightMetres;
-  if (fell && !player.grounded) {
-    distances.failedJumps += 1;
+  if (fell) {
+    // Finalised. Section 15: flight may not reactivate or cancel this, which
+    // `flightAvailability` enforces by refusing activation once it is set.
+    player.attemptFailed = true;
+    player.flying = false;
+    if (!player.grounded) {
+      distances.failedJumps += 1;
+    }
+  }
+
+  // A recovery is a landing that happened while the character was below the
+  // road it left and under power. Counted here rather than at the landing site
+  // because it needs both facts at once.
+  if (landed && wasFlyingThisStep && heightBeforeStep < 0) {
+    distances.flightRecoveries += 1;
   }
 
   return {

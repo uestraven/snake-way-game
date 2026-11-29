@@ -22,6 +22,15 @@ export interface MovementIntent {
   readonly wantsJump: boolean;
   /** Notches of change requested to the running-speed target this step. */
   readonly runTargetDelta: number;
+  /**
+   * Ctrl held: brake while grounded, descend while flying (M1.2 §11, §14).
+   *
+   * One intent for both, because the two states are mutually exclusive and the
+   * player's meaning is the same in each: go down, or stop going.
+   */
+  readonly wantsBrake: boolean;
+  /** Flight toggles requested this step. Edge-triggered (M1.2 §14). */
+  readonly flightToggles: number;
 }
 
 export const IDLE_INTENT: MovementIntent = {
@@ -30,6 +39,8 @@ export const IDLE_INTENT: MovementIntent = {
   wantsRun: false,
   wantsJump: false,
   runTargetDelta: 0,
+  wantsBrake: false,
+  flightToggles: 0,
 };
 
 export function intentFromInput(input: InputSnapshot): MovementIntent {
@@ -53,5 +64,7 @@ export function intentFromInput(input: InputSnapshot): MovementIntent {
     wantsRun: input.run && throttle === 1,
     wantsJump: input.jump,
     runTargetDelta: input.runTargetDelta,
+    wantsBrake: input.brake,
+    flightToggles: input.flightToggles,
   };
 }

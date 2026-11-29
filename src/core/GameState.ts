@@ -21,7 +21,8 @@
  *                                improvement); M0 only accumulates it.
  */
 
-export type MovementState = 'idle' | 'walking' | 'running' | 'reversing' | 'airborne';
+export type MovementState =
+  'idle' | 'walking' | 'running' | 'reversing' | 'braking' | 'airborne' | 'flying';
 
 export interface PlayerState {
   /** Authoritative route position: arc length along the centreline, metres. */
@@ -82,6 +83,15 @@ export interface PlayerState {
    * keeps its meaning.
    */
   airReferenceSurfaceY: number;
+  /**
+   * Horizontal speed at the instant the character left the ground, m/s.
+   *
+   * The bound on airborne thrust (D-20): momentum carried INTO the air is
+   * kept, momentum created in the air is capped at what the character could
+   * run. Without it, holding forward while repeatedly leaving and relanding
+   * accelerated without limit -- measured at 263 m/s on a 30 m/s road.
+   */
+  takeoffSpeedMetresPerSecond: number;
   /** Seconds of lift remaining while Space is held after takeoff. */
   jumpHoldRemainingSeconds: number;
   /**
@@ -105,6 +115,25 @@ export interface PlayerState {
    * as their maximum rises, which is the point of having the control.
    */
   runTargetMetresPerSecond: number;
+  /**
+   * Stamina, 0..`stamina.maximum` (M1.2 section 13).
+   *
+   * Authoritative simulation state, and part of the save contract: it is
+   * changed only by simulated gameplay, never by a developer teleport, a pause
+   * or a suspended tab.
+   */
+  staminaUnits: number;
+  /** True while powered flight is active (M1.2 section 14). */
+  flying: boolean;
+  /**
+   * True once the attempt has been finalised as a failure.
+   *
+   * Section 15 requires airborne falling and finalised failure to be clearly
+   * distinguishable: flight may rescue the first and may never cancel the
+   * second. This flag is what makes that difference explicit rather than
+   * implied by the order in which the physics happens to run.
+   */
+  attemptFailed: boolean;
   /** Horizontal path length flown since takeoff, metres. */
   flightHorizontalMetres: number;
   /** Station the character took off from, metres. */
@@ -135,6 +164,28 @@ export interface DistanceLedger {
   failedJumps: number;
   /** Landings of any kind. */
   successfulLandings: number;
+
+  // ---- M1.2 flight accounting (section 17) ---------------------------------
+
+  /**
+   * Distance physically covered in POWERED flight, metres.
+   *
+   * Section 17 requires grounded movement, airborne movement and powered
+   * flight to be separately accounted for, and flight movement must never
+   * award running experience. Keeping its own ledger is what makes that
+   * checkable rather than asserted: `lifetimeRunningMetres` and this can be
+   * compared, and the sum of all three is `actualMovementMetres`.
+   */
+  poweredFlightMetres: number;
+  /** Distance covered airborne but UNPOWERED -- jumps and falls, metres. */
+  unpoweredAirborneMetres: number;
+  /** Powered-flight activations. */
+  flightActivations: number;
+  /**
+   * Falls that powered flight rescued: airborne, below the road, recovered to
+   * a valid surface without crossing the failure boundary (section 15).
+   */
+  flightRecoveries: number;
 }
 
 /**
@@ -187,9 +238,14 @@ export function createPlayerState(): PlayerState {
     airVelocityY: 0,
     airVelocityZ: 0,
     airReferenceSurfaceY: 0,
+    takeoffSpeedMetresPerSecond: 0,
     jumpHoldRemainingSeconds: 0,
     jumpArmed: true,
     runTargetMetresPerSecond: 0,
+    // Full. A new attempt starts rested.
+    staminaUnits: 100,
+    flying: false,
+    attemptFailed: false,
     flightHorizontalMetres: 0,
     takeoffStationMetres: 0,
     takeoffSectionIndex: 0,
@@ -214,6 +270,10 @@ export function createGameState(): GameState {
       crossSectionJumps: 0,
       failedJumps: 0,
       successfulLandings: 0,
+      poweredFlightMetres: 0,
+      unpoweredAirborneMetres: 0,
+      flightActivations: 0,
+      flightRecoveries: 0,
     },
     progression: {
       experienceMetres: 0,

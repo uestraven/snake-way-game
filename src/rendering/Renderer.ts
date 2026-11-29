@@ -67,6 +67,17 @@ export interface RendererStats {
   readonly chunkVisualCount: number;
 }
 
+/**
+ * Closest the fog's far plane ever gets inside cloud, metres.
+ *
+ * The road is 11 m wide and the camera sits about 8 m behind and 6 m above the
+ * character, so 140 m of visibility still shows tens of metres of road ahead
+ * and both of its edges. Section 8 requires cloud-covered sections to stay
+ * fairly navigable, and a fog that closed to a few metres would be a blindfold
+ * rather than weather.
+ */
+const CLOUD_MINIMUM_VISIBILITY_METRES = 140;
+
 export class Renderer {
   readonly renderer: WebGLRenderer;
   readonly scene = new Scene();
@@ -82,6 +93,9 @@ export class Renderer {
   private readonly jumpShadow: Mesh;
   private readonly player: PlayerViewParts;
   private readonly cloudPlane: Mesh;
+  /** Colours reused each frame so the cloud fog allocates nothing. */
+  private readonly cloudInteriorColour: Color;
+  private readonly cloudFogColour: Color;
   private spriteExperiment: DirectionalSpriteExperiment | null = null;
   private showCentreline = false;
   private showCollision = false;
@@ -121,6 +135,9 @@ export class Renderer {
     const sun = new DirectionalLight(0xfff3d6, 1.9);
     sun.position.set(220, 400, -160);
     this.scene.add(sun);
+
+    this.cloudInteriorColour = new Color(presentation.cloudColour);
+    this.cloudFogColour = new Color(presentation.skyColour);
 
     this.cloudPlane = new Mesh(
       new PlaneGeometry(
@@ -222,6 +239,37 @@ export class Renderer {
       this.cameraController.setFieldOfView(config.camera.fieldOfViewDegrees);
     }
     this.applyPresentation(config);
+  }
+
+  /**
+   * Thickens the fog as the camera descends below the cloud surface.
+   *
+   * `altitudeAboveCloud` is the camera's height above the cloud top, metres;
+   * negative means inside. The fog's far plane closes from its configured
+   * value to a fraction of it over `cloudFogDepthMetres`, and the fog colour
+   * moves from the sky colour to the cloud colour, so being inside the cloud
+   * looks like being inside the cloud rather than like the sky having shrunk.
+   *
+   * Section 8 requires road edges to stay readable in cloud, so the closest
+   * the far plane ever gets is bounded well beyond the road's width -- the
+   * player can always see the edge they are about to run off.
+   */
+  private updateCloudFog(altitudeAboveCloud: number): void {
+    const fog = this.scene.fog;
+    if (!(fog instanceof Fog)) {
+      return;
+    }
+    const presentation = this.config.presentation;
+    const depth = Math.max(0, -altitudeAboveCloud);
+    const t = Math.min(1, depth / Math.max(1, presentation.cloudFogDepthMetres));
+    const clearFar = presentation.fogFarMetres;
+    const cloudFar = Math.max(CLOUD_MINIMUM_VISIBILITY_METRES, clearFar * 0.12);
+    fog.far = clearFar + (cloudFar - clearFar) * t;
+    fog.near = Math.min(presentation.fogNearMetres, fog.far * 0.25);
+    this.cloudFogColour.setHex(presentation.skyColour);
+    this.cloudFogColour.lerp(this.cloudInteriorColour, t);
+    fog.color.copy(this.cloudFogColour);
+    this.scene.background = this.cloudFogColour;
   }
 
   /** Reapplies sky, fog and cloud-layer settings after a config change. */
@@ -453,11 +501,34 @@ export class Renderer {
       speed,
     );
 
+    // ---- the cloud surface (M1.2 section 8) --------------------------------
+    //
+    // On the generated route the cloud top sits at a FIXED ABSOLUTE ELEVATION,
+    // so the road passes above and below it. Placing it at a fixed offset
+    // below the road -- which is what this did until M1.2 -- made the clouds
+    // follow the player, so the road could never dip beneath them.
+    //
+    // The plane is still positioned in anchor-frame coordinates, so the
+    // absolute elevation is converted by DIFFERENCE: the road under the player
+    // is at `beneath.position.y` in this frame and at `roadElevation` in
+    // absolute terms, so the cloud surface is that far from the road.
+    const roadElevation = this.simulation.roadElevationMetres;
+    const cloudPlaneY =
+      roadElevation === null
+        ? beneath.position.y + this.config.presentation.cloudLayerOffsetMetres
+        : beneath.position.y +
+          (this.config.presentation.cloudSurfaceElevationMetres - roadElevation);
     this.cloudPlane.position.set(
       this.cameraController.camera.position.x,
-      beneath.position.y + this.config.presentation.cloudLayerOffsetMetres,
+      cloudPlaneY,
       this.cameraController.camera.position.z,
     );
+
+    // Fog thickens with depth below the cloud surface rather than switching
+    // on, so visibility transitions are gradual (section 8) and the road's
+    // edges stay readable -- which is what makes a cloud-covered section fair
+    // to navigate rather than a blindfold.
+    this.updateCloudFog(this.cameraController.camera.position.y - cloudPlaneY);
 
     // After the camera update, so the billboard faces the camera's current
     // position rather than last frame's.

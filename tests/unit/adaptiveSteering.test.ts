@@ -19,6 +19,7 @@ import { createGameState } from '../../src/core/GameState.js';
 import { EMPTY_INPUT, InputManager } from '../../src/core/InputManager.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
+import { HIGH_SPEED_MINIMUM_RADIUS_METRES } from '../../src/world/Formations.js';
 import {
   applyRunTargetDelta,
   maxYawRateRadiansPerSecond,
@@ -112,14 +113,31 @@ describe('adaptive steering sensitivity', () => {
     // be run at the cap uses a third of the available authority. If this fails,
     // either the steering got weaker or the road got tighter, and the two are
     // no longer consistent.
+    //
+    // The expected value is DERIVED here rather than written down, because it
+    // moves with the cap and it moves quadratically: holding lateral
+    // acceleration constant makes the followable radius `v^2 / budget`, so
+    // M1.1's 500 m/s gave 1,736 m and M1.2's 300 m/s gives 625 m. Hard-coding
+    // 1,700..1,800 is what made this test fail on a cap change that was
+    // entirely intentional.
     const omega = maxYawRateRadiansPerSecond(
       PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
       movement,
       PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
     );
     const followableRadius = PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND / omega;
-    expect(followableRadius).toBeGreaterThan(1_700);
-    expect(followableRadius).toBeLessThan(1_800);
+    const expected =
+      (PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND * PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND) /
+      movement.lateralAccelerationBudgetMetresPerSecondSquared;
+    expect(followableRadius).toBeCloseTo(expected, 6);
+
+    // And the road built for the cap must sit between that radius and the
+    // threshold at which road stops reading as curved at all -- which is the
+    // relationship M1.2 exists to restore. The threshold is a deflection of
+    // one road width over a 300 m sight line: 300^2 / (2 * 11) = 4,091 m.
+    const straightLookingRadius = (300 * 300) / (2 * DEFAULT_CONFIG.route.roadWidthMetres);
+    expect(HIGH_SPEED_MINIMUM_RADIUS_METRES).toBeGreaterThan(followableRadius);
+    expect(HIGH_SPEED_MINIMUM_RADIUS_METRES).toBeLessThan(straightLookingRadius);
   });
 });
 

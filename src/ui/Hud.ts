@@ -17,6 +17,7 @@ import {
   targetSpeedFor,
 } from '../player/PlayerPhysics.js';
 import { progressTowardCap } from '../core/Progression.js';
+import { flightAvailability } from '../player/StaminaAndFlight.js';
 import type { CameraSettings } from '../rendering/CameraController.js';
 import type { DirectionalSpriteDiagnostics } from '../rendering/DirectionalSpriteExperiment.js';
 import type { RendererStats } from '../rendering/Renderer.js';
@@ -83,6 +84,8 @@ export class Hud {
       'routeCoordinates',
       'progression',
       'runTarget',
+      'stamina',
+      'flight',
       'jumping',
       'shortcuts',
       'geometry',
@@ -151,6 +154,37 @@ export class Hud {
             0,
           )} m/s earned   [ and ] adjust`,
     );
+    // ---- stamina and flight (M1.2 section 22) ------------------------------
+    //
+    // Section 22 asks for stamina, movement state, whether flight is active
+    // and whether it is available, and warns against the ordinary HUD
+    // becoming a debugging dashboard. These are two lines: a bar the player
+    // can read at a glance, and a flight line that says what it can do.
+    const stamina = inputs.simulation.config.stamina;
+    const staminaFraction = Math.max(0, Math.min(1, player.staminaUnits / stamina.maximum));
+    const filled = Math.round(staminaFraction * 20);
+    this.set(
+      'stamina',
+      'stamina',
+      `${'#'.repeat(filled)}${'.'.repeat(20 - filled)}  ${player.staminaUnits.toFixed(
+        0,
+      )} / ${stamina.maximum}   ${player.movementState}`,
+    );
+    const availability = flightAvailability(
+      inputs.simulation.state,
+      stamina,
+      inputs.simulation.config.flight,
+    );
+    this.set(
+      'flight',
+      'flight',
+      player.flying
+        ? `ACTIVE   F to land   Space up / Ctrl down   -${inputs.simulation.config.stamina.flightCostPerSecond}/s`
+        : availability.available
+          ? 'ready   F to fly'
+          : `unavailable (${availability.refusal ?? 'unknown'})`,
+    );
+
     this.set('routePosition', 'route position', formatMetresAsKilometres(player.stationMetres, 6));
     // The percentage is the fraction TRAVELLED, which is the interesting
     // number, so it says so. Printed next to a "route remaining" distance with
