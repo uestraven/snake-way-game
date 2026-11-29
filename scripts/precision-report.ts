@@ -65,14 +65,43 @@ if (far !== undefined) {
       1,
     )} m in Float32. A character is ~1.75 m tall, so the station value can never`,
   );
-  lines.push('be handed to the GPU directly. After rebasing, the largest rendered coordinate is');
+  lines.push('be handed to the GPU directly.');
+  lines.push('');
+
+  // The WORST row, not the last one. This paragraph's subject is "the largest
+  // rendered coordinate", and the far-end station is not where that occurs --
+  // it is the smallest of the sampled stations, because the endpoint's drawn
+  // window is clamped to the end of the route and so spans fewer chunks.
+  // Quoting the last row understated the figure by a factor of three.
+  const worst = rows.reduce((a, b) =>
+    b.maxLocalCoordinateMetres > a.maxLocalCoordinateMetres ? b : a,
+  );
   lines.push(
-    `${far.maxLocalCoordinateMetres.toFixed(
+    `After rebasing, the largest rendered coordinate across the sampled stations is ${worst.maxLocalCoordinateMetres.toFixed(
       1,
-    )} m, where Float32 resolves ${far.localFloat32UlpMetres.toExponential(3)} m — about ${(
-      far.localFloat32UlpMetres * 1000
+    )} m`,
+  );
+  lines.push(
+    `(at station ${worst.labelKilometres.toLocaleString(
+      'en-US',
+    )} km), where Float32 resolves ${worst.localFloat32UlpMetres.toExponential(3)} m — about ${(
+      worst.localFloat32UlpMetres * 1000
     ).toFixed(2)} mm.`,
   );
+  lines.push('');
+  lines.push("This grew in M1 and the cause is the macro trunk (ADR-0010): the route's heading");
+  lines.push('is now bounded, so it advances monotonically instead of doubling back, and the');
+  lines.push('four drawn chunks -- 8 km of road -- therefore span more SPACE than they used to.');
+  lines.push('');
+  lines.push('  worst sampled station   4,232 m (M0 generator)  ->  6,000 m  = 1.4x');
+  lines.push('  station 0               1,916 m                ->  6,000 m  = 3.1x');
+  lines.push('');
+  lines.push('Nothing here is wrong, and the headroom is large. Float32 resolution degrades in');
+  lines.push('proportion to the coordinate, so the local extent would have to reach roughly');
+  lines.push('16 km before resolution were a millimetre, and 160 km before it were a');
+  lines.push('centimetre -- against the 6 km it actually reaches. The margin did shrink, and it');
+  lines.push('shrinks again if the render window is widened, so this figure is worth watching');
+  lines.push('rather than assuming.');
 }
 lines.push('');
 
