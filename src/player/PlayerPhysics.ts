@@ -476,6 +476,30 @@ function integrateAirborneSubstep(
     player.jumpHoldRemainingSeconds = 0;
   }
 
+  // ---- surface BEFORE moving ----------------------------------------------
+  // A swept landing test needs both ends of the substep. The M1 implementation
+  // queried only the end point and additionally required `airVelocityY <= 0`,
+  // and that combination is what let a character fall through a valid road:
+  // on a 10% grade at 400 m/s the road climbs 40 m/s while the character's
+  // 18 m/s of jump decays, so the road overtakes it during the ASCENT. The
+  // character crossed the surface while still rising, the non-positive-velocity
+  // gate refused the landing, and by the time the velocity turned negative it
+  // was far below the road and the `|dy| + tolerance` window could not recover
+  // it. Measured: a maximum clearance of 1.46 m, a crossing at step 45, and a
+  // final depth of 276 m inside the road (M1.1 defect D-17).
+  const searchOptions = {
+    radiusMetres: movement.landingSearchRadiusMetres,
+    verticalRangeMetres: Math.max(50, movement.landingSearchRadiusMetres),
+    anchorChunkWindow: 2,
+    maxChunksPerSection: 48,
+  };
+  const beforePoint = {
+    x: player.airPositionX,
+    y: player.airPositionY,
+    z: player.airPositionZ,
+  };
+  const beforeHit = world.findSurface(beforePoint, searchOptions);
+
   // ---- gravity and integration --------------------------------------------
   player.airVelocityY -= movement.gravityMetresPerSecondSquared * deltaSeconds;
   const dx = player.airVelocityX * deltaSeconds;
@@ -490,22 +514,88 @@ function integrateAirborneSubstep(
   player.flightHorizontalMetres += horizontalStep;
   player.heightMetres = player.airPositionY - player.airReferenceSurfaceY;
 
-  // ---- landing ------------------------------------------------------------
-  const hit = world.findSurface(
-    { x: player.airPositionX, y: player.airPositionY, z: player.airPositionZ },
-    {
-      radiusMetres: movement.landingSearchRadiusMetres,
-      verticalRangeMetres: Math.max(50, movement.landingSearchRadiusMetres),
-      anchorChunkWindow: 2,
-      maxChunksPerSection: 48,
-    },
-  );
+  // ---- landing: swept, not endpoint ---------------------------------------
+  const afterPoint = {
+    x: player.airPositionX,
+    y: player.airPositionY,
+    z: player.airPositionZ,
+  };
+  const hit = world.findSurface(afterPoint, searchOptions);
 
   let landed = false;
-  if (hit !== null && player.airVelocityY <= 0) {
-    // Swept condition: the feet are at or just below the surface, and no
-    // further below it than this substep could have carried them. That
-    // prevents both snapping onto a distant surface and falling through one.
+
+  // Two hits describe the SAME piece of road only if they are on the same
+  // section and close together in station. Without that check, a character
+  // flying between two legs of a switchback would compare its height above one
+  // leg against its height above the other and "cross" a surface that is not
+  // there.
+  const sameSurface =
+    beforeHit !== null &&
+    hit !== null &&
+    beforeHit.sectionIndex === hit.sectionIndex &&
+    Math.abs(beforeHit.stationMetres - hit.stationMetres) < movement.landingSearchRadiusMetres;
+
+  if (sameSurface && beforeHit !== null && hit !== null) {
+    const beforeHeight = beforeHit.heightMetres;
+    const afterHeight = hit.heightMetres;
+
+    // What separates a landing from a takeoff is the DIRECTION the gap to the
+    // road is closing, not the sign of the character's vertical velocity and
+    // not a flag set at takeoff.
+    //
+    // At takeoff the character is inside the tolerance band and the gap is
+    // OPENING (0.06 -> 0.13 -> ... -> 1.46 m in the 400 m/s trace), so there
+    // is no landing. When the road catches up the gap CLOSES (1.46 -> 0.99 ->
+    // ... -> below zero), and that is a landing whichever way the character is
+    // moving. A flag-based "has cleared the ground" rule got the 400 m/s case
+    // right and the 500 m/s case wrong: there the road climbs 50 m/s against
+    // an 18 m/s jump, so the character is 0.44 m inside the road one step
+    // after takeoff and can never clear it -- it had to land immediately, and
+    // the flag forbade it, so it sank through the road indefinitely.
+    const gapClosing = afterHeight < beforeHeight - 1e-9;
+
+    if (gapClosing && beforeHeight >= 0 && afterHeight < 0) {
+      // The segment crossed the surface. Solve for the fraction of the
+      // substep at which contact happened and rewind the position to it, so
+      // the landing is resolved where the character actually met the road
+      // rather than wherever the substep happened to end. This is the whole
+      // point: contact is a property of the trajectory, not of the sample.
+      //
+      // Deliberately independent of the sign of the vertical velocity. A road
+      // rising into a climbing character is a landing, and requiring a falling
+      // character is what caused D-17.
+      const span = beforeHeight - afterHeight;
+      const t = span > 0 ? Math.min(1, Math.max(0, beforeHeight / span)) : 1;
+      player.airPositionX = beforePoint.x + (afterPoint.x - beforePoint.x) * t;
+      player.airPositionY = beforePoint.y + (afterPoint.y - beforePoint.y) * t;
+      player.airPositionZ = beforePoint.z + (afterPoint.z - beforePoint.z) * t;
+
+      const contactHit = world.findSurface(
+        {
+          x: player.airPositionX,
+          y: player.airPositionY,
+          z: player.airPositionZ,
+        },
+        searchOptions,
+      );
+      land(state, world, contactHit ?? hit);
+      landed = true;
+    } else if (gapClosing && afterHeight < 0) {
+      // Already inside the road and still sinking into it. This is the case a
+      // road climbing faster than the jump produces: there is no crossing
+      // within this substep because the character was already below the
+      // surface when the substep began. Landing is the only physical answer --
+      // the alternative is to keep descending through solid road.
+      land(state, world, hit);
+      landed = true;
+    }
+  }
+
+  if (!landed && hit !== null && player.airVelocityY <= 0) {
+    // The ordinary case, unchanged from M0.2: a descending character meeting a
+    // surface within one substep's reach. Still needed, because a trajectory
+    // can arrive within the landing tolerance without the sign of the height
+    // changing -- touching down exactly on the surface rather than crossing it.
     const maxPenetration = Math.abs(dy) + movement.landingToleranceMetres;
     if (
       hit.heightMetres <= movement.landingToleranceMetres &&

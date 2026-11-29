@@ -33,7 +33,8 @@
     "report:endpoint-window": "node scripts/run.mjs scripts/endpoint-window.ts",
     "report:jumps": "node scripts/run.mjs scripts/jump-capability.ts",
     "build:manifest": "node --max-old-space-size=8192 scripts/run.mjs scripts/build-manifest.ts",
-    "validate:route": "node scripts/run.mjs scripts/validate-route.ts"
+    "validate:route": "node scripts/run.mjs scripts/validate-route.ts",
+    "report:collision": "node scripts/run.mjs scripts/collision-probe.ts"
   },
   "dependencies": {
     "three": "0.187.0"

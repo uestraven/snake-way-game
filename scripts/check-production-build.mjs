@@ -49,6 +49,9 @@ const FORBIDDEN = [
   'M1 route inspector',
   'dev-goto-',
   'dev-route-readout',
+  // M1.1 developer-only diagnostic and test infrastructure.
+  'authored slope',
+  'competent automated driver',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

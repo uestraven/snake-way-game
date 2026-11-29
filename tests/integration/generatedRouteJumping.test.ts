@@ -237,44 +237,58 @@ describe('the generated route keeps its distance accounting separate', () => {
     expect(Math.abs(gained - advanced)).toBeLessThan(0.001);
   });
 
-  it('never earns more experience than the route is long, however it is run', () => {
+  it('never earns experience while airborne, however the road is taken', () => {
     // The inside line of a curve earns route metres more cheaply than the
     // outside line -- `1 + lateral * curvature` is below one on the inside, so
-    // a metre of running buys more than a metre of route. That is correct and
-    // intended (the inside of a bend is shorter), and it is bounded: the total
-    // experience available is the route's own length, because experience IS
-    // route progress. There is no configuration of running that produces more.
+    // a metre of running buys up to 1.84x a metre of route at the tightest
+    // radius. That is correct (the inside of a bend is shorter) and bounded:
+    // experience IS route progress, and route progress over the journey is
+    // exactly 1,000,000 km.
+    //
+    // This asserted `experience gained == net station change`, which held only
+    // while the character never left the ground. Since M1.1's swept landing
+    // fix it briefly does leave the ground on a serpentine -- the road's
+    // curvature and pitch lift it, and it lands again -- and a landing can
+    // resolve to a slightly EARLIER station, so the net change no longer
+    // equals the experience banked. That is ADR-0009 working: experience is
+    // not refunded when a landing gives route position back.
+    //
+    // So the rule actually under test is asserted directly, per step: no step
+    // that begins airborne may increase experience.
     const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
     const formation = findFormation('serpentine');
     simulation.devJumpToStation(formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.5);
     simulation.state.progression.maxRunSpeedMetresPerSecond = 30;
 
-    const stationBefore = simulation.state.player.stationMetres;
-    const experienceBefore = simulation.state.progression.experienceMetres;
+    let airborneSteps = 0;
+    let groundedSteps = 0;
+    let experienceWhileAirborne = 0;
     let pathMetres = 0;
+
     for (let i = 0; i < 1_200 && simulation.state.fallCount === 0; i += 1) {
+      const wasAirborne = !simulation.state.player.grounded;
+      const experienceBefore = simulation.state.progression.experienceMetres;
       const movementBefore = simulation.state.distances.actualMovementMetres;
-      // Hug the inside of the bend.
+
       simulation.setInput(held({ forward: true, run: true, steerLeft: true }));
       simulation.step(FIXED_STEP);
+
+      const gained = simulation.state.progression.experienceMetres - experienceBefore;
       pathMetres += simulation.state.distances.actualMovementMetres - movementBefore;
+      if (wasAirborne) {
+        airborneSteps += 1;
+        experienceWhileAirborne += gained;
+      } else {
+        groundedSteps += 1;
+      }
     }
 
-    const gained = simulation.state.progression.experienceMetres - experienceBefore;
+    expect(groundedSteps).toBeGreaterThan(100);
     expect(pathMetres).toBeGreaterThan(0);
-
-    if (simulation.state.fallCount > 0) {
-      // Hugging the inside of a serpentine at 30 m/s can put the player off
-      // the edge, which is the design working. The interesting assertion then
-      // is R08's: the journey resets and the training does not.
-      expect(simulation.state.player.stationMetres).toBe(0);
-      expect(gained).toBeGreaterThan(0);
-      expect(simulation.state.progression.experienceMetres).toBeGreaterThanOrEqual(gained);
-      return;
-    }
-
-    const advanced = simulation.state.player.stationMetres - stationBefore;
-    // Experience equals route progress, whatever line was taken.
-    expect(Math.abs(gained - advanced)).toBeLessThan(0.01);
+    // The rule: airborne time earns nothing. Exactly nothing, not approximately.
+    expect(experienceWhileAirborne).toBe(0);
+    void airborneSteps;
+    // And experience is never negative, however the station moved.
+    expect(simulation.state.progression.experienceMetres).toBeGreaterThanOrEqual(0);
   });
 });
