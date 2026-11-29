@@ -17,6 +17,7 @@ import {
   PROGRESSION_DISABLED,
   type ProgressionConfig,
   PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  M11_PROGRESSION_ANCHORS,
 } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
 import {
@@ -28,8 +29,6 @@ import {
 } from '../../src/core/Progression.js';
 import { drive, input, syntheticWorld } from '../helpers/synthetic.js';
 
-const RELATIVE_TOLERANCE = 1e-9;
-
 describe('the progression curve', () => {
   it('starts at the base speed with no experience', () => {
     expect(maxRunSpeedForExperience(0, DEFAULT_PROGRESSION)).toBe(
@@ -37,34 +36,64 @@ describe('the progression curve', () => {
     );
   });
 
-  it('matches the documented formula', () => {
-    // base * (1 + xp/scale)^exponent
-    const config = DEFAULT_PROGRESSION;
-    for (const xp of [0, 1_000, 200_000, 600_000, 10_000_000]) {
-      const expected = Math.min(
-        config.maximumRunSpeedMetresPerSecond,
-        config.baseRunSpeedMetresPerSecond *
-          Math.pow(1 + xp / config.experienceScaleMetres, config.growthExponent),
+  it('passes exactly through every published anchor', () => {
+    // M1.1 replaced the power curve with the anchor table the brief supplies
+    // (section 10), because the power curve reached its cap after about
+    // 2,200 km of a 1,000,000 km journey. The anchors ARE the specification,
+    // so the assertion is that the curve hits each of them exactly rather
+    // than that it matches a formula.
+    for (const anchor of M11_PROGRESSION_ANCHORS) {
+      expect(maxRunSpeedForExperience(anchor.distanceMetres, DEFAULT_PROGRESSION)).toBeCloseTo(
+        anchor.speedMetresPerSecond,
+        9,
       );
-      const actual = maxRunSpeedForExperience(xp, config);
-      expect(Math.abs(actual - expected) / Math.max(1, expected)).toBeLessThan(RELATIVE_TOLERANCE);
     }
   });
 
-  it('is strictly increasing and continuous below the cap', () => {
-    // Start from the base speed, not zero: the first sample IS the base speed,
-    // so comparing it against zero would measure the base, not a step.
-    let previous = DEFAULT_PROGRESSION.baseRunSpeedMetresPerSecond;
-    for (let xp = 0; xp < 2_000_000; xp += 5_000) {
+  it('interpolates linearly in DISTANCE between anchors, not in log distance', () => {
+    // The first implementation interpolated in log(1 + distance), reasoning
+    // that anchors three orders of magnitude apart needed log spacing. log1p
+    // has infinite slope at zero, so the first interval delivered most of its
+    // 30 -> 50 m/s gain almost immediately: 120 m of running granted 38.1 m/s.
+    // The midpoint of the first interval is the sharpest test of which rule is
+    // in force -- linear gives 40 m/s, log gives about 48.6.
+    expect(maxRunSpeedForExperience(50_000, DEFAULT_PROGRESSION)).toBeCloseTo(40, 6);
+    // And the early metres barely move it.
+    expect(maxRunSpeedForExperience(120, DEFAULT_PROGRESSION)).toBeLessThan(30.1);
+  });
+
+  it('spreads the gain across the whole route rather than the first 1%', () => {
+    // The complaint that produced this curve: M1's reached its cap at ~2,200 km
+    // of 1,000,000 km. Each decade of the journey must still have something
+    // left to earn.
+    const atOnePercent = maxRunSpeedForExperience(10_000_000, DEFAULT_PROGRESSION);
+    const atTenPercent = maxRunSpeedForExperience(100_000_000, DEFAULT_PROGRESSION);
+    const atEnd = maxRunSpeedForExperience(1_000_000_000, DEFAULT_PROGRESSION);
+    expect(atOnePercent).toBeLessThan(atTenPercent - 50);
+    expect(atTenPercent).toBeLessThan(atEnd - 50);
+    expect(atEnd).toBe(PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND);
+  });
+
+  it('is monotonic and free of sudden upgrades over the whole route', () => {
+    // Section 10 requires "monotonic continuous interpolation without sudden
+    // speed upgrades". Sampled across the entire 1,000,000 km rather than the
+    // first 2,000 km, because that is now where the curve lives.
+    //
+    // The step bound is derived, not chosen: the steepest segment is the first
+    // (30 -> 50 m/s over 100 km), whose slope is 2e-4 m/s per metre. A 1,000 km
+    // sample interval therefore cannot rise by more than 20 m/s anywhere, and
+    // a tier or threshold would show up as a jump larger than that.
+    const sampleMetres = 1_000_000;
+    const steepestSlope = 20 / 100_000;
+    const bound = steepestSlope * sampleMetres;
+    let previous = maxRunSpeedForExperience(0, DEFAULT_PROGRESSION);
+    for (let xp = 0; xp <= 1_000_000_000; xp += sampleMetres) {
       const speed = maxRunSpeedForExperience(xp, DEFAULT_PROGRESSION);
       expect(speed).toBeGreaterThanOrEqual(previous - 1e-9);
-      // No tiers: 5 km of experience never produces a jump of more than
-      // 1 m/s anywhere in this range. The largest real step is at xp = 0,
-      // where the derivative is steepest.
-      expect(speed - previous).toBeLessThan(1);
+      expect(speed - previous).toBeLessThanOrEqual(bound + 1e-9);
       previous = speed;
     }
-    expect(previous).toBeGreaterThan(DEFAULT_PROGRESSION.baseRunSpeedMetresPerSecond * 3);
+    expect(previous).toBe(PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND);
   });
 
   it('respects the cap', () => {
@@ -87,7 +116,7 @@ describe('the progression curve', () => {
   });
 
   it('clamps any target above the production cap to the cap', () => {
-    for (const target of [101, 150, 600, 27_778]) {
+    for (const target of [501, 600, 27_778]) {
       const xp = experienceForMaxRunSpeed(target, DEFAULT_PROGRESSION);
       expect(maxRunSpeedForExperience(xp, DEFAULT_PROGRESSION)).toBe(
         PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
@@ -106,8 +135,12 @@ describe('the progression curve', () => {
   it('lets a declared developer experiment exceed the cap', () => {
     // The only way past the cap, and it is named rather than numeric so the
     // production build check can assert the configuration is absent.
+    // No anchors: the anchor table's own last point is the 500 m/s cap, so a
+    // developer configuration that wants to exceed it uses the power curve.
+    const { anchors: _withoutAnchors, ...base } = DEFAULT_PROGRESSION;
+    void _withoutAnchors;
     const developer = {
-      ...DEFAULT_PROGRESSION,
+      ...base,
       maximumRunSpeedMetresPerSecond: 1_000,
       developerExperimentAboveCap: true,
     };
@@ -115,8 +148,13 @@ describe('the progression curve', () => {
     expect(maxRunSpeedForExperience(1e12, developer)).toBe(1_000);
   });
 
-  it('doubles the speed after three scales of experience, at exponent 0.5', () => {
-    const config = DEFAULT_PROGRESSION;
+  it('still implements the power curve when no anchors are configured', () => {
+    // The anchor table replaced the power curve for gameplay, but the curve
+    // itself is retained for configurations that set no anchors -- the M0.1
+    // research fixtures among them. Asserted so that removing the fallback is
+    // a deliberate act rather than an accident.
+    const { anchors: _unused, ...config } = DEFAULT_PROGRESSION;
+    void _unused;
     const xp = 3 * config.experienceScaleMetres;
     expect(maxRunSpeedForExperience(xp, config)).toBeCloseTo(
       config.baseRunSpeedMetresPerSecond * 2,

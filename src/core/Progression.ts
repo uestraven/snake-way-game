@@ -26,8 +26,56 @@
 
 import {
   PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  type ProgressionAnchor,
   type ProgressionConfig,
 } from '../config/GameConfig.js';
+
+/**
+ * Interpolates the anchor curve at a distance: piecewise linear in DISTANCE.
+ *
+ * The first attempt interpolated linearly in `log(1 + distance)`, reasoning
+ * that the anchors span three orders of magnitude so log spacing would keep
+ * the rate of improvement perceptible at every scale. That is true in the
+ * middle and catastrophic at the start: `log1p` has infinite slope at zero, so
+ * the 0..100 km interval delivered most of its 30 -> 50 m/s gain almost
+ * immediately. Measured: 120 metres of running granted 38.1 m/s. A test
+ * noticed, because it asserted a jump's horizontal velocity equalled the
+ * grounded speed and the target had moved underneath it.
+ *
+ * Piecewise linear in distance is the natural reading of a table of anchors,
+ * and the anchors are ALREADY spaced logarithmically, so the curve as a whole
+ * still improves perceptibly at every scale. It is monotonic and continuous
+ * -- no thresholds, no sudden upgrades, which section 10 requires -- with
+ * slope changes only at the anchors, which is what an anchor is.
+ */
+function interpolateAnchors(distanceMetres: number, anchors: readonly ProgressionAnchor[]): number {
+  const first = anchors[0];
+  const last = anchors[anchors.length - 1];
+  if (first === undefined || last === undefined) {
+    return 0;
+  }
+  const d = Math.max(0, distanceMetres);
+  if (d <= first.distanceMetres) {
+    return first.speedMetresPerSecond;
+  }
+  if (d >= last.distanceMetres) {
+    return last.speedMetresPerSecond;
+  }
+  for (let i = 1; i < anchors.length; i += 1) {
+    const a = anchors[i - 1];
+    const b = anchors[i];
+    if (a === undefined || b === undefined || d > b.distanceMetres) {
+      continue;
+    }
+    const span = b.distanceMetres - a.distanceMetres;
+    if (span <= 0) {
+      return b.speedMetresPerSecond;
+    }
+    const t = (d - a.distanceMetres) / span;
+    return a.speedMetresPerSecond + (b.speedMetresPerSecond - a.speedMetresPerSecond) * t;
+  }
+  return last.speedMetresPerSecond;
+}
 
 /**
  * The ceiling this configuration may actually reach.
@@ -55,7 +103,10 @@ export function maxRunSpeedForExperience(
   if (!config.enabled) {
     return config.baseRunSpeedMetresPerSecond;
   }
-  const xp = Math.max(0, experienceMetres);
+  const xp = Math.max(0, experienceMetres) * (config.distanceMultiplier ?? 1);
+  if (config.anchors !== undefined && config.anchors.length > 0) {
+    return Math.min(effectiveSpeedCeiling(config), interpolateAnchors(xp, config.anchors));
+  }
   const scale = Math.max(1e-6, config.experienceScaleMetres);
   const multiplier = Math.pow(1 + xp / scale, config.growthExponent);
   return Math.min(effectiveSpeedCeiling(config), config.baseRunSpeedMetresPerSecond * multiplier);
@@ -77,6 +128,27 @@ export function experienceForMaxRunSpeed(
     return 0;
   }
   const capped = Math.min(targetSpeedMetresPerSecond, effectiveSpeedCeiling(config));
+  if (config.anchors !== undefined && config.anchors.length > 0) {
+    // Invert the anchor curve: find the bracketing pair and undo the
+    // log-space interpolation.
+    const anchors = config.anchors;
+    for (let i = 1; i < anchors.length; i += 1) {
+      const a = anchors[i - 1];
+      const b = anchors[i];
+      if (a === undefined || b === undefined || capped > b.speedMetresPerSecond) {
+        continue;
+      }
+      const speedSpan = b.speedMetresPerSecond - a.speedMetresPerSecond;
+      if (speedSpan <= 0) {
+        return a.distanceMetres / (config.distanceMultiplier ?? 1);
+      }
+      const t = (capped - a.speedMetresPerSecond) / speedSpan;
+      const distance = a.distanceMetres + (b.distanceMetres - a.distanceMetres) * t;
+      return distance / (config.distanceMultiplier ?? 1);
+    }
+    const last = anchors[anchors.length - 1];
+    return (last?.distanceMetres ?? 0) / (config.distanceMultiplier ?? 1);
+  }
   const multiplier = capped / base;
   return (Math.pow(multiplier, 1 / config.growthExponent) - 1) * config.experienceScaleMetres;
 }

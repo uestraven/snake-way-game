@@ -90,6 +90,21 @@ export interface PlayerState {
    * means no automatic re-jump).
    */
   jumpArmed: boolean;
+  /**
+   * The running speed the player has SELECTED, metres per second.
+   *
+   * M1.1 section 9: with a 500 m/s maximum, holding Shift must not mean
+   * "always 500". The effective target is `min(runTarget, earned maximum)`, so
+   * the selection is a request the progression still bounds -- and reducing it
+   * is how a player takes a curve they could not take at the cap.
+   *
+   * **Zero means "unset": use whatever has been earned.** That is the default,
+   * so the control is purely subtractive -- nothing changes until the player
+   * chooses to slow down, and a player who never touches it keeps getting the
+   * maximum as progression raises it. A player who selects 150 keeps 150 even
+   * as their maximum rises, which is the point of having the control.
+   */
+  runTargetMetresPerSecond: number;
   /** Horizontal path length flown since takeoff, metres. */
   flightHorizontalMetres: number;
   /** Station the character took off from, metres. */
@@ -174,6 +189,7 @@ export function createPlayerState(): PlayerState {
     airReferenceSurfaceY: 0,
     jumpHoldRemainingSeconds: 0,
     jumpArmed: true,
+    runTargetMetresPerSecond: 0,
     flightHorizontalMetres: 0,
     takeoffStationMetres: 0,
     takeoffSectionIndex: 0,

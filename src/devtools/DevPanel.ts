@@ -34,6 +34,7 @@ import {
   FORMATION_CELL_LENGTH_METRES,
   type FormationType,
 } from '../world/Formations.js';
+import { lateralDirection } from '../world/Frames.js';
 import {
   PRINCESS_SNAKE_NOMINAL_STATION_METRES,
   regionForStation,
@@ -42,6 +43,11 @@ import {
 } from '../world/MacroRoute.js';
 import { effectiveRunSpeed } from '../player/PlayerPhysics.js';
 import { buildTestWorld, type TestWorldId } from './JumpTestWorld.js';
+import {
+  PalaceSilhouette,
+  PALACE_LATERAL_OFFSET_METRES,
+  PALACE_VERTICAL_OFFSET_METRES,
+} from './PalaceSilhouette.js';
 import { PlanetPlaceholder } from './PlanetPlaceholder.js';
 import type { Simulation } from '../core/Simulation.js';
 import type { Renderer } from '../rendering/Renderer.js';
@@ -271,6 +277,7 @@ export class DevPanel {
   private worldReadout!: HTMLElement;
   private lastSpeedRequest: number | null = null;
   private readonly planet: PlanetPlaceholder;
+  private readonly palace: PalaceSilhouette;
   private presetButtons = new Map<GeometryPresetId, HTMLButtonElement>();
   private presetId: GeometryPresetId = 'balanced';
   private activeFixtureId: FixtureId | null = null;
@@ -287,6 +294,7 @@ export class DevPanel {
   constructor(options: DevPanelOptions) {
     this.options = options;
     this.planet = new PlanetPlaceholder(options.renderer.scene);
+    this.palace = new PalaceSilhouette(options.renderer.scene);
     this.root = document.createElement('div');
     this.root.className = 'dev-panel';
     this.root.dataset.testid = 'dev-panel';
@@ -331,6 +339,42 @@ export class DevPanel {
   toggle(): void {
     this.visible = !this.visible;
     this.root.hidden = !this.visible;
+  }
+
+  /**
+   * Places the palace silhouette when the player is near the reserved station.
+   *
+   * M1.1 section 15: the owner could not find Princess Snake because the
+   * reservation was invisible. This makes the location findable from the road
+   * without implying the quest exists.
+   *
+   * The placement is computed from the road surface at the reserved station
+   * and offset laterally, so it tracks the road's own geometry rather than
+   * being pinned to a guessed coordinate.
+   */
+  private refreshPalaceSilhouette(): void {
+    const simulation = this.options.simulation;
+    const player = simulation.state.player;
+    // Only on the real route, and only when close enough to see it.
+    const distance = Math.abs(player.stationMetres - PRINCESS_SNAKE_NOMINAL_STATION_METRES);
+    if (simulation.world.sections.length !== 1 || distance > 6_000) {
+      this.palace.hide();
+      return;
+    }
+    const sample = simulation.world.sampleAtStation(
+      0,
+      PRINCESS_SNAKE_NOMINAL_STATION_METRES,
+      simulation.anchor,
+    );
+    const normal = lateralDirection(sample.yawRadians);
+    this.palace.show({
+      centre: {
+        x: sample.position.x + normal.x * PALACE_LATERAL_OFFSET_METRES,
+        y: sample.position.y + PALACE_VERTICAL_OFFSET_METRES,
+        z: sample.position.z + normal.z * PALACE_LATERAL_OFFSET_METRES,
+      },
+      yawRadians: sample.yawRadians,
+    });
   }
 
   /** Populates the route inspector readout. Called from `refresh`. */
@@ -608,7 +652,7 @@ export class DevPanel {
     const wrapper = document.createElement('div');
     const header = document.createElement('div');
     header.className = 'dev-section';
-    header.textContent = 'jump and endpoint test worlds (not part of Snake Way)';
+    header.textContent = 'test worlds (not part of Snake Way)';
     wrapper.appendChild(header);
 
     const row = document.createElement('div');
@@ -616,6 +660,7 @@ export class DevPanel {
     for (const [id, label] of [
       ['jump-lab', 'Jump laboratory'],
       ['endpoint', 'Endpoint + planet'],
+      ['palace', 'Princess Snake Palace'],
     ] as const) {
       const button = document.createElement('button');
       button.textContent = label;
@@ -659,6 +704,11 @@ export class DevPanel {
         centre: bundle.planet.centre,
         radiusMetres: bundle.planet.radiusMetres,
       });
+    }
+    // The palace silhouette belongs to the palace world and to the reserved
+    // station on the real route; nowhere else.
+    if (bundle.id !== 'palace') {
+      this.palace.hide();
     }
     // The collision boundary is the thing you need to see in a jump fixture.
     this.options.renderer.setCollisionVisible(true);
@@ -1104,6 +1154,9 @@ export class DevPanel {
    * config and is called on config changes, while this runs every HUD tick.
    */
   refreshLive(): void {
+    // The silhouette is placed whether or not the panel is open: it is a
+    // landmark in the world, not a readout.
+    this.refreshPalaceSilhouette();
     if (this.isVisible) {
       this.refreshRouteReadout();
     }

@@ -20,6 +20,8 @@ export interface MovementIntent {
    */
   readonly wantsRun: boolean;
   readonly wantsJump: boolean;
+  /** Notches of change requested to the running-speed target this step. */
+  readonly runTargetDelta: number;
 }
 
 export const IDLE_INTENT: MovementIntent = {
@@ -27,6 +29,7 @@ export const IDLE_INTENT: MovementIntent = {
   steer: 0,
   wantsRun: false,
   wantsJump: false,
+  runTargetDelta: 0,
 };
 
 export function intentFromInput(input: InputSnapshot): MovementIntent {
@@ -49,5 +52,6 @@ export function intentFromInput(input: InputSnapshot): MovementIntent {
     steer,
     wantsRun: input.run && throttle === 1,
     wantsJump: input.jump,
+    runTargetDelta: input.runTargetDelta,
   };
 }

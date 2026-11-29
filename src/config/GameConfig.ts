@@ -24,14 +24,24 @@ export const ROUTE_LENGTH_METRES = ROUTE_LENGTH_KILOMETRES * 1000;
  * given seed. Saves recorded under an older version cannot be trusted to line
  * up with newly generated geometry.
  */
-export const WORLD_GENERATION_VERSION = 2;
+export const WORLD_GENERATION_VERSION = 3;
 
 /**
- * Owner-approved maximum running speed for normal gameplay (M1 sections 2 and 5).
+ * Maximum running speed for normal gameplay.
  *
- * This is a production decision, not a prototype guess: the owner played M0.2
- * and reported that movement becomes unpredictable above 100 m/s and that
- * 100 m/s is acceptable as the ceiling.
+ * **EXPERIMENTAL at 500 m/s (M1.1 section 7), not an approved final cap.**
+ *
+ * M1 set this to 100 m/s on the owner's report that movement became
+ * unpredictable above it. The owner then reached ~500 m/s with developer tools,
+ * found it "reasonably controllable on straightaways", and identified why:
+ * "reducing steering sensitivity substantially improved high-speed control".
+ * So the ceiling was never really about speed -- it was about steering
+ * authority that did not fall off with it (see `steeringSensitivityAt`).
+ *
+ * This 500 m/s ceiling is for evaluation and requires the owner's validation
+ * of the revised controls before it can be treated as approved. It is NOT
+ * evidence that all terrain is navigable at that speed: the brief is explicit
+ * on that point, and the measured answer is that it is not.
  *
  * It is enforced in `maxRunSpeedForExperience`, not merely declared here, so a
  * progression configuration cannot raise the ceiling by setting a larger
@@ -43,7 +53,7 @@ export const WORLD_GENERATION_VERSION = 2;
  * duration is the intended design, not an oversight: see
  * `docs/architecture/WORLD_SCALE_FEASIBILITY.md`.
  */
-export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 100;
+export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 500;
 
 /**
  * Default universal world seed.
@@ -53,14 +63,18 @@ export const PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND = 100;
  * left sweep, a right sweep, a tight curve, and an elevation change). The
  * search is itself deterministic.
  *
- * Re-derived for M1. The search window moved: the first 20 km is now the
- * entrance reservation and is deliberately calm, so a seed can no longer be
- * selected for what happens there. The window is the 60 km after it, and the
- * first candidate satisfies it -- 9.5 km of straight, 22 curve alternations, a
- * 36.9 m hairpin and a 4.9% grade. The M0 seed (`snake-way-0003`) was selected
- * against the M0 generator and carries no meaning under this one.
+ * Re-derived for M1, and again for M1.1. The search window starts after the
+ * 20 km entrance reservation, which is deliberately calm, so a seed can no
+ * longer be selected for what happens there.
+ *
+ * M1.1 changed the formation mix (section 5's terrain targets) and the
+ * high-speed radius (5,208 m, from the 500 m/s steering derivation), so the
+ * M1 seed's opening no longer contained a tight curve within the search
+ * window. `snake-way-0006` does: 19.1 km of straight, 8 curve alternations, a
+ * 31.3 m hairpin and a 2.1% grade. Earlier seeds carry no meaning under this
+ * generator.
  */
-export const DEFAULT_WORLD_SEED = 'snake-way-0001';
+export const DEFAULT_WORLD_SEED = 'snake-way-0006';
 
 export interface SimulationConfig {
   /** Authoritative simulation frequency. */
@@ -104,7 +118,16 @@ export type SpeedTransitionModel = 'fixedRate' | 'constantTime';
  * reaction time is `roadWidth / reactionTime²`, which is INDEPENDENT of speed.
  * So the limit can be derived from the road rather than guessed.
  */
-export type SteeringModel = 'fixedAuthority' | 'lateralAcceleration';
+export type SteeringModel =
+  /** M0: authority is a fraction of the configured RUN speed. */
+  | 'fixedAuthority'
+  /** M0.1 experiment: a hard lateral-acceleration ceiling only. */
+  | 'lateralAcceleration'
+  /**
+   * M1.1 default: full authority to 30 m/s, a linear taper to 60% at
+   * 100 m/s, then constant lateral acceleration above it.
+   */
+  | 'adaptive';
 
 export interface MovementConfig {
   readonly walkSpeedMetresPerSecond: number;
@@ -116,6 +139,43 @@ export interface MovementConfig {
   readonly decelerationMetresPerSecondSquared: number;
   /** Yaw rate applied by A/D at low speed. */
   readonly steeringRadiansPerSecond: number;
+  /**
+   * Lateral acceleration the steering is allowed to demand, m/s^2.
+   *
+   * This is the whole of the M1.1 adaptive steering model, and it is derived
+   * rather than tabulated. The brief offers an illustrative sensitivity curve
+   * (100% to 30 m/s, 60% at 100, 30% at 200, 20% at 300, 15% at 400, 12% at
+   * 500) and says not to adopt it blindly. Working out what it means: above
+   * 100 m/s the product of sensitivity and speed is CONSTANT at 60 relative
+   * units, which with a 2.4 rad/s full authority is exactly
+   * `omega * v = 144 m/s^2` -- 14.7 g of lateral acceleration, held constant.
+   *
+   * So the curve is "constant maximum lateral acceleration", which is the
+   * right invariant to hold: it means a given stick deflection swerves the
+   * character equally hard at any speed, which is what makes high speed
+   * predictable rather than twitchy.
+   */
+  readonly lateralAccelerationBudgetMetresPerSecondSquared: number;
+  /** Below this speed, steering has full authority. */
+  readonly steeringFullAuthoritySpeedMetresPerSecond: number;
+  /** Speed at which the constant-lateral-acceleration regime takes over. */
+  readonly steeringTaperEndSpeedMetresPerSecond: number;
+  /** Sensitivity fraction at the taper's end. */
+  readonly steeringTaperEndFraction: number;
+  /**
+   * Player-facing steering sensitivity multiplier.
+   *
+   * An ordinary settings value (M1.1 section 8), not a developer tool. 1 is
+   * the derived curve; lower is calmer.
+   */
+  readonly playerSteeringSensitivity: number;
+  /**
+   * Increment applied to the running-speed target by one control press, m/s.
+   *
+   * M1.1 section 9: a player whose maximum is 500 m/s must not be forced to
+   * run at 500 whenever Shift is held.
+   */
+  readonly runTargetStepMetresPerSecond: number;
   /**
    * Fraction of `steeringRadiansPerSecond` still available at run speed.
    * Models the fact that turning hard at speed should be harder.
@@ -209,11 +269,59 @@ export interface MovementConfig {
  * This is a temporary prototype. The production curve, the cap and the
  * journey duration are all explicitly not being decided here.
  */
+/** One point on the progression curve. */
+export interface ProgressionAnchor {
+  readonly distanceMetres: number;
+  readonly speedMetresPerSecond: number;
+}
+
+/**
+ * The experimental M1.1 progression curve (section 10).
+ *
+ * M1's power curve reached its cap after about 2,200 km, which the owner
+ * rightly calls "too early for a game containing one million kilometres of
+ * road": 99.8% of the journey had nothing further to earn. These anchors
+ * spread the same improvement across the whole route, and the brief supplies
+ * them directly.
+ *
+ * Interpolation is linear in log(distance), not in distance. Linear-in-distance
+ * between anchors three orders of magnitude apart would make almost all the
+ * gain happen inside the first anchor interval and then crawl; log spacing
+ * matches how the anchors themselves are spaced and keeps the rate of
+ * improvement perceptible at every scale. It is strictly monotonic and
+ * continuous, so there are no sudden upgrades -- which section 10 requires.
+ */
+export const M11_PROGRESSION_ANCHORS: readonly ProgressionAnchor[] = [
+  { distanceMetres: 0, speedMetresPerSecond: 30 },
+  { distanceMetres: 100_000, speedMetresPerSecond: 50 },
+  { distanceMetres: 1_000_000, speedMetresPerSecond: 75 },
+  { distanceMetres: 5_000_000, speedMetresPerSecond: 100 },
+  { distanceMetres: 25_000_000, speedMetresPerSecond: 150 },
+  { distanceMetres: 50_000_000, speedMetresPerSecond: 200 },
+  { distanceMetres: 100_000_000, speedMetresPerSecond: 250 },
+  { distanceMetres: 250_000_000, speedMetresPerSecond: 350 },
+  { distanceMetres: 500_000_000, speedMetresPerSecond: 425 },
+  { distanceMetres: 750_000_000, speedMetresPerSecond: 475 },
+  { distanceMetres: 1_000_000_000, speedMetresPerSecond: 500 },
+];
+
 export interface ProgressionConfig {
   readonly enabled: boolean;
   readonly label: string;
   /** Speed at zero experience. */
   readonly baseRunSpeedMetresPerSecond: number;
+  /**
+   * The curve, as anchors. When present it replaces the power curve entirely.
+   */
+  readonly anchors?: readonly ProgressionAnchor[];
+  /**
+   * Multiplier on the experience distance before the curve is evaluated.
+   *
+   * How the accelerated testing configuration works now: 200 means a kilometre
+   * of running counts as 200 km, so a human can feel the curve's shape in a
+   * short session. It is NOT balance, and it is labelled everywhere it appears.
+   */
+  readonly distanceMultiplier?: number;
   /**
    * Ceiling on achievable speed for this configuration.
    *
@@ -247,14 +355,12 @@ export interface ProgressionConfig {
 /** Hypothesised normal pacing. Not approved balance. */
 export const DEFAULT_PROGRESSION: ProgressionConfig = {
   enabled: true,
-  label: 'normal',
+  label: 'M1.1 experimental (anchored)',
   baseRunSpeedMetresPerSecond: 30,
   maximumRunSpeedMetresPerSecond: PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
-  // Unchanged from M0.2 on purpose. M1 section 5 says to enforce the cap
-  // without silently changing the curve: 200 km still doubles nothing by
-  // itself, 600 km of running still reaches 60 m/s, and the curve now meets
-  // the 100 m/s ceiling at about 2,000 km instead of continuing to 1,000 m/s.
-  // Final progression timing is explicitly deferred to later balancing.
+  anchors: M11_PROGRESSION_ANCHORS,
+  distanceMultiplier: 1,
+  // Retained for the power-curve fallback the research fixtures still use.
   experienceScaleMetres: 200_000,
   growthExponent: 0.5,
   experienceGainMultiplier: 1,
@@ -269,6 +375,8 @@ export const DEFAULT_PROGRESSION: ProgressionConfig = {
 export const ACCELERATED_PROGRESSION: ProgressionConfig = {
   ...DEFAULT_PROGRESSION,
   label: 'ACCELERATED (testing only)',
+  // 200x the distance, so 5 km of running feels like 1,000 km of the curve.
+  distanceMultiplier: 200,
   experienceScaleMetres: 1_000,
 };
 
@@ -490,6 +598,12 @@ export const DEFAULT_CONFIG: GameConfig = {
     decelerationMetresPerSecondSquared: 22,
     steeringRadiansPerSecond: 2.4,
     steeringAuthorityAtRunSpeed: 0.45,
+    lateralAccelerationBudgetMetresPerSecondSquared: 144,
+    steeringFullAuthoritySpeedMetresPerSecond: 30,
+    steeringTaperEndSpeedMetresPerSecond: 100,
+    steeringTaperEndFraction: 0.6,
+    playerSteeringSensitivity: 1,
+    runTargetStepMetresPerSecond: 25,
     gravityMetresPerSecondSquared: 22,
     airSteeringFactor: 0.25,
     // M0.2: the owner reported the jump "does not feel correct". The M0 values
@@ -509,7 +623,7 @@ export const DEFAULT_CONFIG: GameConfig = {
     speedTransitionModel: 'fixedRate',
     accelerationTimeSeconds: 0.9,
     brakingTimeSeconds: 0.7,
-    steeringModel: 'fixedAuthority',
+    steeringModel: 'adaptive',
     lateralAccelerationLimitMetresPerSecondSquared: 400,
     maxSubstepDisplacementMetres: 1.5,
     maxSubstepsPerStep: 64,

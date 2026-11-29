@@ -17,9 +17,18 @@ export interface InputSnapshot {
   readonly steerRight: boolean;
   readonly run: boolean;
   readonly jump: boolean;
+  /**
+   * Net change requested to the running-speed target this step, in steps.
+   *
+   * Edge-triggered and consumed each step, unlike the held flags above: a
+   * notch of the wheel or a tap of the bracket keys is an event, not a state.
+   * M1.1 section 9.
+   */
+  readonly runTargetDelta: number;
 }
 
 export const EMPTY_INPUT: InputSnapshot = {
+  runTargetDelta: 0,
   forward: false,
   backward: false,
   steerLeft: false,
@@ -28,7 +37,15 @@ export const EMPTY_INPUT: InputSnapshot = {
   jump: false,
 };
 
-export type InputAction = 'forward' | 'backward' | 'steerLeft' | 'steerRight' | 'run' | 'jump';
+export type InputAction =
+  | 'forward'
+  | 'backward'
+  | 'steerLeft'
+  | 'steerRight'
+  | 'run'
+  | 'jump'
+  | 'runTargetUp'
+  | 'runTargetDown';
 
 /** Physical key code -> action. Key codes are layout independent. */
 export const DEFAULT_KEY_BINDINGS: Readonly<Record<string, InputAction>> = {
@@ -43,6 +60,17 @@ export const DEFAULT_KEY_BINDINGS: Readonly<Record<string, InputAction>> = {
   ShiftLeft: 'run',
   ShiftRight: 'run',
   Space: 'jump',
+  // Running-speed target (M1.1 section 9). Bracket keys and the numpad +/-,
+  // chosen because neither collides with movement, Shift, Space or Esc, and
+  // because the mouse wheel is reserved: the camera may want it later and a
+  // control that changes your speed must not be one you hit while looking
+  // around. The wheel is ALSO bound, in main.ts, since the brief suggests it.
+  BracketRight: 'runTargetUp',
+  BracketLeft: 'runTargetDown',
+  NumpadAdd: 'runTargetUp',
+  NumpadSubtract: 'runTargetDown',
+  Equal: 'runTargetUp',
+  Minus: 'runTargetDown',
 };
 
 export interface InputManagerCallbacks {
@@ -57,6 +85,7 @@ export class InputManager {
   private readonly bindings: Readonly<Record<string, InputAction>>;
   private readonly callbacks: InputManagerCallbacks;
   private clearedCount = 0;
+  private pendingRunTargetDelta = 0;
   private lastClearReason = 'none';
 
   constructor(
@@ -67,7 +96,16 @@ export class InputManager {
     this.bindings = bindings;
   }
 
+  /**
+   * The snapshot, and the point at which the pending target delta is consumed.
+   *
+   * Reading the snapshot clears the accumulated delta, because it is an event
+   * count rather than a state: leaving it set would apply one wheel notch on
+   * every subsequent step.
+   */
   get snapshot(): InputSnapshot {
+    const runTargetDelta = this.pendingRunTargetDelta;
+    this.pendingRunTargetDelta = 0;
     return {
       forward: this.held.has('forward'),
       backward: this.held.has('backward'),
@@ -75,7 +113,13 @@ export class InputManager {
       steerRight: this.held.has('steerRight'),
       run: this.held.has('run'),
       jump: this.held.has('jump'),
+      runTargetDelta,
     };
+  }
+
+  /** Applies a wheel or key notch to the running-speed target. */
+  adjustRunTarget(steps: number): void {
+    this.pendingRunTargetDelta += steps;
   }
 
   get inputClearedCount(): number {
@@ -94,6 +138,15 @@ export class InputManager {
     const action = this.bindings[code];
     if (action === undefined) {
       return false;
+    }
+    // The target controls are edge-triggered: holding the key does not ramp.
+    if (action === 'runTargetUp') {
+      this.pendingRunTargetDelta += 1;
+      return true;
+    }
+    if (action === 'runTargetDown') {
+      this.pendingRunTargetDelta -= 1;
+      return true;
     }
     this.held.add(action);
     return true;

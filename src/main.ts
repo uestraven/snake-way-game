@@ -25,6 +25,7 @@ import { InputManager } from './core/InputManager.js';
 import { Simulation } from './core/Simulation.js';
 import { DEVTOOLS_ENABLED } from './devtools/devtoolsEnabled.js';
 import { hashSeedString } from './core/Rng.js';
+import { steeringSensitivityAt } from './player/PlayerPhysics.js';
 import { formationForStation } from './world/Formations.js';
 import { loadRouteManifest } from './world/RouteManifestLoader.js';
 import { Renderer } from './rendering/Renderer.js';
@@ -122,6 +123,27 @@ function boot(): void {
   });
   const detachInput = input.attach(window);
 
+  /**
+   * Mouse wheel adjusts the running-speed target (M1.1 section 9).
+   *
+   * The brief suggests the wheel, and it is bound here rather than inside the
+   * InputManager because the wheel is a pointer event rather than a key, and
+   * because the camera may want it later -- keeping it at the composition root
+   * makes the conflict visible when that happens. The bracket keys are bound
+   * in the InputManager and do the same thing, so the wheel is never the only
+   * way to use the feature.
+   *
+   * `passive: false` and `preventDefault` stop the page scrolling.
+   */
+  const onWheel = (event: WheelEvent): void => {
+    if (event.deltaY === 0) {
+      return;
+    }
+    event.preventDefault();
+    input.adjustRunTarget(event.deltaY < 0 ? 1 : -1);
+  };
+  window.addEventListener('wheel', onWheel, { passive: false });
+
   const applyConfig = (next: GameConfig): void => {
     config = next;
     simulation.config = next;
@@ -200,6 +222,7 @@ function boot(): void {
         simulation,
         config,
         manifestStatus,
+        runTargetMetresPerSecond: simulation.state.player.runTargetMetresPerSecond,
         formationLabel: formationForStation(
           worldSeedWord,
           simulation.state.player.stationMetres,
@@ -269,6 +292,12 @@ function boot(): void {
         attemptExperienceMetres: simulation.state.progression.attemptExperienceMetres,
         eligibleRunningMetres: simulation.state.progression.eligibleRunningMetres,
         maxRunSpeedMetresPerSecond: simulation.state.progression.maxRunSpeedMetresPerSecond,
+        // M1.1 additions.
+        runTargetMetresPerSecond: simulation.state.player.runTargetMetresPerSecond,
+        steeringSensitivity: steeringSensitivityAt(
+          simulation.state.player.speedMetresPerSecond,
+          config.movement,
+        ),
         successfulLandings: simulation.state.distances.successfulLandings,
         crossSectionJumps: simulation.state.distances.crossSectionJumps,
         failedJumps: simulation.state.distances.failedJumps,
@@ -283,6 +312,7 @@ function boot(): void {
     };
   }
 
+  window.removeEventListener('wheel', onWheel);
   window.addEventListener('beforeunload', () => {
     detachInput();
     renderer.dispose();

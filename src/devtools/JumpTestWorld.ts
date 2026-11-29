@@ -30,9 +30,10 @@ import {
 } from '../world/AuthoredProfile.js';
 import { IDENTITY_FRAME, type Frame } from '../world/Frames.js';
 import { Route } from '../world/Route.js';
+import { PRINCESS_SNAKE_NOMINAL_STATION_METRES } from '../world/MacroRoute.js';
 import { World, type RouteSection } from '../world/World.js';
 
-export type TestWorldId = 'jump-lab' | 'endpoint';
+export type TestWorldId = 'jump-lab' | 'endpoint' | 'palace';
 
 /** Chunk size for the fixtures. Small, because the sections are short. */
 const FIXTURE_CHUNK_LENGTH_METRES = 500;
@@ -76,6 +77,14 @@ function buildSection(spec: SectionSpec, index: number): RouteSection {
 
 function straight(lengthMetres: number): AuthoredSegment {
   return { kind: 'straight', lengthMetres };
+}
+
+function curve(lengthMetres: number, curvature: number, direction: 1 | -1): AuthoredSegment {
+  return { kind: 'curve', lengthMetres, radiusMetres: 1 / Math.abs(curvature), direction };
+}
+
+function grade(lengthMetres: number, value: number): AuthoredSegment {
+  return { kind: 'grade', lengthMetres, grade: value };
 }
 
 /**
@@ -239,6 +248,88 @@ function endpointSections(): { sections: RouteSection[]; planet: PlanetPlacehold
   };
 }
 
+/**
+ * Princess Snake's palace branch (M1.1 section 15).
+ *
+ * The owner could not find Princess Snake, which is unsurprising: M1 reserved
+ * the location at kilometre 400,000 and put nothing there. This is what the
+ * reservation is for, built as geometry rather than described.
+ *
+ * Five sections:
+ *
+ *   P0  main pathway       Snake Way itself, passing the branch point
+ *   P1  outbound branch    a spur leaving to the left, gently descending
+ *   P2  palace platform    a wide level court in front of the palace
+ *   P3  return branch      rejoins the main pathway further along
+ *   P4  main pathway after the branch, so the return has somewhere to land
+ *
+ * The player can run straight past on P0 and never take the branch, which is
+ * R09: Princess Snake is entirely optional. The branch is physically
+ * navigable -- no teleports, no triggers -- and the return rejoins the main
+ * road, so taking it costs a detour rather than the journey.
+ *
+ * WHY THIS IS A DEVELOPER WORLD AND NOT PART OF THE REAL ROUTE: a branch is a
+ * second route SECTION, and placing a section beside the generated route needs
+ * the main route's absolute frame at the branch station. That is available
+ * offline from the manifest but not at runtime, where the world is anchored
+ * relative to the player's chunk (ADR-0003). Wiring a second section into the
+ * production route is integration work that belongs with the quest in M8. What
+ * M1.1 delivers is the geometry, navigable here, plus a visible palace
+ * silhouette at the reserved station on the real route so the location can be
+ * found from the road.
+ */
+function palaceSections(): readonly RouteSection[] {
+  const roadWidth = DEFAULT_CONFIG.route.roadWidthMetres;
+  const courtWidth = 90;
+
+  const specs: readonly SectionSpec[] = [
+    {
+      id: 'P0',
+      label: 'main pathway, approaching the branch',
+      segments: [straight(1_200), curve(600, 1 / 3_000, 1), straight(800)],
+      baseFrame: IDENTITY_FRAME,
+      roadWidthMetres: roadWidth,
+      routeStationOffsetMetres: PRINCESS_SNAKE_NOMINAL_STATION_METRES - 2_600,
+    },
+    {
+      id: 'P1',
+      label: 'outbound branch, descending left to the palace',
+      // Leaves the main road at a shallow angle, so it is visible from the
+      // road and can be entered at speed without a stop.
+      segments: [straight(140), curve(260, 1 / 170, 1), grade(420, -0.05), straight(220)],
+      baseFrame: { x: 1_900, y: -1.5, z: -14, yawRadians: 0.34 },
+      roadWidthMetres: roadWidth,
+      routeStationOffsetMetres: PRINCESS_SNAKE_NOMINAL_STATION_METRES,
+    },
+    {
+      id: 'P2',
+      label: 'palace court, level and wide',
+      segments: [straight(520)],
+      baseFrame: { x: 2_430, y: -24, z: -470, yawRadians: 0.34 },
+      roadWidthMetres: courtWidth,
+      routeStationOffsetMetres: PRINCESS_SNAKE_NOMINAL_STATION_METRES + 1_040,
+    },
+    {
+      id: 'P3',
+      label: 'return branch, climbing back to the main pathway',
+      segments: [straight(220), grade(420, 0.05), curve(260, 1 / 170, -1), straight(140)],
+      baseFrame: { x: 2_930, y: -24, z: -310, yawRadians: -0.34 },
+      roadWidthMetres: roadWidth,
+      routeStationOffsetMetres: PRINCESS_SNAKE_NOMINAL_STATION_METRES + 1_560,
+    },
+    {
+      id: 'P4',
+      label: 'main pathway, past the branch',
+      segments: [straight(1_600)],
+      baseFrame: { x: 3_500, y: 0, z: 56, yawRadians: 0 },
+      roadWidthMetres: roadWidth,
+      routeStationOffsetMetres: PRINCESS_SNAKE_NOMINAL_STATION_METRES + 2_600,
+    },
+  ];
+
+  return specs.map(buildSection);
+}
+
 export interface TestWorldBundle {
   readonly id: TestWorldId;
   readonly label: string;
@@ -256,7 +347,12 @@ export function buildTestWorld(
   baseConfig: GameConfig = DEFAULT_CONFIG,
   options: { readonly accelerateProgression?: boolean } = {},
 ): TestWorldBundle {
-  const sections = id === 'jump-lab' ? jumpLabSections() : endpointSections().sections;
+  const sections =
+    id === 'jump-lab'
+      ? jumpLabSections()
+      : id === 'palace'
+        ? palaceSections()
+        : endpointSections().sections;
   const planet = id === 'endpoint' ? endpointSections().planet : null;
   const world = new World(sections);
 
@@ -294,29 +390,47 @@ export function buildTestWorld(
     },
   };
 
+  const palaceDescription = [
+    'P0 main pathway   run straight past and never take the branch (R09).',
+    'P1 outbound       a spur leaving LEFT at a shallow angle, descending 5%.',
+    'P2 palace court   90 m wide and level, in front of the palace silhouette.',
+    'P3 return         climbs back and rejoins the main pathway.',
+    'P4 main pathway   past the branch, where the return lands.',
+    'Reserved at kilometre 400,000. No quest, no character, no final artwork.',
+  ];
+
   const description =
-    id === 'jump-lab'
-      ? [
-          'S0 main run      walk jumps first half, run jumps second half',
-          'S1 24 m right    reachable with a sideways running jump',
-          'S2 70 m right    needs real speed and commitment',
-          'S3 18 m down     22 m LEFT: step off the left edge to drop onto it',
-          'S4 26 m up       78 m left and above; jump DOWN from it, not up to it',
-          'S5 hairpin       jump the 46 m gap to skip the bend (a shortcut)',
-          'S6 300 m right   deliberately impossible; this is how you fail',
-        ]
-      : [
-          'A terminating stretch of Snake Way. The road STOPS at its end.',
-          'A placeholder sphere stands in for King Kai\\u2019s planet, ahead and above.',
-          'Jumping for it from the end is a real commitment: nothing is below.',
-        ];
+    id === 'palace'
+      ? palaceDescription
+      : id === 'jump-lab'
+        ? [
+            'S0 main run      walk jumps first half, run jumps second half',
+            'S1 24 m right    reachable with a sideways running jump',
+            'S2 70 m right    needs real speed and commitment',
+            'S3 18 m down     22 m LEFT: step off the left edge to drop onto it',
+            'S4 26 m up       78 m left and above; jump DOWN from it, not up to it',
+            'S5 hairpin       jump the 46 m gap to skip the bend (a shortcut)',
+            'S6 300 m right   deliberately impossible; this is how you fail',
+          ]
+        : [
+            'A terminating stretch of Snake Way. The road STOPS at its end.',
+            'A placeholder sphere stands in for King Kai\\u2019s planet, ahead and above.',
+            'Jumping for it from the end is a real commitment: nothing is below.',
+          ];
+
+  const label =
+    id === 'palace'
+      ? "Princess Snake's palace branch (5 sections)"
+      : id === 'jump-lab'
+        ? 'Jump laboratory (7 sections)'
+        : 'Endpoint and planet placeholder';
 
   return {
     id,
-    label: id === 'jump-lab' ? 'Jump laboratory (7 sections)' : 'Endpoint and planet placeholder',
+    label,
     world,
     config,
-    spawnStationMetres: id === 'jump-lab' ? 40 : 40,
+    spawnStationMetres: 40,
     spawnSectionIndex: 0,
     planet,
     description,

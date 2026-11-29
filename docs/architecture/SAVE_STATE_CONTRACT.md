@@ -1,7 +1,8 @@
 # Save State Contract
 
-**Milestone:** M1 (definition only — **the persistence system is not
-implemented**, and M1 section 17 says not to implement it)
+**Milestone:** M1, updated by M1.1 (§19)
+**Status:** definition only — **the persistence system is not implemented**.
+M1.1 is the last milestone before M1.2 builds it.
 **Status:** contract defined; implementation is the next milestone
 **Purpose:** so that when persistence is built, a save written today still
 means what it said, and a save that cannot be trusted is detected rather than
@@ -79,15 +80,32 @@ interface SaveStateV1 {
   // ---- where the player is -------------------------------------------
   attemptId: string;                // identifies the current attempt
   routePositionMetres: number;      // authoritative, Float64, 0..1e9
+  sectionIndex: 0;                  // see "resume state" below
   lateralMetres: number;            // signed offset from the centreline
   headingOffsetRadians: number;     // relative to the road tangent
   // Movement state is restored as REST, deliberately: see section 5.
   grounded: true;
 
   // ---- what survives a fall (R08) ------------------------------------
+  // `experienceMetres` is AUTHORITATIVE. Everything else here is derived from
+  // it and stored only so a load can verify the derivation still agrees --
+  // M1.1 §10 requires authoritative experience to be kept separately from
+  // derived physical attributes, and the reason is concrete: M1.1 replaced the
+  // progression curve wholesale, and a save that had stored only the derived
+  // speed would have silently kept a speed the new curve does not grant.
   experienceMetres: number;
-  maxRunSpeedMetresPerSecond: number;   // derived, stored for verification
+  maxRunSpeedMetresPerSecond: number;   // DERIVED; recomputed on load
   eligibleRunningMetres: number;
+
+  // ---- player settings and selections (M1.1) --------------------------
+  /**
+   * The selected running-speed target (§9). Zero means "use the maximum".
+   * Saved because it is a choice the player made, not a derived value, and
+   * losing it on every load would make the control feel broken.
+   */
+  runTargetMetresPerSecond: number;
+  /** Player-facing steering sensitivity multiplier (§8). A setting, not state. */
+  playerSteeringSensitivity: number;
 
   // ---- lifetime statistics -------------------------------------------
   furthestRoutePositionMetres: number;
@@ -108,6 +126,31 @@ interface SaveStateV1 {
   completionState: Record<string, never>; // M9, King Kai's planet
 }
 ```
+
+### Resume state: grounded only, and why (M1.1 §19)
+
+M1.1 §19 asks for "valid grounded and airborne resume-state requirements" and
+for fall-state persistence requirements. The answer to all three is the same,
+and it is a restriction rather than a feature:
+
+| State at save time | What is recorded |
+| --- | --- |
+| **grounded, on section 0** | position, lateral, heading. Resumes exactly. |
+| **airborne** | **not saveable.** A save is refused while the character is off the ground. |
+| **falling / mid-reset** | **not saveable.** The attempt is resolving; there is no stable position to record. |
+| **on a branch section** (a palace spur, M8) | **not saveable** in M1.2. `sectionIndex` is fixed at 0 in the schema so this cannot be recorded by accident. |
+
+Refusing rather than reconstructing is deliberate. An airborne resume would
+have to restore a Cartesian position, a velocity, a reference surface height
+and a frozen station, then re-derive which surfaces are nearby — and M1.1's own
+collision work (defect D-17) is a demonstration that airborne state is the
+fragile part of this physics. A grounded save needs one number and a chart that
+is exact by construction.
+
+The practical consequence for M1.2: **autosave on a stable grounded frame**,
+not on a timer. If the player quits mid-jump, the last stable point is what
+they resume from — which costs them a few seconds of road and cannot corrupt
+anything.
 
 ### Why movement state is not saved
 
@@ -220,7 +263,7 @@ that this cannot happen by accident.
 
 | Requirement | State |
 | --- | --- |
-| Stable world identity | **present** — `worldIdentityHash`, asserted in tests |
+| Stable world identity | **present** — `worldIdentityHash`, asserted in tests. **Changed in M1.1**: the generator version is now 3 and the identity hash differs, so no M1-era save would load. Nothing is lost, because no saves exist yet — but this is the last milestone where that is free. |
 | Manifest identity | **present** — `contentHash`, verified at load |
 | Deterministic reconstruction from a station alone | **present** — O(1), asserted |
 | Route length fixed, so a station means the same fraction | **present** — exactly 1e9 m, asserted |
@@ -229,6 +272,27 @@ that this cannot happen by accident.
 | Attempt identity | **defined here**; `attemptCount` exists in the live state, `attemptId` does not yet |
 | Quest and completion placeholders | **defined here** as empty records |
 
-Nothing in M1 writes or reads a save. The two things M1 adds that persistence
-needed are the world identity hash and the guarantee that a station alone is
-enough to reconstruct a location — and both are tested.
+Nothing in M1 or M1.1 writes or reads a save. What M1 added was the world
+identity hash and the guarantee that a station alone reconstructs a location.
+What M1.1 adds:
+
+- **progression is derivable from experience alone.** The anchor curve is a
+  pure function of lifetime eligible running distance, so a save needs the
+  distance and nothing else; the speed is recomputed. This is what makes a
+  curve change survivable: the player keeps their kilometres and gets whatever
+  the current curve grants for them.
+- **the resume-state restriction above**, which bounds what M1.2 has to
+  implement to "grounded on section 0" and makes the rest explicitly out of
+  scope rather than undefined.
+- **two player selections to persist** (speed target, steering sensitivity),
+  both settings rather than simulation state.
+
+### The one thing M1.2 must not do
+
+Autosave frequently enough to turn a fall into a reload. R07 is that falling
+resets the journey to kilometre zero, and R08 is that the training survives. A
+save written just before a fall, reloaded after it, converts the approved
+failure rule into an inconvenience. The save point has to be coarse enough —
+or explicitly not restorable mid-attempt — that the fall still costs the
+journey. That is a design decision for M1.2 and it needs the owner's answer,
+because it is the difference between a pilgrimage and a checkpoint race.

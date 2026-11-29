@@ -44,6 +44,10 @@ export interface Snapshot {
   attemptExperienceMetres: number;
   eligibleRunningMetres: number;
   maxRunSpeedMetresPerSecond: number;
+  /** M1.1: the player's selected running-speed target; 0 means "use the max". */
+  runTargetMetresPerSecond: number;
+  /** M1.1: adaptive steering sensitivity at the current speed, 0..1. */
+  steeringSensitivity: number;
   successfulLandings: number;
   crossSectionJumps: number;
   failedJumps: number;

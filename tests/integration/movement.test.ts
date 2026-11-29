@@ -202,13 +202,23 @@ describe('continuous collision across chunk boundaries', () => {
   it('stays grounded and advances smoothly over several chunk transitions', () => {
     const simulation = makeSimulation();
     const chunkLength = DEFAULT_CONFIG.route.chunkLengthMetres;
-    const maxStationDelta =
-      (DEFAULT_CONFIG.movement.runSpeedMetresPerSecond / DEFAULT_CONFIG.simulation.fixedStepHz) *
-      1.1;
-
+    // The bound is computed from the speed actually REACHED, not from the
+    // configured base run speed. M1.1's progression curve raises the maximum
+    // run speed measurably within this test's own traversal -- it covers about
+    // 19 km, which the anchor curve rewards with roughly 33.8 m/s against the
+    // 30 m/s base -- so a bound derived from the base speed fails for a reason
+    // that has nothing to do with collision continuity, which is what this
+    // test is about.
+    //
+    // The 1.1 allowance is the Frenet arc-length factor `1 + lateral *
+    // curvature`: on the outside of a curve a step covers more route than
+    // `speed / hz`. Over the opening kilometres the tightest radius is about
+    // 2,000 m and the half-width is 5.5 m, so the true factor is under 1.003;
+    // 1.1 is generous and still catches a step that advances by a chunk.
     let previousStation = 0;
     let airborneSteps = 0;
     let maxDelta = 0;
+    let maxRunSpeedReached = DEFAULT_CONFIG.movement.runSpeedMetresPerSecond;
 
     const simulationConfig = simulation.config.simulation;
     const loop = new FixedTimestepLoop(simulationConfig);
@@ -219,11 +229,16 @@ describe('continuous collision across chunk boundaries', () => {
       const station = simulation.state.player.stationMetres;
       maxDelta = Math.max(maxDelta, Math.abs(station - previousStation));
       previousStation = station;
+      maxRunSpeedReached = Math.max(
+        maxRunSpeedReached,
+        simulation.state.progression.maxRunSpeedMetresPerSecond,
+      );
       if (!simulation.state.player.grounded) {
         airborneSteps += 1;
       }
     }
 
+    const maxStationDelta = (maxRunSpeedReached / DEFAULT_CONFIG.simulation.fixedStepHz) * 1.1;
     expect(simulation.state.player.stationMetres).toBeGreaterThan(chunkLength * 3);
     expect(airborneSteps).toBe(0);
     expect(maxDelta).toBeLessThanOrEqual(maxStationDelta);

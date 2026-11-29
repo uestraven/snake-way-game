@@ -32,7 +32,10 @@
  * (`boundaryCurvature`) is no longer needed and is gone.
  */
 
-import type { RouteConfig } from '../config/GameConfig.js';
+import {
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+  type RouteConfig,
+} from '../config/GameConfig.js';
 import { hashUnitScalar } from '../core/Rng.js';
 import {
   regionForStation,
@@ -80,6 +83,7 @@ const PURPOSE_FORMATION_PITCH = 0x404;
  * their permitted bands.
  */
 const PURPOSE_FORMATION_VARIANT = 0x405;
+const PURPOSE_STRETCH_CATEGORY = 0x406;
 
 /**
  * 20 km per formation cell, so 50,000 cells over the route.
@@ -95,6 +99,7 @@ export const FORMATION_CELL_LENGTH_METRES = 20_000;
 
 export type FormationType =
   | 'straightaway'
+  | 'rolling'
   | 'sweeping'
   | 'serpentine'
   | 'coil'
@@ -102,6 +107,51 @@ export type FormationType =
   | 'vertical-stack'
   | 'hairpins'
   | 'reserved';
+
+/**
+ * The five terrain characters M1.1 section 5 asks to be balanced.
+ *
+ * Section 5 is explicit that a formation must not be called a straightaway
+ * "merely because its net heading change is zero" -- every formation here is
+ * net-zero by construction (ADR-0010), so that would classify the whole route
+ * as straight. A category is assigned by what the road DOES: the radius it
+ * holds, the grade it carries, and whether it folds back on itself.
+ */
+export type FormationCategory = 'straightaway' | 'rolling' | 'serpentine' | 'tight' | 'exceptional';
+
+export const FORMATION_CATEGORY: Readonly<Record<FormationType, FormationCategory>> = {
+  straightaway: 'straightaway',
+  rolling: 'rolling',
+  sweeping: 'serpentine',
+  serpentine: 'serpentine',
+  coil: 'tight',
+  hairpins: 'tight',
+  'coil-gate': 'tight',
+  'vertical-stack': 'exceptional',
+  reserved: 'straightaway',
+};
+
+/**
+ * Cells per coherent stretch (M1.1 section 5, "formation rhythm").
+ *
+ * Section 5 asks for "coherent stretches with natural transitions" and says
+ * not to alternate terrain types every few seconds. A stretch fixes the
+ * CATEGORY for four consecutive cells -- 80 km, which is 13 minutes at
+ * 100 m/s and under 3 minutes at 500 -- while the formation type still varies
+ * within it. So the road's character persists long enough to settle into,
+ * and the detail still changes.
+ *
+ * Four cells rather than a hashed variable length, for the same reason cells
+ * are a fixed length (ADR-0010): a variable partition would have to be walked
+ * from zero to find which stretch a station is in. Coherence longer than one
+ * stretch comes free, because two adjacent stretches often roll the same
+ * category.
+ */
+export const STRETCH_CELLS = 4;
+
+export function stretchIndexForCell(cellIndex: number): number {
+  return Math.floor(cellIndex / STRETCH_CELLS);
+}
 
 /**
  * Which formations are allowed to place a reachable gap.
@@ -218,23 +268,44 @@ export function followableRadiusMetres(
 /**
  * Yaw rate available at the production cap, radians per second.
  *
+ * M1.1's adaptive steering holds lateral acceleration constant above 100 m/s,
+ * so the rate at the cap is `budget / cap` -- 144 / 500 = 0.288 rad/s, down
+ * from M1's 1.08 at a 100 m/s cap. Six times less authority at five times the
+ * speed, which is what makes 500 m/s controllable and what forces the road to
+ * be gentler where it is meant to be run fast.
+ *
  * Duplicating the formula rather than importing `maxYawRateRadiansPerSecond`
  * keeps the generator free of a dependency on the player module (the
  * dependency arrow in CLAUDE.md section 10 points rendering -> world, and
  * world must not depend on player). The two are asserted equal in
  * `tests/unit/formations.test.ts`.
  */
-export const YAW_RATE_AT_CAP_RADIANS_PER_SECOND = 2.4 * 0.45;
+export const YAW_RATE_AT_CAP_RADIANS_PER_SECOND = 144 / PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND;
 
 /**
- * Minimum radius for road intended to be run at the 100 m/s cap.
+ * Minimum radius for road intended to be run at the speed cap.
  *
- * `fraction = 0.12` means a sweeping curve demands an eighth of the available
- * steering, so the road is comfortable at the cap and leaves room to correct a
- * drift. 100 / (1.08 * 0.12) = 772 m.
+ * Re-derived for M1.1's 500 m/s experiment and its adaptive steering. At the
+ * cap the available yaw rate is 0.288 rad/s, so the tightest radius followable
+ * with the stick fully over is 1,736 m. Demanding a third of that authority --
+ * leaving two thirds to correct a drift -- gives
+ * `500 / (0.288 / 3) = 5,208 m`.
+ *
+ * Rounded UP, not to nearest: rounding down by half a metre makes the road
+ * fractionally tighter than the derivation allows, which is the wrong
+ * direction for a safety margin and failed the assertion that checks it.
+ *
+ * That is 6.7x M1's 772 m, and it is the price of the speed: road meant to be
+ * run at 500 m/s has to be nearly straight. Which is exactly why section 5
+ * asks for 30% long straightaways, and why the two requirements are the same
+ * requirement seen from different ends.
  */
-export const HIGH_SPEED_MINIMUM_RADIUS_METRES = Math.round(
-  followableRadiusMetres(100, YAW_RATE_AT_CAP_RADIANS_PER_SECOND, 0.12),
+export const HIGH_SPEED_MINIMUM_RADIUS_METRES = Math.ceil(
+  followableRadiusMetres(
+    PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+    YAW_RATE_AT_CAP_RADIANS_PER_SECOND,
+    1 / 3,
+  ),
 );
 
 /**
@@ -270,8 +341,70 @@ export const ABSOLUTE_MINIMUM_RADIUS_METRES = 12;
 // Formation selection
 // ---------------------------------------------------------------------------
 
-/** Formation weights per region density. Sums to 1 within each row. */
-const DENSITY_WEIGHTS: Record<RegionDensity, ReadonlyArray<readonly [FormationType, number]>> = {
+/**
+ * Category weights per region density.
+ *
+ * Tuned so the whole-route distribution lands on section 5's experimental
+ * target: 30% long straightaways, 25% rolling, 30% sweeping serpentine, 10%
+ * tight, 5% exceptional. The weights differ by region density so that an
+ * `open` region really is open and a `coiled` region really is tight, with the
+ * target met in aggregate rather than uniformly -- a route that was 30%
+ * straight *everywhere* would have no geography at all.
+ *
+ * `npm run report:terrain` measures the result; these numbers are the input to
+ * that measurement, not a claim about it.
+ */
+const CATEGORY_WEIGHTS: Record<
+  RegionDensity,
+  ReadonlyArray<readonly [FormationCategory, number]>
+> = {
+  open: [
+    ['straightaway', 0.46],
+    ['rolling', 0.3],
+    ['serpentine', 0.2],
+    ['tight', 0.02],
+    ['exceptional', 0.02],
+  ],
+  mixed: [
+    ['straightaway', 0.27],
+    ['rolling', 0.26],
+    ['serpentine', 0.33],
+    ['tight', 0.09],
+    ['exceptional', 0.05],
+  ],
+  coiled: [
+    ['straightaway', 0.12],
+    ['rolling', 0.17],
+    ['serpentine', 0.4],
+    ['tight', 0.23],
+    ['exceptional', 0.08],
+  ],
+};
+
+/** Type weights within a category. */
+const TYPE_WEIGHTS: Record<FormationCategory, ReadonlyArray<readonly [FormationType, number]>> = {
+  straightaway: [['straightaway', 1]],
+  rolling: [['rolling', 1]],
+  serpentine: [
+    ['sweeping', 0.55],
+    ['serpentine', 0.45],
+  ],
+  tight: [
+    ['coil', 0.5],
+    ['hairpins', 0.33],
+    ['coil-gate', 0.17],
+  ],
+  exceptional: [['vertical-stack', 1]],
+};
+
+/**
+ * The M1 formation weights, retained so the before/after distribution in
+ * `docs/milestones/M11.md` can be regenerated rather than quoted from memory.
+ */
+export const M1_DENSITY_WEIGHTS: Record<
+  RegionDensity,
+  ReadonlyArray<readonly [FormationType, number]>
+> = {
   // Long, legible, isolated road. This is what makes the pilgrimage feel like
   // a pilgrimage, and M1 section 9 explicitly asks for isolated stretches.
   open: [
@@ -305,19 +438,19 @@ const DENSITY_WEIGHTS: Record<RegionDensity, ReadonlyArray<readonly [FormationTy
   ],
 };
 
-function pickWeighted(
-  unit: number,
-  weights: ReadonlyArray<readonly [FormationType, number]>,
-): FormationType {
+function pickWeighted<T>(unit: number, weights: ReadonlyArray<readonly [T, number]>): T {
   let cumulative = 0;
-  for (const [type, weight] of weights) {
+  for (const [value, weight] of weights) {
     cumulative += weight;
     if (unit < cumulative) {
-      return type;
+      return value;
     }
   }
   const last = weights[weights.length - 1];
-  return last === undefined ? 'sweeping' : last[0];
+  if (last === undefined) {
+    throw new Error('pickWeighted: no weights');
+  }
+  return last[0];
 }
 
 export function cellIndexForStation(stationMetres: number): number {
@@ -354,7 +487,17 @@ export function formationForCell(
   const paramUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_PARAMS);
   const signUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_SIGN);
   const variantUnit = hashUnitScalar(worldSeedWord, cellIndex, PURPOSE_FORMATION_VARIANT);
-  const type = pickWeighted(typeUnit, DENSITY_WEIGHTS[region.density]);
+
+  // The CATEGORY comes from the stretch, so four consecutive cells share a
+  // character (section 5's "formation rhythm"); the TYPE varies within it, so
+  // the detail still changes cell by cell.
+  const stretchUnit = hashUnitScalar(
+    worldSeedWord,
+    stretchIndexForCell(cellIndex),
+    PURPOSE_STRETCH_CATEGORY,
+  );
+  const category = pickWeighted(stretchUnit, CATEGORY_WEIGHTS[region.density]);
+  const type = pickWeighted(typeUnit, TYPE_WEIGHTS[category]);
   const sign = signUnit < 0.5 ? -1 : 1;
 
   // Elevation drifts toward the macro region's band. The grade is small and
@@ -493,6 +636,62 @@ function buildFormation(options: {
         label: `reserved (near-straight, R=${Math.round(radius)} m)`,
       };
     }
+    case 'rolling': {
+      // Gently rolling terrain (M1.1 section 5): broad hills, shallow valleys
+      // and mild horizontal bends, all long and all gentle.
+      //
+      // Section 5 forbids "abrupt launch ramps, invisible collision
+      // discontinuities or unintended airborne states", and the constraint
+      // that matters is the rate of change of grade, not the grade itself. A
+      // crest throws the character off the road when the road's downward
+      // curvature exceeds what gravity can hold it to: the road falls away at
+      // `v^2 * d2y/ds2` and gravity pulls down at `g`, so staying in contact
+      // needs `v^2 * kappa_vertical <= g`. At the 500 m/s cap with
+      // g = 22 m/s^2 that is a vertical radius of at least
+      // `v^2 / g = 11,364 m`.
+      //
+      // `planGradeAt` ramps each primitive's grade over 60 m, so a grade
+      // change of `dg` has a vertical curvature of about `dg / 60`. Keeping
+      // that under `g / v^2` caps the grade change per primitive at
+      // `60 * 22 / 250,000 = 0.0053`. That is far too small to build a hill
+      // from, so rolling terrain instead uses LONG grade primitives whose
+      // transitions are stretched: the crest radius is what matters, and a
+      // 2 km grade segment changing by 4% has a vertical radius of 50 km.
+      const crestSafeGradeStep = 0.04;
+      const grade = crestSafeGradeStep * (0.4 + paramUnit * 0.6);
+      const bendRadius = HIGH_SPEED_MINIMUM_RADIUS_METRES * (1.2 + variantUnit * 2);
+      const hillMetres = 2_600 + variantUnit * 1_400;
+
+      // Up, over, down, and a mild bend in the middle: a hill with a view.
+      // The graded segments are FIXED. Their length is load-bearing: it sets
+      // the crest radius, and leaving them flexible let `fitPlanToLength`
+      // shrink a 2,600 m hill to 948 m to make the cell fit -- which sharpens
+      // exactly the crest this formation exists to keep gentle.
+      const plan = fitPlanToLength(
+        [
+          level(600),
+          fixedStraight(hillMetres, grade),
+          level(900),
+          arcOverLength(bendRadius, hillMetres * 0.8, sign, 0),
+          fixedStraight(hillMetres, -grade),
+          level(900),
+          arcOverLength(bendRadius, hillMetres * 0.8, -sign, 0),
+          level(600),
+        ],
+        length,
+      );
+      return {
+        ...base,
+        type,
+        radiusMetres: bendRadius,
+        repeats: 2,
+        proximity: null,
+        plan,
+        label: `rolling (hills of ${(grade * 100).toFixed(1)}% over ${Math.round(
+          hillMetres,
+        )} m, bends R=${Math.round(bendRadius)} m)`,
+      };
+    }
     case 'straightaway': {
       // A very long radius, so the road leans rather than running ruler
       // straight. Specified by LENGTH, not angle: at R = 31 km an angle of
@@ -528,8 +727,16 @@ function buildFormation(options: {
       // 7.1 radians: 30% of a 20 km cell is 6 km of arc, which at R = 840 m is
       // a loop and a bit, and the curve crossed itself. A sweep is a sweep
       // because of the angle it turns; the length follows from the radius.
-      const angle = 0.7 + paramUnit * 0.8;
+      // The angle is DERIVED from the radius, not hashed independently. With
+      // M1.1's 5,208 m minimum radius a 1.5 rad sweep is 7.8 km of arc, and
+      // two of them plus the opposed sweep's 1.3x radius came to 26.6 km
+      // inside a 20 km cell -- `fitPlanToLength` threw, which is what it is
+      // for. The two sweeps together occupy `R * theta * 2.3`, so the angle
+      // that fits is bounded by the cell.
       const secondRadius = radius * 1.3;
+      const availableForArcs = length - 1_400;
+      const maximumAngle = availableForArcs / (radius * 2.3);
+      const angle = maximumAngle * (0.45 + paramUnit * 0.5);
       const plan = fitPlanToLength(
         [
           level(400),

@@ -38,6 +38,8 @@ export interface HudInputs {
   readonly fixtureLabel: string | null;
   /** State of the generated route manifest (M1 section 12). */
   readonly manifestStatus: string;
+  /** The player's selected running-speed target; 0 means "use the maximum". */
+  readonly runTargetMetresPerSecond: number;
   /** The formation the player is currently on (M1 section 18). */
   readonly formationLabel: string;
   readonly spriteDiagnostics: DirectionalSpriteDiagnostics | null;
@@ -80,6 +82,7 @@ export class Hud {
       'localPosition',
       'routeCoordinates',
       'progression',
+      'runTarget',
       'jumping',
       'shortcuts',
       'geometry',
@@ -138,6 +141,15 @@ export class Hud {
       ).toFixed(1)} km/h   target ${targetSpeed.toFixed(1)} m/s = ${(targetSpeed * 3.6).toFixed(
         0,
       )} km/h   vert ${player.verticalSpeedMetresPerSecond.toFixed(2)} m/s`,
+    );
+    this.set(
+      'runTarget',
+      'speed target',
+      inputs.runTargetMetresPerSecond <= 0
+        ? `max earned (${inputs.simulation.state.progression.maxRunSpeedMetresPerSecond.toFixed(0)} m/s)   [ and ] adjust`
+        : `${inputs.runTargetMetresPerSecond.toFixed(0)} m/s of ${inputs.simulation.state.progression.maxRunSpeedMetresPerSecond.toFixed(
+            0,
+          )} m/s earned   [ and ] adjust`,
     );
     this.set('routePosition', 'route position', formatMetresAsKilometres(player.stationMetres, 6));
     this.set(

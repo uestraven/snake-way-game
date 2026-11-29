@@ -266,7 +266,7 @@ describe('the generated route keeps its distance accounting separate', () => {
     let pathMetres = 0;
 
     for (let i = 0; i < 1_200 && simulation.state.fallCount === 0; i += 1) {
-      const wasAirborne = !simulation.state.player.grounded;
+      const beganAirborne = !simulation.state.player.grounded;
       const experienceBefore = simulation.state.progression.experienceMetres;
       const movementBefore = simulation.state.distances.actualMovementMetres;
 
@@ -275,10 +275,14 @@ describe('the generated route keeps its distance accounting separate', () => {
 
       const gained = simulation.state.progression.experienceMetres - experienceBefore;
       pathMetres += simulation.state.distances.actualMovementMetres - movementBefore;
-      if (wasAirborne) {
+      // Only steps that begin AND end airborne can be attributed entirely to
+      // flight. A step that begins airborne and lands partway through earns
+      // grounded metres after the landing, legitimately -- experience accrues
+      // per substep, and this loop can only see whole steps.
+      if (beganAirborne && !simulation.state.player.grounded) {
         airborneSteps += 1;
         experienceWhileAirborne += gained;
-      } else {
+      } else if (!beganAirborne) {
         groundedSteps += 1;
       }
     }

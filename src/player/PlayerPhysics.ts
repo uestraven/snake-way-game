@@ -123,6 +123,59 @@ export function effectiveRunSpeed(state: GameState, movement: MovementConfig): n
   return progressed > 0 ? progressed : movement.runSpeedMetresPerSecond;
 }
 
+/**
+ * Highest speed the player has EARNED. The ceiling on their selection.
+ */
+export function earnedRunSpeed(state: GameState, movement: MovementConfig): number {
+  return effectiveRunSpeed(state, movement);
+}
+
+/**
+ * The running speed the player has selected, bounded by what they have earned.
+ *
+ * M1.1 section 9. The target is a request; progression is the limit. Nothing
+ * here chooses a speed for the player -- in particular there is no selection
+ * of a "safe" speed from the road's curvature, which the brief forbids and
+ * which would be automatic driving by another name.
+ */
+export function selectedRunSpeed(state: GameState, movement: MovementConfig): number {
+  const earned = earnedRunSpeed(state, movement);
+  const selected = state.player.runTargetMetresPerSecond;
+  if (selected <= 0) {
+    return earned;
+  }
+  return Math.min(earned, Math.max(movement.walkSpeedMetresPerSecond, selected));
+}
+
+/**
+ * Applies a target adjustment, clamped to what the player has earned.
+ *
+ * Edge-triggered: `runTargetDelta` counts control events, so holding the key
+ * does not ramp the target.
+ */
+export function applyRunTargetDelta(
+  state: GameState,
+  movement: MovementConfig,
+  delta: number,
+): void {
+  if (delta === 0) {
+    return;
+  }
+  const earned = earnedRunSpeed(state, movement);
+  const step = Math.max(1, movement.runTargetStepMetresPerSecond);
+  // An unset target starts from what the player has EARNED, so the first
+  // press of "slower" steps down from their maximum rather than up from the
+  // base speed.
+  const current =
+    state.player.runTargetMetresPerSecond > 0 ? state.player.runTargetMetresPerSecond : earned;
+  // Snap to the step grid so repeated notches land on round numbers.
+  const raw = Math.round((current + delta * step) / step) * step;
+  state.player.runTargetMetresPerSecond = Math.min(
+    earned,
+    Math.max(movement.walkSpeedMetresPerSecond, raw),
+  );
+}
+
 /** Target speed implied by the intent, signed. */
 export function targetSpeedFor(
   intent: MovementIntent,
@@ -166,11 +219,65 @@ export function stoppingDistanceMetres(
 }
 
 /** Maximum yaw rate available at a given speed, radians per second. */
+/**
+ * Steering sensitivity at a speed, as a fraction of full authority.
+ *
+ * Derived, not tabulated. M1.1 section 8 offers an illustrative curve and says
+ * not to adopt it blindly; working out what that curve means gives the model:
+ *
+ *  - **Above 100 m/s** the brief's own numbers have a constant product of
+ *    sensitivity and speed (0.6 x 100 = 0.3 x 200 = 0.12 x 500 = 60), which is
+ *    constant maximum LATERAL ACCELERATION. That is the right invariant: a
+ *    given stick deflection swerves the character equally hard at any speed,
+ *    which is what makes high speed predictable instead of twitchy. At the
+ *    configured 144 m/s^2 the derived curve reproduces the brief's table
+ *    exactly from 100 m/s to 500 m/s.
+ *  - **Below 30 m/s** authority is full: at walking and early running speeds
+ *    there is nothing to protect the player from.
+ *  - **Between them** a linear taper from 100% to 60%, which is what the
+ *    brief's 80% at 60 m/s describes (the linear value is 82.9%).
+ *
+ * The two meet continuously at 100 m/s, where both give 60%.
+ *
+ * It is also a fix for a latent defect. The old `fixedAuthority` model scaled
+ * authority by `speed / runSpeed`, so raising the speed cap changed the feel
+ * at every speed below it: with a 500 m/s cap, running at 100 m/s would have
+ * had 89% authority instead of 60%, and the same road would steer differently
+ * purely because the player had earned a higher maximum. Sensitivity now
+ * depends on the ACTUAL speed and nothing else.
+ */
+export function steeringSensitivityAt(speed: number, movement: MovementConfig): number {
+  const v = Math.abs(speed);
+  const full = movement.steeringFullAuthoritySpeedMetresPerSecond;
+  const taperEnd = movement.steeringTaperEndSpeedMetresPerSecond;
+  const endFraction = movement.steeringTaperEndFraction;
+
+  if (v <= full) {
+    return 1;
+  }
+  if (v < taperEnd) {
+    const t = (v - full) / Math.max(1e-6, taperEnd - full);
+    return 1 + (endFraction - 1) * t;
+  }
+  // Constant lateral acceleration: omega = a / v, expressed as a fraction of
+  // full authority.
+  const omega =
+    movement.lateralAccelerationBudgetMetresPerSecondSquared / Math.max(MIN_STEERING_SPEED, v);
+  return Math.min(endFraction, omega / Math.max(1e-6, movement.steeringRadiansPerSecond));
+}
+
 export function maxYawRateRadiansPerSecond(
   speed: number,
   movement: MovementConfig,
   runSpeed: number,
 ): number {
+  if (movement.steeringModel === 'adaptive') {
+    return (
+      movement.steeringRadiansPerSecond *
+      steeringSensitivityAt(speed, movement) *
+      Math.max(0.05, movement.playerSteeringSensitivity)
+    );
+  }
   if (movement.steeringModel === 'lateralAcceleration') {
     const fromLateral =
       movement.lateralAccelerationLimitMetresPerSecondSquared /
@@ -624,7 +731,8 @@ export function stepPlayer(
 ): PhysicsStepResult {
   const player = state.player;
   const movement = config.movement;
-  const runSpeed = effectiveRunSpeed(state, movement);
+  applyRunTargetDelta(state, movement, intent.runTargetDelta);
+  const runSpeed = selectedRunSpeed(state, movement);
 
   // Re-arm the jump as soon as the input is released.
   if (!intent.wantsJump) {

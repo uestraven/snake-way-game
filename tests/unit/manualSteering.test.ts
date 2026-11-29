@@ -26,6 +26,12 @@ import { describe, expect, it } from 'vitest';
 import { PerspectiveCamera } from 'three';
 import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
+import { hashSeedString } from '../../src/core/Rng.js';
+import {
+  formationForCell,
+  FORMATION_CATEGORY,
+  FORMATION_CELL_LENGTH_METRES,
+} from '../../src/world/Formations.js';
 import { ENTRANCE_RESERVATION_LENGTH_METRES } from '../../src/world/MacroRoute.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
@@ -307,8 +313,23 @@ describe('manual steering across chunk boundaries', () => {
     // the road for minutes -- which is the reservation working, not the
     // no-magnetism rule failing. Testing it at station 0 would assert that the
     // entrance is dangerous, which is the opposite of what it is for.
-    const simulation = new Simulation(DEFAULT_WORLD_SEED, cloneConfig(DEFAULT_CONFIG));
-    simulation.devJumpToStation(ENTRANCE_RESERVATION_LENGTH_METRES + 40_000);
+    // Started at a TIGHT formation, found by search. M1.1's geometry is much
+    // straighter where it is meant to be fast -- the high-speed radius went
+    // from 772 m to 5,208 m -- so an arbitrary station past the entrance can
+    // now be held for minutes without steering, which would make this test
+    // assert nothing.
+    const config = cloneConfig(DEFAULT_CONFIG);
+    const seedWord = hashSeedString(DEFAULT_WORLD_SEED);
+    let tightStation = ENTRANCE_RESERVATION_LENGTH_METRES + 40_000;
+    for (let cell = 2; cell < 600; cell += 1) {
+      const formation = formationForCell(seedWord, cell, config.route);
+      if (FORMATION_CATEGORY[formation.type] === 'tight') {
+        tightStation = formation.startStationMetres + FORMATION_CELL_LENGTH_METRES * 0.5;
+        break;
+      }
+    }
+    const simulation = new Simulation(DEFAULT_WORLD_SEED, config);
+    simulation.devJumpToStation(tightStation);
     let airborneOrReset = false;
     for (let i = 0; i < 6000 && !airborneOrReset; i += 1) {
       simulation.setInput(held({ forward: true, run: true }));

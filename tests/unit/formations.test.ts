@@ -11,12 +11,19 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
+import {
+  DEFAULT_CONFIG,
+  DEFAULT_WORLD_SEED,
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+} from '../../src/config/GameConfig.js';
 import { hashSeedString } from '../../src/core/Rng.js';
 import { maxYawRateRadiansPerSecond } from '../../src/player/PlayerPhysics.js';
 import {
   ABSOLUTE_MINIMUM_RADIUS_METRES,
   cellIndexForStation,
+  FORMATION_CATEGORY,
+  STRETCH_CELLS,
+  type FormationCategory,
   curvatureAtStation,
   formationForCell,
   FORMATION_CELL_LENGTH_METRES,
@@ -304,19 +311,27 @@ describe('switchback geometry', () => {
   });
 });
 
-describe('geometry calibrated to the 100 m/s cap', () => {
+describe('geometry calibrated to the speed cap', () => {
   it('derives the high-speed radius from the same steering model the player uses', () => {
     // `Formations` duplicates the yaw-rate formula to avoid depending on the
     // player module (the dependency arrow points rendering -> world, and world
     // must not reach into player). Asserting the two agree is what makes the
     // duplication safe.
-    const fromPlayer = maxYawRateRadiansPerSecond(100, DEFAULT_CONFIG.movement, 100);
+    const fromPlayer = maxYawRateRadiansPerSecond(
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+      DEFAULT_CONFIG.movement,
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+    );
     expect(YAW_RATE_AT_CAP_RADIANS_PER_SECOND).toBeCloseTo(fromPlayer, 9);
   });
 
   it('makes high-speed road followable with authority to spare', () => {
-    const requiredYawRate = 100 / HIGH_SPEED_MINIMUM_RADIUS_METRES;
-    expect(requiredYawRate).toBeLessThan(YAW_RATE_AT_CAP_RADIANS_PER_SECOND * 0.15);
+    // A third of the available authority at the cap, leaving two thirds to
+    // correct a drift. That fraction is the derivation of
+    // HIGH_SPEED_MINIMUM_RADIUS_METRES, so this asserts the two agree.
+    const requiredYawRate =
+      PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND / HIGH_SPEED_MINIMUM_RADIUS_METRES;
+    expect(requiredYawRate).toBeLessThanOrEqual(YAW_RATE_AT_CAP_RADIANS_PER_SECOND / 3 + 1e-6);
   });
 
   it('makes the tightest hairpin unfollowable at running speed, on purpose', () => {
@@ -423,5 +438,107 @@ describe('fitPlanToLength', () => {
       const plan = fitPlanToLength([arc(radius, angle)], Math.PI * radius * 2 + 400);
       expect(planNetYawRadians(plan)).toBeCloseTo(angle, 9);
     }
+  });
+});
+
+describe('M1.1 terrain distribution (section 5)', () => {
+  it('lands within two points of every target category share', () => {
+    // Section 5's experimental targets. Measured over all 50,000 cells, which
+    // is exact -- no chunk is built. Two points of slack, because the targets
+    // are reached by weighting hashed choices rather than by construction, and
+    // a tighter bound would be asserting the hash rather than the design.
+    const targets: ReadonlyArray<readonly [FormationCategory, number]> = [
+      ['straightaway', 0.3],
+      ['rolling', 0.25],
+      ['serpentine', 0.3],
+      ['tight', 0.1],
+      ['exceptional', 0.05],
+    ];
+    const cellCount = 50_000;
+    const counts = new Map<FormationCategory, number>();
+    for (let cell = 0; cell < cellCount; cell += 1) {
+      const category = FORMATION_CATEGORY[formationForCell(seedWord, cell, route).type];
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+    for (const [category, target] of targets) {
+      const share = (counts.get(category) ?? 0) / cellCount;
+      expect(Math.abs(share - target), `${category} share ${share.toFixed(3)}`).toBeLessThan(0.02);
+    }
+  });
+
+  it('keeps a category for several cells at a time, not a few seconds', () => {
+    // Section 5: "Avoid alternating terrain types every few seconds." The
+    // stretch layer fixes a category for four cells (80 km), so the median run
+    // must be at least that.
+    let runs = 0;
+    let current: FormationCategory | null = null;
+    let runLength = 0;
+    const lengths: number[] = [];
+    for (let cell = 0; cell < 4_000; cell += 1) {
+      const category = FORMATION_CATEGORY[formationForCell(seedWord, cell, route).type];
+      if (category === current) {
+        runLength += 1;
+      } else {
+        if (current !== null) {
+          lengths.push(runLength);
+          runs += 1;
+        }
+        current = category;
+        runLength = 1;
+      }
+    }
+    lengths.sort((a, b) => a - b);
+    const median = lengths[Math.floor(lengths.length / 2)] ?? 0;
+    expect(runs).toBeGreaterThan(50);
+    expect(median).toBeGreaterThanOrEqual(STRETCH_CELLS);
+  });
+
+  it('gives rolling terrain gentle grades and no launch ramps', () => {
+    // Section 5 forbids "abrupt launch ramps". The binding quantity is the
+    // rate of change of grade: a crest throws the character off when the road
+    // falls away faster than gravity holds it, which needs a vertical radius
+    // below `v^2 / g`. At the cap that is 500^2 / 22 = 11,364 m, and the
+    // transition ramp is 60 m, so the grade step must stay under
+    // `60 * 22 / 500^2 = 0.0053`... which is unbuildable. Rolling terrain
+    // therefore uses LONG grade primitives: the assertion is that each one is
+    // long enough that its crest radius is safe.
+    let checked = 0;
+    for (let cell = 2; cell < 2_000 && checked < 20; cell += 1) {
+      const formation = formationForCell(seedWord, cell, route);
+      if (formation.type !== 'rolling') {
+        continue;
+      }
+      checked += 1;
+      for (const primitive of formation.plan.primitives) {
+        if (primitive.grade === 0) {
+          continue;
+        }
+        expect(Math.abs(primitive.grade)).toBeLessThanOrEqual(
+          DEFAULT_CONFIG.route.maximumGrade + 1e-9,
+        );
+        // Long enough that the grade is reached gradually.
+        expect(primitive.lengthMetres).toBeGreaterThan(1_000);
+      }
+    }
+    expect(checked).toBeGreaterThan(5);
+  });
+
+  it('puts most of the route at a radius runnable at the speed cap', () => {
+    let runnable = 0;
+    const cells = 4_000;
+    for (let cell = 0; cell < cells; cell += 1) {
+      if (
+        formationForCell(seedWord, cell, route).radiusMetres >= HIGH_SPEED_MINIMUM_RADIUS_METRES
+      ) {
+        runnable += 1;
+      }
+    }
+    // Measured at 72%. The bound is loose because the exact share is a
+    // consequence of the category weights, not a design target in itself --
+    // what matters is that a majority of the road supports the cap and a
+    // minority deliberately does not.
+    const share = runnable / cells;
+    expect(share).toBeGreaterThan(0.5);
+    expect(share).toBeLessThan(0.95);
   });
 });

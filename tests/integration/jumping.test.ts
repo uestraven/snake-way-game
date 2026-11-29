@@ -360,13 +360,20 @@ describe('cross-section landing', () => {
       held({ forward: true, run: true }),
       (s) => s.state.player.stationMetres > 480,
     );
-    // Walk off the LEFT edge, where S3 lies 18 m below. A fall, not a jump,
+    // STEP off the left edge, where S3 lies 18 m below. A fall, not a jump,
     // must also resolve spatially.
-    stepUntil(
-      simulation,
-      held({ forward: true, run: true, steerLeft: true }),
-      (s) => !s.state.player.grounded,
-    );
+    //
+    // The character is PLACED at the edge with a slight leftward heading
+    // rather than steered there with held keys. This test is about how a
+    // landing resolves, not about steering authority, and driving it with keys
+    // made it hostage to the latter: M1.1's adaptive steering gives full
+    // authority at 30 m/s (2.4 rad/s) where the old model gave 1.08, so
+    // holding left stopped meaning "step off the edge" and started meaning
+    // "leap off sideways" -- the character crossed S3's width before it had
+    // descended the 18 m. Placing it states the intent directly.
+    simulation.state.player.lateralMetres = -5.4;
+    simulation.state.player.headingOffsetRadians = 0.43;
+    stepUntil(simulation, held({ forward: true, run: true }), (s) => !s.state.player.grounded);
     stepUntil(simulation, held({}), (s) => s.state.player.grounded || s.resetCount > 0);
 
     expect(simulation.resetCount).toBe(0);
@@ -385,11 +392,12 @@ describe('cross-section landing', () => {
       held({ forward: true, run: true }),
       (s) => s.state.player.stationMetres > 480,
     );
-    stepUntil(
-      simulation,
-      held({ forward: true, run: true, steerLeft: true }),
-      (s) => !s.state.player.grounded,
-    );
+    // Placed and aimed, for the same reason as the test above: this asserts
+    // how a landing RESOLVES, and steering it into position made it depend on
+    // how much authority the steering model happens to give at 30 m/s.
+    simulation.state.player.lateralMetres = -5.4;
+    simulation.state.player.headingOffsetRadians = 0.43;
+    stepUntil(simulation, held({ forward: true, run: true }), (s) => !s.state.player.grounded);
     stepUntil(simulation, held({}), (s) => s.state.player.grounded || s.resetCount > 0);
 
     expect(simulation.state.player.sectionIndex).toBe(3);
@@ -403,9 +411,11 @@ describe('cross-section landing', () => {
       held({ forward: true, run: true }),
       (s) => s.state.player.stationMetres > 320,
     );
-    // Aim hard at S6, 300 m away, which is unreachable by design.
-    stepFor(simulation, held({ forward: true, run: true, steerRight: true }), 40);
-    simulation.setInput(held({ forward: true, run: true, steerRight: true, jump: true }));
+    // Aim at S6, 300 m away, which is unreachable by design. The heading is
+    // SET rather than steered into, so the test does not depend on how much
+    // steering authority the current model gives at this speed.
+    simulation.state.player.headingOffsetRadians = -Math.PI / 2;
+    simulation.setInput(held({ forward: true, run: true, jump: true }));
     simulation.step(FIXED_STEP);
 
     stepUntil(simulation, held({}), (s) => s.resetCount > 0);

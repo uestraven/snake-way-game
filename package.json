@@ -34,7 +34,9 @@
     "report:jumps": "node scripts/run.mjs scripts/jump-capability.ts",
     "build:manifest": "node --max-old-space-size=8192 scripts/run.mjs scripts/build-manifest.ts",
     "validate:route": "node scripts/run.mjs scripts/validate-route.ts",
-    "report:collision": "node scripts/run.mjs scripts/collision-probe.ts"
+    "report:collision": "node scripts/run.mjs scripts/collision-probe.ts",
+    "report:terrain": "node scripts/run.mjs scripts/terrain-report.ts",
+    "report:performance": "node scripts/run.mjs scripts/performance-profile.ts"
   },
   "dependencies": {
     "three": "0.187.0"

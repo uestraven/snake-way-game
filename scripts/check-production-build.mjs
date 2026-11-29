@@ -52,6 +52,9 @@ const FORBIDDEN = [
   // M1.1 developer-only diagnostic and test infrastructure.
   'authored slope',
   'competent automated driver',
+  'princess-snake-palace-placeholder',
+  "Princess Snake's palace branch",
+  'Princess Snake Palace',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */
