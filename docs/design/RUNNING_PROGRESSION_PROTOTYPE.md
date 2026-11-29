@@ -237,3 +237,95 @@ suspension, standing, strafing, walking, or running backward. M1's developer
 navigation (`devJumpToStation`, the formation jump buttons) does not call the
 integrator, so section 18's requirement that developer navigation not affect
 lifetime statistics holds by construction.
+
+---
+
+## 7. M1.1: the anchored curve (section 10)
+
+### Why the M1 curve was replaced
+
+M1's power curve reached its 100 m/s cap after about **2,200 km of a
+1,000,000 km journey**. The owner's assessment is correct and blunt: *"This is
+too early for a game containing one million kilometers of road."* 99.8% of the
+pilgrimage had nothing further to earn.
+
+### The curve
+
+The brief supplies eleven anchors, and they are the specification:
+
+| Lifetime running distance | Maximum running speed |
+| ---: | ---: |
+| 0 km | 30 m/s |
+| 100 km | 50 m/s |
+| 1,000 km | 75 m/s |
+| 5,000 km | 100 m/s |
+| 25,000 km | 150 m/s |
+| 50,000 km | 200 m/s |
+| 100,000 km | 250 m/s |
+| 250,000 km | 350 m/s |
+| 500,000 km | 425 m/s |
+| 750,000 km | 475 m/s |
+| 1,000,000 km | 500 m/s |
+
+Interpolation is **piecewise linear in distance**, monotonic and continuous,
+with slope changes only at the anchors — which is what an anchor is. The curve
+passes through every anchor exactly, asserted.
+
+### The log-interpolation mistake
+
+The first implementation interpolated linearly in `log(1 + distance)`,
+reasoning that anchors spanning three orders of magnitude needed log spacing to
+keep improvement perceptible at every scale. That reasoning is sound in the
+middle of the range and catastrophic at the start: **`log1p` has infinite slope
+at zero**, so the 0–100 km interval delivered most of its 30 → 50 m/s gain
+almost immediately. Measured: **120 metres of running granted 38.1 m/s**.
+
+It was caught by a test that had nothing to do with progression — one
+asserting that a jump's horizontal velocity equals the grounded speed at
+takeoff. The target speed had moved underneath it between steps.
+
+The anchors are already spaced logarithmically, so piecewise-linear
+interpolation between them keeps improvement perceptible without the
+pathology.
+
+### Estimated journey duration
+
+Travel time depends on the speed actually held, which depends on terrain, so
+these are bounds rather than predictions:
+
+| Assumption | Active travel time |
+| --- | --- |
+| **Always at the earned maximum, following the curve** | **781 hours** |
+| Always at 100 m/s (M1's cap) | 2,778 hours |
+| Always at 500 m/s (only earned at the very end) | 556 hours |
+| Always at the initial 30 m/s | 9,259 hours |
+
+The 781 hours is the integral of `dd / v(d)` over the curve, computed rather
+than estimated — an earlier draft of this table guessed "about 1,500 hours",
+which was wrong by nearly a factor of two.
+
+So the anchored curve takes M1's 2,778 hours down to **781 hours** if the
+player always runs at their maximum. That is a large change and the owner
+should see it as one: it is 28% of M1's figure, and M1's figure was itself
+accepted as a deliberate design choice (ADR-0012). The curve is faster because
+it grants speed much earlier — 100 m/s at 5,000 km, where M1's curve took
+2,200 km to reach 100 and then stopped.
+
+Two caveats that make 781 an optimistic floor rather than a prediction:
+
+- it assumes the player holds their maximum continuously, and the measured
+  reality is that high speeds are only sustainable on suitable terrain. A
+  500 m/s run through tight terrain falls (see `HIGH_SPEED_MOVEMENT.md` §0);
+- it ignores every fall. R07 resets the journey to kilometre zero, so a real
+  playthrough is the sum of many attempts.
+
+**This is the number to look at if 781 hours is not the intended scale.** The
+anchors are a single table in `GameConfig.ts`.
+
+### What is still open
+
+| # | Decision | Needed |
+| --- | --- | --- |
+| P9 | Is the anchored curve's shape right? It is the brief's proposal, measured and implemented, not a validated balance. | Direction after playing |
+| P10 | Experience is earned per route metre while running, so a player who takes shortcuts earns less. Deliberate (ADR-0009), but the interaction with the 500 m/s cap has not been examined. | Direction |
+| P11 | What progression means once the cap is reached at the route's end — i.e. nothing after the last anchor. | Direction |

@@ -1,12 +1,143 @@
 # High-Speed Movement
 
-**Milestone:** M0.1
-**Status:** feasibility extension complete; human validation pending
+**Milestone:** M0.1, extended by M1.1 (§0 below)
+**Status:** M1.1's steering model is implemented; the 500 m/s ceiling is
+**experimental and awaiting the owner's validation**
 **Scope:** what changes about movement, collision, geometry and the camera when
 the character travels between 40 km/h and 100,000 km/h.
 
 Companion documents: `WORLD_SCALE_FEASIBILITY.md` (why these speeds are on the
-table at all), `docs/milestones/M01.md` (acceptance, defects, limitations).
+table at all), `docs/milestones/M11.md` (acceptance, defects, limitations).
+
+---
+
+## 0. M1.1: adaptive steering, and why the speed ceiling moved
+
+### What the owner found
+
+> *"The owner successfully reached speeds of approximately 500 m/s using
+> developer tools. Movement at 500 m/s remained reasonably controllable on
+> straightaways. Reducing steering sensitivity substantially improved
+> high-speed control."*
+
+That last sentence is the whole finding. M1 had capped normal gameplay at
+100 m/s because the owner reported movement becoming unpredictable above it.
+The unpredictability was not the speed; it was the **steering authority not
+falling off with the speed**.
+
+### The model, derived
+
+M1.1 §8 offers an illustrative sensitivity curve and says explicitly not to
+adopt it blindly. Working out what it means:
+
+| Speed | Brief's sensitivity | × speed |
+| --- | --- | --- |
+| 100 m/s | 60% | 60 |
+| 200 m/s | 30% | 60 |
+| 300 m/s | 20% | 60 |
+| 400 m/s | 15% | 60 |
+| 500 m/s | 12% | 60 |
+
+The product is **constant**. Sensitivity × speed is proportional to
+`yaw rate × speed`, which is lateral acceleration — so the brief's curve is
+*constant maximum lateral acceleration*, and at a 2.4 rad/s full authority the
+constant is **144 m/s², about 14.7 g**.
+
+That is the right invariant to hold, and it is why the curve works: a given
+stick deflection swerves the character equally hard at any speed. The
+character's response to the control stops depending on how fast it is going,
+which is precisely what "predictable" means.
+
+So the implemented model is:
+
+```
+sensitivity(v) = 1                                        v ≤ 30 m/s
+                 linear taper 1 → 0.6                      30 < v < 100
+                 lateralBudget / (v × fullAuthority)       v ≥ 100
+```
+
+The two regimes meet continuously at 100 m/s, where both give 60%. Below
+30 m/s there is nothing to protect the player from. Between 30 and 100 the
+taper is linear, which is what the brief's 80% at 60 m/s describes (the linear
+value is 82.9%).
+
+### A latent defect this also fixed
+
+The M0 model computed authority as a fraction of the **configured run speed**:
+
+```
+speedFraction = |speed| / runSpeed
+authority     = 1 + (authorityAtRunSpeed − 1) × speedFraction
+```
+
+So authority depended on the ratio of the current speed to the *maximum*, not
+on the speed. Raising the cap from 100 to 500 m/s would have made running at
+100 m/s feel 48% twitchier than before — the same road, the same speed,
+different handling, purely because the player had earned a higher maximum.
+Nobody had noticed because the cap had never moved. Sensitivity now depends on
+the actual speed and nothing else, which is asserted directly.
+
+### What the steering costs the road
+
+Authority at the cap is `144 / 500 = 0.288 rad/s`, six times less than M1's
+1.08 rad/s at a 100 m/s cap. The radius the character can hold follows:
+
+| Speed | Yaw rate | Tightest radius, full stick | With a 3× margin |
+| --- | --- | --- | --- |
+| 30 m/s | 2.400 rad/s | 13 m | 38 m |
+| 100 m/s | 1.440 rad/s | 69 m | 208 m |
+| 300 m/s | 0.480 rad/s | 625 m | 1,875 m |
+| **500 m/s** | **0.288 rad/s** | **1,736 m** | **5,208 m** |
+
+That last row is the generator's `HIGH_SPEED_MINIMUM_RADIUS_METRES`. **The
+steering derivation and §5's terrain requirement are the same requirement seen
+from two ends**: 500 m/s is only usable on road that is nearly straight, which
+is why §5 asks for 30% long straightaways.
+
+### Measured outcome
+
+`npm run report:performance`:
+
+| Condition | Result |
+| --- | --- |
+| 500 m/s on a straightaway, 60 s | **23.2 km travelled, no falls** |
+| 500 m/s in tight terrain, 60 s | **falls** |
+| 100 m/s in tight terrain, 60 s | fine |
+
+That is §7's stated intent — "fast movement on suitable stretches and slower
+controlled movement on difficult stretches" — observed rather than asserted.
+It is also why §9's adjustable speed target exists: without it, a player with
+a 500 m/s maximum would arrive at a hairpin at 500 m/s every time.
+
+### D-18: the speed target lost presses, and sometimes doubled them
+
+Found by this milestone's own browser tests, in §9's new control.
+
+`Simulation.setInput` stored the target delta on the movement intent. The
+intent is overwritten every frame, but the number of FIXED STEPS a frame runs
+is zero, one or several -- so a notch pressed during a frame too short to run a
+step was dropped, and one pressed during a frame that ran two steps was applied
+twice. Under software rendering, where frames are long and simulated time is
+discarded, 14 presses produced 8 notches.
+
+The fix is a one-line distinction that is worth stating as a rule: **held input
+is state and may be overwritten each frame; a control event is a count and must
+be accumulated until a step consumes it.** The simulation now accumulates the
+delta and consumes it in exactly one step. `tests/unit/adaptiveSteering.test.ts`
+asserts all three cases -- no step, several steps, two frames with no step
+between them.
+
+### What is NOT settled
+
+- **500 m/s is experimental.** It requires the owner's validation of the
+  revised controls. It is not an approved cap.
+- A 600-second run at the cap crossing straightaway → serpentine → tight
+  terrain **fell five times**. The speed is sustainable on the terrain it is
+  for and not on the rest, and no amount of steering tuning changes that —
+  it is the geometry.
+- The sensitivity curve's taper below 100 m/s is linear because the brief's
+  numbers suggest it, not because anything derives it. 14.7 g is likewise a
+  number read out of the brief's table rather than chosen from a principle.
 
 ---
 

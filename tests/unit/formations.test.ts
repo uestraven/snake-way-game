@@ -276,6 +276,14 @@ describe('switchback geometry', () => {
     expect(alternating / sameDirection).toBeGreaterThan(20);
   });
 
+  /**
+   * 20 seconds, not the default 5. This scans generated cells until it finds 8
+   * shortcut-bearing formations and then integrates each at 4 m resolution --
+   * 5,000 points per 20 km cell -- and runs a windowed closest-approach over
+   * them. It completes in well under a second on an idle machine; the raised
+   * budget is headroom for a loaded one, not an expectation. (It timed out at
+   * 5 s while a browser suite was running on the same host.)
+   */
   it('does not let a generated shortcut formation approach itself closer than its gap', () => {
     let checked = 0;
     for (let cell = 0; cell < 2_000 && checked < 8; cell += 1) {
@@ -291,8 +299,9 @@ describe('switchback geometry', () => {
       expect(approach).toBeGreaterThan(formation.proximity?.gapMetres ?? 0);
     }
     expect(checked).toBeGreaterThan(3);
-  });
+  }, 20_000);
 
+  // Same cost profile as the test above, and the same reason for the budget.
   it('keeps a tight formation out of jump range when it is not meant to be jumpable', () => {
     let checked = 0;
     for (let cell = 0; cell < 2_000 && checked < 8; cell += 1) {
@@ -308,7 +317,7 @@ describe('switchback geometry', () => {
       expect(shortcutTierForGap(gap)).toBeNull();
     }
     expect(checked).toBeGreaterThan(3);
-  });
+  }, 20_000);
 });
 
 describe('geometry calibrated to the speed cap', () => {

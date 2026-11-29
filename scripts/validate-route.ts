@@ -20,6 +20,7 @@ import { dirname, resolve } from 'node:path';
 import {
   DEFAULT_CONFIG,
   DEFAULT_WORLD_SEED,
+  PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
   ROUTE_LENGTH_METRES,
   WORLD_GENERATION_VERSION,
 } from '../src/config/GameConfig.js';
@@ -496,10 +497,21 @@ lines.push(
   `  yaw rate available at the cap     ${YAW_RATE_AT_CAP_RADIANS_PER_SECOND.toFixed(3)} rad/s`,
 );
 lines.push(
-  `  tightest radius followable there ${(100 / YAW_RATE_AT_CAP_RADIANS_PER_SECOND).toFixed(0)} m (with the stick fully over)`,
+  `  tightest radius followable there ${(
+    PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND / YAW_RATE_AT_CAP_RADIANS_PER_SECOND
+  ).toFixed(0)} m (with the stick fully over)`,
 );
 lines.push(
-  `  radius used for high-speed road   ${HIGH_SPEED_MINIMUM_RADIUS_METRES} m (12% of available authority)`,
+  // Expressed as the fraction of full-stick yaw rate the road actually asks
+  // for, which is the number that says how much margin the player has. The
+  // literal "12%" that stood here was computed against the old 100 m/s cap and
+  // did not move when the cap did.
+  `  radius used for high-speed road   ${HIGH_SPEED_MINIMUM_RADIUS_METRES} m, which asks for ${(
+    (PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND /
+      YAW_RATE_AT_CAP_RADIANS_PER_SECOND /
+      HIGH_SPEED_MINIMUM_RADIUS_METRES) *
+    100
+  ).toFixed(0)}% of the available yaw rate at the cap`,
 );
 lines.push('  tight formations deliberately demand a slowdown; hairpins at the 12 m floor');
 lines.push('  cannot be followed at running speed at all and must be walked or jumped.');

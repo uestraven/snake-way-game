@@ -1,6 +1,6 @@
 *** HISTORICAL RECORD — NOT THE CURRENT WORLD ***
 *** This describes world generation v1 with seed "snake-way-0003". The current
-*** build is v2 with seed "snake-way-0001" (M1 re-derived both). It is kept
+*** build is v3 with seed "snake-way-0006" (M1 and M1.1 each re-derived both). It is kept
 *** because it is the record of the M0.1 route self-intersection experiment, whose "~6 per 1,000 km" figure
 *** was an extrapolation from a 4,000 km sample. M1 measures the FULL route and
 *** finds zero, so this file is superseded as a measurement, and regenerating it against the current

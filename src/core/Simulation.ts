@@ -70,6 +70,8 @@ export class Simulation {
 
   private input: InputSnapshot = EMPTY_INPUT;
   private intent: MovementIntent = intentFromInput(EMPTY_INPUT);
+  /** Target notches pressed but not yet consumed by a fixed step. */
+  private pendingRunTargetDelta = 0;
   private previousPoseValue: RenderPose = ZERO_POSE;
   private currentPoseValue: RenderPose = ZERO_POSE;
   private lastRebaseEvent: RebaseEvent | null = null;
@@ -147,9 +149,20 @@ export class Simulation {
     };
   }
 
+  /**
+   * Latches the input for the fixed steps that follow.
+   *
+   * Held keys are state and can simply be overwritten each frame. The
+   * running-speed target delta cannot: it is an EVENT COUNT, and the number of
+   * fixed steps a frame runs is zero, one or several. Storing it on the intent
+   * would drop a notch pressed during a frame too short to run a step, and
+   * would apply it twice on a frame that ran two. So it accumulates here and
+   * `step` consumes it exactly once.
+   */
   setInput(snapshot: InputSnapshot): void {
     this.input = snapshot;
-    this.intent = intentFromInput(snapshot);
+    this.pendingRunTargetDelta += snapshot.runTargetDelta;
+    this.intent = { ...intentFromInput(snapshot), runTargetDelta: 0 };
   }
 
   get currentInput(): InputSnapshot {
@@ -166,10 +179,17 @@ export class Simulation {
       ? maxRunSpeedForExperience(this.state.progression.experienceMetres, progression)
       : 0;
 
+    // The accumulated target notches belong to this step and no other.
+    const intent =
+      this.pendingRunTargetDelta === 0
+        ? this.intent
+        : { ...this.intent, runTargetDelta: this.pendingRunTargetDelta };
+    this.pendingRunTargetDelta = 0;
+
     const result = stepPlayer(
       this.state,
       this.physicsWorld(),
-      this.intent,
+      intent,
       this.config,
       fixedDeltaSeconds,
     );

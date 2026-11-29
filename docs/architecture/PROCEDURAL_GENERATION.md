@@ -1,10 +1,106 @@
 # Procedural Generation
 
-**Milestone:** M1
-**Status:** implemented
+**Milestone:** M1, extended by M1.1 (§0 below)
+**Status:** implemented; generation version 3
 **Scope:** how Snake Way is generated at three scales, why it is addressed the
 way it is, and the geometric claims the design rests on — including the ones
 that turned out to be false.
+
+---
+
+## 0. M1.1: terrain balance
+
+### What the owner asked for
+
+> *"Snake Way needs a better balance between straightaways, slightly hilly
+> stretches and serpentine formations."*
+
+M1 had eight formation types but no notion of terrain *character*, so the mix
+was whatever the type weights produced. M1.1 adds two layers above the
+formation and one new formation type.
+
+### Categories
+
+A **category** is what the road does — the radius it holds, the grade it
+carries, whether it folds back. §5 is explicit that a formation must not be
+called a straightaway "merely because its net heading change is zero", and
+that matters here: every formation is net-zero by construction (ADR-0010), so
+net heading change would classify the entire route as straight.
+
+| Category | Formation types | Target | Measured |
+| --- | --- | --- | --- |
+| straightaway | `straightaway`, `reserved` | 30% | **29.8%** |
+| rolling | `rolling` | 25% | **25.9%** |
+| serpentine | `sweeping`, `serpentine` | 30% | **30.5%** |
+| tight | `coil`, `hairpins`, `coil-gate` | 10% | **9.3%** |
+| exceptional | `vertical-stack` | 5% | **4.5%** |
+
+Measured over all 50,000 cells by `npm run report:terrain`. Within one point
+of every target.
+
+### Stretches: the rhythm layer
+
+§5 asks for "coherent stretches with natural transitions" and says not to
+alternate terrain every few seconds. A **stretch** is four consecutive cells
+(80 km) sharing a *category*, while the formation *type* still varies within
+it — so the road's character persists long enough to settle into and the
+detail still changes.
+
+Four fixed cells rather than a hashed variable length, for the reason cells are
+fixed (ADR-0010): a variable partition would have to be walked from zero.
+Coherence longer than one stretch comes free, because adjacent stretches often
+roll the same category — the measured median run is 4 cells, the 90th
+percentile 8 to 12, and the longest 36 cells (720 km).
+
+Category transitions come **every 111 km**: 3.7 minutes at 500 m/s, 18.6
+minutes at 100 m/s.
+
+### The `rolling` formation, and the crest constraint
+
+§5 forbids "abrupt launch ramps ... or unintended airborne states". The binding
+quantity is not the grade but the **rate of change of grade**. A crest throws
+the character off the road when the road falls away faster than gravity holds
+it down:
+
+```
+v² × κ_vertical ≤ g
+```
+
+At the 500 m/s cap with g = 22 m/s², that needs a vertical radius of at least
+`v²/g = 11,364 m`. Since `planGradeAt` ramps a grade over 60 m, a grade *step*
+of `dg` has a vertical curvature near `dg/60`, so the step would have to stay
+under `60 × 22 / 250,000 = 0.0053` — far too small to build a hill from.
+
+So rolling terrain uses **long** grade primitives rather than small steps: a
+2,600 m segment changing by 4% has a vertical radius of about 50 km, which is
+comfortably safe at any speed the game allows. The hill length is therefore
+load-bearing, and it is a `fixedStraight` — leaving it flexible let
+`fitPlanToLength` shrink a 2,600 m hill to 948 m to make the cell fit, which
+sharpens precisely the crest the formation exists to keep gentle.
+
+### Geometry recalibrated for the cap
+
+`HIGH_SPEED_MINIMUM_RADIUS_METRES` went from **772 m to 5,208 m**, derived from
+the adaptive steering authority at 500 m/s (0.288 rad/s) demanding a third of
+it. 72.3% of formations are at or above that radius.
+
+The sweeping formation's angle is now **derived from its radius** rather than
+hashed independently: at a 5,208 m minimum, a 1.5 rad sweep is 7.8 km of arc,
+and two of them came to 26.6 km inside a 20 km cell. `fitPlanToLength` threw,
+which is what it is for.
+
+### Measured distribution, before and after
+
+| | M1 | M1.1 |
+| --- | --- | --- |
+| straightaway cells | 23.2% | 29.7% |
+| rolling | — (did not exist) | 25.9% |
+| sweeping + serpentine | 43.3% | 30.5% |
+| coil + hairpins + coil-gate | 27.7% | 9.3% |
+| vertical-stack | 5.8% | 4.5% |
+
+The route is markedly more open, which is what a 500 m/s ceiling requires and
+what the owner asked for.
 
 ---
 

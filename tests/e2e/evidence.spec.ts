@@ -349,4 +349,65 @@ test.describe('visual evidence', () => {
     await page.waitForTimeout(300);
     await shoot(page, '36-switchback-from-the-road');
   });
+
+  /** M1.1: the new terrain, the speed controls and the palace. */
+  test('captures the M1.1 terrain, controls and landmark', async ({ page }) => {
+    // Accelerating to the 500 m/s ceiling is 31 seconds of simulated time at
+    // the fixed 16 m/s^2, and software rendering makes a simulated second cost
+    // several wall seconds.
+    test.setTimeout(240_000);
+    await page.goto('/');
+    await waitForBoot(page);
+    await page.keyboard.press('F1');
+    await expect(page.getByTestId('dev-panel')).toBeVisible();
+
+    // The new rolling terrain, which is what the owner asked for.
+    await page.getByTestId('dev-goto-rolling').click();
+    await page.waitForTimeout(800);
+    await shoot(page, '37-m11-rolling-terrain');
+
+    // A straightaway, which is what 500 m/s is for.
+    await page.getByTestId('dev-goto-straightaway').click();
+    await page.waitForTimeout(800);
+    await shoot(page, '38-m11-straightaway');
+
+    // Running at the experimental cap on it.
+    await page.getByTestId('dev-speed-500').click();
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 400,
+      undefined,
+      { timeout: 200_000 },
+    );
+    await shoot(page, '39-m11-500-metres-per-second');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+
+    // The speed target lowered, which is how a curve is taken.
+    for (let i = 0; i < 14; i += 1) {
+      await page.keyboard.press('BracketLeft');
+    }
+    // The notches are applied by fixed steps, not by the key events, so this
+    // waits for the target to settle rather than for the clock.
+    await page.waitForFunction(
+      () => {
+        const value = window.__snakeWay?.snapshot().runTargetMetresPerSecond ?? 0;
+        return value > 0 && value < 200;
+      },
+      undefined,
+      { timeout: 20_000 },
+    );
+    await shoot(page, '40-m11-speed-target-lowered');
+
+    // Princess Snake, seen from the road at the reserved station.
+    await page.getByTestId('dev-goto-palace-site').click();
+    await page.waitForTimeout(900);
+    await shoot(page, '41-m11-palace-from-the-road');
+
+    // And the navigable branch.
+    await page.getByTestId('dev-world-palace').click();
+    await page.waitForTimeout(900);
+    await shoot(page, '42-m11-palace-branch');
+  });
 });

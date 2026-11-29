@@ -39,6 +39,46 @@ const route = DEFAULT_CONFIG.route;
 const seedWord = hashSeedString(DEFAULT_WORLD_SEED);
 const cellCount = Math.ceil(ROUTE_LENGTH_METRES / FORMATION_CELL_LENGTH_METRES);
 
+/**
+ * M1's formation weights, retained so the before/after is computed rather than
+ * remembered (commit b925f44, `DENSITY_WEIGHTS`).
+ *
+ * This produces the EXPECTED distribution of M1's weights against the current
+ * region layout. It is not a re-run of M1's generator: M1 used a different
+ * seed and generation version, so its per-cell draws cannot be reproduced
+ * without reverting the generator. The expected shares are what the weights
+ * were chosen to deliver, which is the right thing to compare a target
+ * against.
+ */
+const M1_DENSITY_WEIGHTS: Record<string, ReadonlyArray<readonly [FormationType, number]>> = {
+  open: [
+    ['straightaway', 0.44],
+    ['sweeping', 0.36],
+    ['serpentine', 0.12],
+    ['coil', 0.05],
+    ['vertical-stack', 0.02],
+    ['hairpins', 0.01],
+  ],
+  mixed: [
+    ['straightaway', 0.2],
+    ['sweeping', 0.26],
+    ['serpentine', 0.2],
+    ['coil', 0.16],
+    ['vertical-stack', 0.06],
+    ['hairpins', 0.08],
+    ['coil-gate', 0.04],
+  ],
+  coiled: [
+    ['straightaway', 0.05],
+    ['sweeping', 0.11],
+    ['serpentine', 0.24],
+    ['coil', 0.28],
+    ['vertical-stack', 0.1],
+    ['hairpins', 0.14],
+    ['coil-gate', 0.08],
+  ],
+};
+
 /** Section 5's experimental targets, by total route length. */
 const TARGETS: Readonly<Record<FormationCategory, number>> = {
   straightaway: 0.3,
@@ -157,6 +197,51 @@ lines.push(
     )
     .join(', ')}`,
 );
+lines.push('');
+
+// ---- before/after against M1 -------------------------------------------------
+//
+// Section 5 asked for the distribution to be measured and the handoff asks for
+// the change to be shown, so M1's shares are computed from its own weights
+// rather than quoted.
+const m1CategoryShare: Record<FormationCategory, number> = {
+  straightaway: 0,
+  rolling: 0,
+  serpentine: 0,
+  tight: 0,
+  exceptional: 0,
+};
+for (const [density, cells] of densityCells) {
+  const weights = M1_DENSITY_WEIGHTS[density];
+  if (weights === undefined) {
+    throw new Error(`no retained M1 weights for region density "${density}"`);
+  }
+  const densityShare = cells / cellCount;
+  for (const [type, weight] of weights) {
+    m1CategoryShare[FORMATION_CATEGORY[type]] += densityShare * weight;
+  }
+}
+
+lines.push("Before and after: M1's expected shares against M1.1's measured ones");
+lines.push('');
+lines.push('  category        M1 expected   M1.1 measured   target   change');
+for (const category of Object.keys(TARGETS) as FormationCategory[]) {
+  const before = m1CategoryShare[category];
+  const after = categoryCells[category] / cellCount;
+  lines.push(
+    `  ${category.padEnd(14)} ${(before * 100).toFixed(1).padStart(10)}%  ${(after * 100)
+      .toFixed(1)
+      .padStart(13)}%  ${(TARGETS[category] * 100).toFixed(0).padStart(6)}%   ${
+      after - before >= 0 ? '+' : ''
+    }${((after - before) * 100).toFixed(1)} points`,
+  );
+}
+lines.push('');
+lines.push('  M1 had no rolling terrain at all, which is the finding the owner reported as');
+lines.push('  "needs a better balance of straightaways, hilly sections and serpentine".');
+lines.push('  M1 is an EXPECTED distribution from its weights, not a re-run of its generator:');
+lines.push('  M1 used a different seed and generation version, so its draws cannot be');
+lines.push('  reproduced without reverting the generator.');
 lines.push('');
 
 lines.push('Formation types within those categories');

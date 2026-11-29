@@ -63,8 +63,19 @@ speech.
 `routePositionMetres`, from 0 to 1,000,000,000. All distance semantics derive
 from it. See `docs/architecture/ARCHITECTURE.md` §4.
 
-**[APPROVED — M1]** **Distance stays literal and the maximum normal running
-speed is 100 m/s**, which makes the journey **2,778 hours of active travel**.
+**[APPROVED — M1]** **Distance stays literal.** No multiplier, ever.
+
+**[EXPERIMENTAL — M1.1]** The maximum normal running speed is **500 m/s**, up
+from M1's 100, after the owner reached that speed with developer tools and
+found it controllable once steering sensitivity fell off with speed
+([ADR-0015](../architecture/decisions/ADR-0015-experimental-500-metre-ceiling.md),
+`proposed`). With M1.1's anchored progression curve that makes the journey
+**781 hours** of active travel at the earned maximum, against M1's 2,778 — a
+large change to a figure M1 accepted deliberately, and one the owner needs to
+rule on.
+
+The M1 text follows, because its reasoning about literal distance is unchanged:
+the journey was **2,778 hours of active travel** at 100 m/s.
 The owner's decision, recorded in
 [ADR-0012](../architecture/decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md),
 and the duration is the intended design rather than a problem to be engineered
@@ -247,7 +258,10 @@ Each of these is unresolved and needs the project owner.
 | ~~D3~~ | ~~Whether a distance abstraction is acceptable~~ | **RESOLVED (M1): no.** 1 simulated metre = 1 route metre, enforced. | — |
 | ~~D4~~ | ~~Road width~~ | **RESOLVED (M1):** 11 m everywhere; it does not vary along the route. | — |
 | ~~D5~~ | ~~Whether curvature may vary by station~~ | **RESOLVED (M1):** curvature varies by FORMATION, not by station. Tight and open road are mixed throughout rather than tight-early and open-late. | — |
-| D13 | What progression means after the 100 m/s cap is reached, at ~2,200 km of 1,000,000 km | A player spends 99.8% of the journey with nothing further to earn | Direction |
+| ~~D13~~ | ~~What progression means after the cap is reached at ~2,200 km~~ | **ADDRESSED (M1.1):** the anchored curve spreads improvement across the whole route, reaching the cap only at the end. What happens *after* the final anchor is still open (P11). | — |
+| D16 | Is 500 m/s the right ceiling, and is 781 hours the right journey scale? | Both were derived from M1.1's experiments rather than chosen; they change the game's shape | A decision after playing |
+| D17 | Is 14.7 g the right lateral-acceleration budget for steering? | Sets how heavy the controls feel at every speed above 100 m/s | A direction after playing |
+| D18 | Should the route offer gaps that are challenging at 500 m/s? | At the new ceiling the usable jump range is 673 m against a widest built gap of 191 m, so range no longer limits anything; and because flight time is fixed at 2.22 s, a shortcut is SLOWER than running round it above 236 m/s. Shortcuts remain a skill expression but are no longer a time saving | A direction after playing |
 | D14 | Whether ~1% of the route being bypassable by shortcuts is the right magnitude | Sets how much shortcuts matter against the pilgrimage | A direction, after playing |
 | D15 | Whether the macro trunk's bounded heading is acceptable aesthetically | The route no longer doubles back at the largest scale, which removed a visual effect the owner had noticed | Direction, after playing |
 | D6  | Whether edge forgiveness (coyote time) is permitted                  | Affects whether R07 feels fair or cruel                           | Approve or reject in principle                                 |

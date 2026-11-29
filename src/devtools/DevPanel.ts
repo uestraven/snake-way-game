@@ -90,12 +90,17 @@ const MAX_VALIDATED_SPEED_METRES_PER_SECOND = 27_778;
 
 /** Speed presets the brief asks for in M0.2 §3. */
 /**
- * Normal-gameplay presets stop at the approved 100 m/s cap (M1 section 5).
- * Everything above it is a developer experiment and is listed separately so
- * the boundary is visible in the panel itself.
+ * Normal-gameplay presets stop at the experimental 500 m/s ceiling (M1.1
+ * section 7, ADR-0015 -- which is `proposed` and awaits the owner). Everything
+ * above it is a developer experiment and is listed separately so the boundary
+ * is visible in the panel itself.
+ *
+ * 150 and 300 moved from the developer row to the normal one when the ceiling
+ * rose: they are now reachable in play, and leaving them labelled "beyond the
+ * cap" would have misreported the cap.
  */
-const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100] as const;
-const DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND = [150, 300, 600, 1000] as const;
+const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100, 150, 300, 500] as const;
+const DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND = [600, 1000] as const;
 
 interface SliderSpec {
   readonly label: string;
@@ -508,7 +513,7 @@ export class DevPanel {
 
     const developerHeader = document.createElement('div');
     developerHeader.className = 'dev-section';
-    developerHeader.textContent = 'above the 100 m/s production cap (developer research only)';
+    developerHeader.textContent = 'above the 500 m/s production cap (developer research only)';
     wrapper.appendChild(developerHeader);
 
     const developerRow = document.createElement('div');
@@ -630,7 +635,10 @@ export class DevPanel {
     });
     xpRow.appendChild(clear);
 
-    for (const target of [60, 100] as const) {
+    // 500 is the experimental ceiling (ADR-0015): without a grant for it the
+    // panel cannot put the player at the speed the owner is being asked to
+    // judge, since earning it by running takes hours.
+    for (const target of [60, 100, 500] as const) {
       const button = document.createElement('button');
       button.textContent = `Grant xp for ${target} m/s`;
       button.dataset.testid = `dev-progression-grant-${target}`;
@@ -1035,8 +1043,11 @@ export class DevPanel {
 
     const typeRow = document.createElement('div');
     typeRow.className = 'dev-row';
+    // Every FormationType except `reserved`, which is a landmark hole rather
+    // than terrain and has its own button below.
     for (const type of [
       'straightaway',
+      'rolling',
       'sweeping',
       'serpentine',
       'coil',

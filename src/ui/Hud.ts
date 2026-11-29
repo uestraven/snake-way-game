@@ -152,13 +152,17 @@ export class Hud {
           )} m/s earned   [ and ] adjust`,
     );
     this.set('routePosition', 'route position', formatMetresAsKilometres(player.stationMetres, 6));
+    // The percentage is the fraction TRAVELLED, which is the interesting
+    // number, so it says so. Printed next to a "route remaining" distance with
+    // no label it read as the remaining fraction, which it is not: the
+    // screenshot evidence showed "999,995 km (5.014e-4 %)".
     this.set(
       'routeRemaining',
       'route remaining',
       `${formatMetresAsKilometres(ROUTE_LENGTH_METRES - player.stationMetres, 0)}  (${(
         (player.stationMetres / ROUTE_LENGTH_METRES) *
         100
-      ).toExponential(3)} %)`,
+      ).toExponential(3)} % travelled)`,
     );
     this.set(
       'furthest',

@@ -23,6 +23,12 @@ Measured arcs (flat, straight, wide test surface)
   running 60 m/s (hold Space + forward)    60.0    146.6    13.35    2.22s    yes
   running 100 m/s (coasting)             100.0    159.2     7.47    1.60s    yes
   running 100 m/s (hold Space + forward)   100.0    235.5    13.43    2.22s    yes
+  running 150 m/s (coasting)             150.0    238.8     7.47    1.60s    yes
+  running 150 m/s (hold Space + forward)   150.0    345.9    13.43    2.22s    yes
+  running 300 m/s (coasting)             300.0    478.9     7.59    1.60s    yes
+  running 300 m/s (hold Space + forward)   300.0    678.5    13.47    2.22s    yes
+  running 500 m/s (coasting)             500.0    807.1     7.63    1.62s    yes
+  running 500 m/s (hold Space + forward)   500.0   1121.7    13.48    2.22s    yes
 
 Closed form, for comparison (v * 2 * v0 / g, ignoring hold and thrust)
      0 m/s   closed form     0.0 m   measured    14.6 m   difference +14.6 m
@@ -30,13 +36,16 @@ Closed form, for comparison (v * 2 * v0 / g, ignoring hold and thrust)
     30 m/s   closed form    49.1 m   measured    80.6 m   difference +31.5 m
     60 m/s   closed form    98.2 m   measured   146.6 m   difference +48.4 m
    100 m/s   closed form   163.6 m   measured   235.5 m   difference +71.9 m
+   150 m/s   closed form   245.5 m   measured   345.9 m   difference +100.5 m
+   300 m/s   closed form   490.9 m   measured   678.5 m   difference +187.6 m
+   500 m/s   closed form   818.2 m   measured  1121.7 m   difference +303.5 m
 
 The difference is why the generator calibrates from measurement. The hold window
 and the airborne thrust both add range the closed form does not model, and the
 fixed-step integration of gravity removes a little.
 
 Airborne steering authority at 100 m/s (steering held hard for the whole flight)
-  yaw change           81.7 degrees
+  yaw change           81.8 degrees
   lateral displacement 101.3 m
   flight duration      1.60 s
 

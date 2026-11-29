@@ -1,9 +1,121 @@
 # Jumping and Airborne Physics
 
-**Milestone:** M0.2
-**Status:** prototype complete; human validation pending
+**Milestone:** M0.2, extended by M1.1 (§0 below)
+**Status:** M1.1 fixed the fall-through-road defect (D-17); human validation
+pending
 **Scope:** the audit of M0's jump, the hybrid airborne representation that
 replaced it, cross-section landing, and what is and is not guaranteed.
+
+---
+
+## 0. M1.1: the fall-through-road defect, and swept landing
+
+### What was reported, and what it actually was
+
+> *"Jumping becomes noticeably worse at high speeds. At high speeds, the
+> character occasionally falls completely through the road."*
+
+Two separate things, and only one of them was a collision defect.
+
+### D-17: penetration of a valid road surface
+
+**Reproduced.** `npm run report:collision` and an authored slope: at 400 m/s
+on a 10% grade the character ends **276.5 m below a valid road surface** and
+then falls.
+
+The cause was an endpoint collision test with a velocity gate:
+
+```
+hit = findSurface(endOfSubstep)
+if (hit !== null && airVelocityY <= 0) {
+  if (hit.height <= tolerance && hit.height >= −(|dy| + tolerance)) land
+}
+```
+
+On a climbing road the surface overtakes the character **during its ascent**.
+At 400 m/s on a 10% grade the road climbs 40 m/s while the jump's 18 m/s
+decays, so the character never gets more than **1.46 m** of clearance and
+crosses into the road while still rising. `airVelocityY <= 0` then refuses the
+landing. By the time the velocity turns negative the character is metres inside
+the road, and the recovery window — `|dy| + 1.2 m`, about 1.5 m — cannot catch
+it. It descends through solid road until the fall threshold resets it.
+
+From the player's seat: you jump, and the road swallows you.
+
+### The fix
+
+The surface is now queried at **both ends** of every airborne substep, and the
+decision is made on **the direction the gap is closing**:
+
+| Condition | Result |
+| --- | --- |
+| gap closing, was above, now below | **crossing.** Solve for the fraction of the substep at which contact happened, rewind the position to it, and land there |
+| gap closing, already below | **land now.** A road climbing faster than the jump produces this; the only alternative is to keep descending through road |
+| gap opening | no landing. This is what the takeoff instant looks like |
+| descending within the tolerance | land, as in M0.2 — a touchdown that does not cross the surface |
+
+Two hits count as the same surface only when they share a section and are close
+in station, so a character between two switchback legs cannot "cross" a surface
+that is not there.
+
+### Two wrong rules, recorded because they looked right
+
+- **Removing the velocity gate alone** made the takeoff step land instantly:
+  at takeoff the character is inside the tolerance band, so the swept test
+  landed it again and the jump never happened.
+- **A "has cleared the ground since takeoff" flag** fixed 400 m/s and broke
+  500 m/s. There the road climbs 50 m/s against an 18 m/s jump, so the
+  character is 0.44 m inside the road one step after takeoff and can never
+  clear it — the flag forbade the landing and it sank through the road
+  indefinitely.
+
+### A third wrong rule, in the measurement rather than the physics
+
+The probe itself reported a 14.3 m "recovered dip" on a vertical-stack
+formation at 30 m/s — a speed where nothing of the kind should happen. It was
+not a dip. The nearest-surface query had moved **1,350 m along the route**
+between the two samples, onto a different deck of the stack, so the two heights
+were measured against two different surfaces.
+
+The probe now requires both samples to share a section and to be within the
+landing search radius in station before it will call a sign change a crossing
+— the same guard the physics applies, for the same reason. With it, the 112-run
+probe reports zero penetrations and zero dips.
+
+The surviving rule needs no state: the gap is either closing or opening.
+
+### Why jumping "gets worse" at high speed — not a defect
+
+Separately reproduced. On the generated route, jumps land cleanly up to
+200 m/s and miss from 300 m/s upward. The probe's own surface samples show
+why: the lateral offset to the road grows 0.1 m → 4.7 m and then the road is
+gone.
+
+**The road curves away during the flight.** A 2.2 s flight at 300 m/s covers
+660 m, and at an 8 km radius that is 27 m of lateral deviation — five times the
+road's half-width. The character flies in a straight line; the road does not.
+
+So a high-speed jump on curved road is a near-certain fall *unless the player
+steers in the air*, and air steering at 0.9 rad/s over 2.2 s is 2 radians —
+ample. The owner may simply not have known the air steering was there, or that
+it had to be used. That is a communication and tuning question, not a physics
+one, and it is question 7 in the M1.1 playtest guide.
+
+### What the regression tests lock in
+
+`tests/integration/sweptCollision.test.ts`:
+
+- no penetration at any of 4 grades × 5 speeds on authored slopes;
+- no penetration at 8 speeds on straightaway and rolling terrain on the real
+  route;
+- a jump off a **descending** road still flies, so the fix did not make the
+  character stick to geometry;
+- a jump aimed off the side still falls;
+- range still grows with takeoff speed.
+
+The last two matter most. §12 is explicit: "Do not add invisible safety
+mechanisms that prevent legitimate falls." A fix that made everything land
+would have been worse than the defect.
 
 ---
 

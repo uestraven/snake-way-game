@@ -1,6 +1,6 @@
 *** HISTORICAL RECORD — NOT THE CURRENT WORLD ***
 *** This describes world generation v1 with seed "snake-way-0003". The current
-*** build is v2 with seed "snake-way-0001" (M1 re-derived both). It is kept
+*** build is v3 with seed "snake-way-0006" (M1 and M1.1 each re-derived both). It is kept
 *** because it is the record of the M0.2 endpoint investigation — the owner reported that "the beginning of
 *** Snake Way appeared visible from the endpoint", and this is what was measured, and regenerating it against the current
 *** generator would answer a question that no longer applies. For the current

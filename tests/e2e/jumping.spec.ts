@@ -139,17 +139,19 @@ test.describe('M0.2 running progression', () => {
   test('retains experience and maximum speed after a fall', async ({ page }) => {
     await openDevPanel(page);
     await page.getByTestId('dev-progression-accelerated').click();
-    // Was `grant-150`, and asserted a maximum above 100 m/s. M1 caps normal
-    // gameplay at 100 (ADR-0012), so the panel's grant targets are now 60 and
-    // 100 and nothing can exceed the cap. The subject of this test is
-    // RETENTION across a fall, not the particular speed, so it grants the cap
-    // and asserts the speed is well past the 60 m/s the owner enjoyed.
+    // Was `grant-150`, and asserted a maximum above 100 m/s. The ceiling has
+    // moved twice since (ADR-0012's 100, then ADR-0015's experimental 500), so
+    // the assertion is written against what this test is actually about:
+    // RETENTION across a fall. It grants the 100 m/s target and asserts only
+    // that the maximum is well past the 60 m/s the owner enjoyed and no higher
+    // than the ceiling -- accelerated progression is on, so running before the
+    // fall legitimately raises it above the grant.
     await page.getByTestId('dev-progression-grant-100').click();
 
     await holdFor(page, ['w', 'Shift'], 1200);
     const before = await snapshot(page);
     expect(before.maxRunSpeedMetresPerSecond).toBeGreaterThan(60);
-    expect(before.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(100.001);
+    expect(before.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(500.001);
 
     // Steer off the edge and wait for the reset.
     await page.keyboard.down('w');

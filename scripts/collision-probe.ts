@@ -228,6 +228,62 @@ if (penetrations.length > 0) {
   }
 }
 
+if (dipped.length > 0) {
+  // A recovered dip is not a penetration -- the landing did happen -- but it
+  // is the same mechanism one step short of the defect, so the DEPTH is the
+  // thing worth recording. A dip of a few centimetres is the swept solver
+  // resolving contact inside the surface tolerance; a dip of metres would mean
+  // the sweep is missing the crossing and the landing search is recovering it.
+  lines.push('RECOVERED DIPS (landed, but went below the surface first)');
+  lines.push('');
+  for (const result of dipped) {
+    const p = result.penetration;
+    if (p === null) {
+      continue;
+    }
+    lines.push(`  ${result.label}`);
+    lines.push(
+      `    height above road  ${p.before.heightAboveSurface?.toFixed(3)} m  ->  ${p.after.heightAboveSurface?.toFixed(
+        3,
+      )} m`,
+    );
+    lines.push(`    deepest dip        ${p.maximumDepthMetres.toFixed(3)} m below the surface`);
+    lines.push(
+      `    landing tolerance  ${DEFAULT_CONFIG.movement.landingToleranceMetres.toFixed(3)} m`,
+    );
+    // The decks of a vertical-stack formation are different STATIONS of the
+    // same section, so the section index cannot tell a deck change from a
+    // penetration. The station can: a jump of tens of metres between one step
+    // and the next means the query found a different pass of the road, and a
+    // negative height against that different pass is not a penetration of the
+    // surface the character took off from.
+    const beforeStation = p.before.surfaceStation;
+    const afterStation = p.after.surfaceStation;
+    const stationJump =
+      beforeStation === null || afterStation === null
+        ? null
+        : Math.abs(afterStation - beforeStation);
+    lines.push(
+      `    nearest surface    section ${p.before.surfaceSectionIndex} station ${beforeStation?.toFixed(
+        1,
+      )} m  ->  section ${p.after.surfaceSectionIndex} station ${afterStation?.toFixed(1)} m`,
+    );
+    lines.push(
+      `    station jump       ${stationJump === null ? 'n/a' : `${stationJump.toFixed(1)} m`}${
+        stationJump !== null && stationJump > 20
+          ? '  (a DIFFERENT pass of the road, not the takeoff surface)'
+          : '  (the same stretch of road)'
+      }`,
+    );
+    lines.push(
+      `    step displacement  vertical ${p.verticalStepMetres.toFixed(
+        3,
+      )} m, horizontal ${p.horizontalStepMetres.toFixed(3)} m`,
+    );
+    lines.push('');
+  }
+}
+
 lines.push('All runs');
 lines.push('');
 lines.push(

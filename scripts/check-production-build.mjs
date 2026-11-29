@@ -55,6 +55,7 @@ const FORBIDDEN = [
   'princess-snake-palace-placeholder',
   "Princess Snake's palace branch",
   'Princess Snake Palace',
+  'dev-world-palace',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

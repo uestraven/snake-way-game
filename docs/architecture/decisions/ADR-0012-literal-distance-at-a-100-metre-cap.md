@@ -1,6 +1,7 @@
 # ADR-0012: Literal distance at a 100 m/s cap, and a 2,778-hour journey
 
-Status: accepted (supersedes ADR-0006)
+Status: accepted; **the 100 m/s cap is superseded by ADR-0015** (experimental
+500 m/s). The literal-distance decision stands. (supersedes ADR-0006)
 Date: 2026-11-28
 Milestone: M1
 

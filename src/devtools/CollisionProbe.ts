@@ -55,6 +55,15 @@ export interface ProbeSample {
   readonly heightAboveSurface: number | null;
   readonly surfaceStation: number | null;
   readonly surfaceLateral: number | null;
+  /**
+   * Which section the nearest surface belongs to.
+   *
+   * Needed to tell a penetration from a DECK CHANGE: in a vertical-stack
+   * formation the nearest surface switches from the deck being left to the
+   * deck below, and a height that goes sharply negative against the old deck
+   * is then correct rather than a defect.
+   */
+  readonly surfaceSectionIndex: number | null;
   readonly substeps: number;
 }
 
@@ -157,6 +166,7 @@ function sampleOf(simulation: Simulation, step: number): ProbeSample {
     heightAboveSurface: hit === null ? null : hit.heightMetres,
     surfaceStation: hit === null ? null : hit.stationMetres,
     surfaceLateral: hit === null ? null : hit.lateralMetres,
+    surfaceSectionIndex: hit === null ? null : hit.sectionIndex,
     substeps: simulation.lastSubstepCount,
   };
 }
@@ -332,9 +342,26 @@ export function probeJump(options: ProbeOptions): ProbeResult {
     // character dips it below the surface for a step or two and then lands it,
     // which is a defect of degree; never landing and falling while below a
     // valid surface is the defect of kind.
+    // Both heights have to be measured against the SAME stretch of road.
+    // Without this the detector reported a 14.3 m dip on a vertical-stack
+    // formation that was nothing of the kind: the nearest-surface query had
+    // moved 1,350 m along the route between the two samples -- a different
+    // pass of the road, one deck down -- so the two heights were measured
+    // against two different surfaces. The threshold is the landing search
+    // radius, which is the distance over which the physics itself treats two
+    // surface hits as the same place.
+    const beforeStation = before.surfaceStation;
+    const afterStation = after.surfaceStation;
+    const sameSurface =
+      beforeStation !== null &&
+      afterStation !== null &&
+      before.surfaceSectionIndex === after.surfaceSectionIndex &&
+      Math.abs(afterStation - beforeStation) <= config.movement.landingSearchRadiusMetres;
+
     if (
       !after.grounded &&
       simulation.state.fallCount === 0 &&
+      sameSurface &&
       before.heightAboveSurface !== null &&
       after.heightAboveSurface !== null &&
       before.heightAboveSurface > 0 &&

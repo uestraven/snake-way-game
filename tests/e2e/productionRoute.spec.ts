@@ -23,34 +23,38 @@ async function openDevPanel(page: Page): Promise<void> {
 }
 
 test.describe('M1 production speed cap', () => {
-  test('offers gameplay presets only up to 100 m/s', async ({ page }) => {
+  test('offers gameplay presets only up to the production ceiling', async ({ page }) => {
     await openDevPanel(page);
-    for (const speed of [8, 30, 60, 100]) {
+    // M1.1 §7 raised the ceiling from 100 to 500 (ADR-0015, `proposed`), so
+    // 150 and 300 are gameplay presets now rather than research ones. The
+    // invariant this test defends is not the particular number: it is that the
+    // panel's gameplay row never offers a speed the player cannot legitimately
+    // reach, and that anything above the ceiling is labelled as research.
+    for (const speed of [8, 30, 60, 100, 150, 300, 500]) {
       await expect(page.getByTestId(`dev-speed-${speed}`)).toBeVisible();
     }
-    // The research presets exist but are separated by a header naming them as
-    // such, so the boundary is visible in the panel itself.
-    await expect(page.getByTestId('dev-speed-300')).toBeVisible();
-    await expect(page.getByTestId('dev-panel')).toContainText('above the 100 m/s production cap');
+    await expect(page.getByTestId('dev-speed-1000')).toBeVisible();
+    await expect(page.getByTestId('dev-panel')).toContainText('above the 500 m/s production cap');
   });
 
-  test('progression stops at exactly 100 m/s however much experience is granted', async ({
-    page,
-  }) => {
+  test('progression stops at the ceiling however much experience is granted', async ({ page }) => {
     await openDevPanel(page);
-    // The largest grant the panel offers.
-    await page.getByTestId('dev-progression-grant-100').click();
+    // The largest grant the panel offers, which is the ceiling itself.
+    await page.getByTestId('dev-progression-grant-500').click();
     // The grant sets experience; the derived maximum is recomputed on the next
     // simulation step, so this waits for the step rather than for the click.
     await page.waitForFunction(
-      () => (window.__snakeWay?.snapshot().maxRunSpeedMetresPerSecond ?? 0) > 99,
+      () => (window.__snakeWay?.snapshot().maxRunSpeedMetresPerSecond ?? 0) > 499,
       undefined,
       { timeout: 10_000 },
     );
     const granted = await snapshot(page);
-    expect(granted.maxRunSpeedMetresPerSecond).toBeCloseTo(100, 6);
+    expect(granted.maxRunSpeedMetresPerSecond).toBeCloseTo(500, 6);
 
-    // And running further cannot raise it.
+    // And running further cannot raise it. Accelerated progression multiplies
+    // earned distance 200-fold, so a few hundred metres of running here is
+    // tens of kilometres of progression -- far more than the anchors need to
+    // move the maximum, if it could move at all.
     await page.getByTestId('dev-progression-accelerated').click();
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');
@@ -62,7 +66,7 @@ test.describe('M1 production speed cap', () => {
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
     const after = await snapshot(page);
-    expect(after.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(100 + 1e-6);
+    expect(after.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(500 + 1e-6);
   });
 
   test('reaches 100 m/s in play when the cap is selected', async ({ page }) => {

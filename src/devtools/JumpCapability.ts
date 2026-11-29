@@ -282,8 +282,14 @@ export interface JumpCapabilityTable {
   readonly steeringLateralMetresAt100: number;
 }
 
-/** The speeds the generator calibrates against (M1 section 9). */
-export const CALIBRATION_SPEEDS_METRES_PER_SECOND = [0, 8, 30, 60, 100] as const;
+/**
+ * The speeds the generator calibrates against (M1 section 9).
+ *
+ * 150, 300 and 500 were added in M1.1 section 14, when the ceiling rose from
+ * 100 m/s: a shortcut table that stops at 100 cannot say anything about what
+ * the player can now clear.
+ */
+export const CALIBRATION_SPEEDS_METRES_PER_SECOND = [0, 8, 30, 60, 100, 150, 300, 500] as const;
 
 /**
  * The full capability table, measured.

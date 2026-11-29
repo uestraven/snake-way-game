@@ -12,10 +12,12 @@ import { describe, expect, it } from 'vitest';
 import {
   cloneConfig,
   DEFAULT_CONFIG,
+  DEFAULT_WORLD_SEED,
   PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
 } from '../../src/config/GameConfig.js';
 import { createGameState } from '../../src/core/GameState.js';
 import { EMPTY_INPUT, InputManager } from '../../src/core/InputManager.js';
+import { Simulation } from '../../src/core/Simulation.js';
 import { intentFromInput } from '../../src/player/PlayerController.js';
 import {
   applyRunTargetDelta,
@@ -190,5 +192,80 @@ describe('running-speed target', () => {
     const running = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
     expect(running.wantsRun).toBe(true);
     void config;
+  });
+});
+
+/**
+ * D-18, found by the M1.1 browser suite: a target notch pressed during a frame
+ * that ran no fixed step was silently dropped, and one pressed during a frame
+ * that ran two steps was applied twice.
+ *
+ * The cause was that `setInput` stored the delta on the intent, which the
+ * frame overwrites, while the number of fixed steps per frame is 0, 1 or
+ * several. The delta is an event count, not held state, so the simulation now
+ * accumulates it and consumes it in exactly one step.
+ */
+describe('running-speed target notches survive the frame/step mismatch', () => {
+  /**
+   * Progression off, so the earned maximum is the configured run speed and the
+   * arithmetic below is exact rather than a function of distance run. The run
+   * speed is raised to the ceiling because the target floors at the walk speed:
+   * at the default 30 m/s a single 25 m/s notch would hit the floor and two
+   * notches would be indistinguishable from one.
+   */
+  function simulationAtRest(): Simulation {
+    const config = cloneConfig(DEFAULT_CONFIG);
+    return new Simulation(DEFAULT_WORLD_SEED, {
+      ...config,
+      progression: { ...config.progression, enabled: false },
+      movement: {
+        ...config.movement,
+        runSpeedMetresPerSecond: PRODUCTION_MAX_RUN_SPEED_METRES_PER_SECOND,
+      },
+    });
+  }
+
+  it('applies a notch pressed on a frame that ran no step', () => {
+    const simulation = simulationAtRest();
+    const earned = simulation.config.movement.runSpeedMetresPerSecond;
+
+    // Frame 1: the key is pressed, the accumulator has not filled, no step.
+    simulation.setInput({ ...EMPTY_INPUT, runTargetDelta: -1 });
+    expect(simulation.state.player.runTargetMetresPerSecond).toBe(0);
+
+    // Frame 2: nothing pressed, and this time a step runs.
+    simulation.setInput(EMPTY_INPUT);
+    simulation.step(1 / 60);
+
+    const step = simulation.config.movement.runTargetStepMetresPerSecond;
+    expect(simulation.state.player.runTargetMetresPerSecond).toBeCloseTo(earned - step, 6);
+  });
+
+  it('applies a notch exactly once across several steps in one frame', () => {
+    const simulation = simulationAtRest();
+    const earned = simulation.config.movement.runSpeedMetresPerSecond;
+    const step = simulation.config.movement.runTargetStepMetresPerSecond;
+
+    simulation.setInput({ ...EMPTY_INPUT, runTargetDelta: -1 });
+    // One frame, three fixed steps -- what a slow frame does.
+    simulation.step(1 / 60);
+    simulation.step(1 / 60);
+    simulation.step(1 / 60);
+
+    expect(simulation.state.player.runTargetMetresPerSecond).toBeCloseTo(earned - step, 6);
+  });
+
+  it('keeps both notches when two frames pass with no step between them', () => {
+    const simulation = simulationAtRest();
+    const earned = simulation.config.movement.runSpeedMetresPerSecond;
+    const step = simulation.config.movement.runTargetStepMetresPerSecond;
+
+    simulation.setInput({ ...EMPTY_INPUT, runTargetDelta: -1 });
+    simulation.setInput({ ...EMPTY_INPUT, runTargetDelta: -1 });
+    simulation.step(1 / 60);
+
+    // Two notches, not one: the second press is not lost to the first frame's
+    // snapshot being overwritten.
+    expect(simulation.state.player.runTargetMetresPerSecond).toBeCloseTo(earned - 2 * step, 6);
   });
 });

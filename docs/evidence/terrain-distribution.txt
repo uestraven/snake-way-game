@@ -16,6 +16,21 @@ Category distribution by route length, against section 5 targets
 
   total road per category, Mm: straightaway 298, rolling 259, serpentine 305, tight 93, exceptional 45
 
+Before and after: M1's expected shares against M1.1's measured ones
+
+  category        M1 expected   M1.1 measured   target   change
+  straightaway         24.4%           29.8%      30%   +5.3 points
+  rolling               0.0%           25.9%      25%   +25.9 points
+  serpentine           44.7%           30.5%      30%   -14.2 points
+  tight                25.4%            9.3%      10%   -16.0 points
+  exceptional           5.5%            4.5%       5%   -1.0 points
+
+  M1 had no rolling terrain at all, which is the finding the owner reported as
+  "needs a better balance of straightaways, hilly sections and serpentine".
+  M1 is an EXPECTED distribution from its weights, not a re-run of its generator:
+  M1 used a different seed and generation version, so its draws cannot be
+  reproduced without reverting the generator.
+
 Formation types within those categories
 
   straightaway      14872   29.7%  category straightaway
