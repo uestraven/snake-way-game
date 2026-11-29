@@ -51,16 +51,16 @@ F10   100,000   27777.8     6944.4     242.4      2.000     49     3.18e+5     1
 
 Chunk build cost per fixture (balanced preset), measured
 fix   samples/chunk   ms/chunk  chunks/s travel
-F01             501      0.301             0.04
-F02             501      0.252             0.11
-F03             452      0.204             0.31
-F04             452      0.195             0.31
-F05             503      0.229             0.31
-F06             503      0.224             0.31
-F07             503      0.254             0.31
-F08             445      0.203             0.35
-F09             401      0.338             0.69
-F10             401      0.337             1.39
+F01             501      0.374             0.04
+F02             501      0.514             0.11
+F03             452      0.229             0.31
+F04             452      0.221             0.31
+F05             503      0.249             0.31
+F06             503      0.249             0.31
+F07             503      0.243             0.31
+F08             445      0.214             0.35
+F09             401      0.362             0.69
+F10             401      0.360             1.39
 
 "chunks/s travel" is how many new chunks a second of travel at the target speed
 requires. Multiply by ms/chunk for the generation cost per second of play.

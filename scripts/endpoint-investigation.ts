@@ -17,7 +17,9 @@
  *
  * This takes several minutes. Run with:  npm run report:endpoint
  * Output: docs/evidence/endpoint-investigation.txt and
- *         docs/evidence/route-manifest.json (the sparse manifest).
+ *         docs/evidence/endpoint-walk-manifest.json (a sparse diagnostic
+ *         manifest -- NOT the shipped route manifest, which M1 builds at
+ *         src/world/generated/route-manifest.json via npm run build:manifest).
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -240,7 +242,10 @@ const outputPath = resolve(process.cwd(), 'docs/evidence/endpoint-investigation.
 mkdirSync(dirname(outputPath), { recursive: true });
 writeFileSync(outputPath, text, 'utf8');
 
-const manifestPath = resolve(process.cwd(), 'docs/evidence/route-manifest.json');
+// Deliberately not named route-manifest.json: M1 ships a manifest of that
+// name at src/world/generated/, and two different files with the same name
+// holding different data is worse than no file at all.
+const manifestPath = resolve(process.cwd(), 'docs/evidence/endpoint-walk-manifest.json');
 writeFileSync(
   manifestPath,
   `${JSON.stringify(
