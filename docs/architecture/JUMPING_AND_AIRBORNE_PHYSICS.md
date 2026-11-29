@@ -1,10 +1,89 @@
 # Jumping and Airborne Physics
 
-**Milestone:** M0.2, extended by M1.1 (§0 below)
-**Status:** M1.1 fixed the fall-through-road defect (D-17); human validation
+**Milestone:** M0.2, extended by M1.1 (§0) and M1.2 (§0d)
+**Status:** D-17 fixed in M1.1; D-20 and D-21 fixed in M1.2; human validation
 pending
 **Scope:** the audit of M0's jump, the hybrid airborne representation that
 replaced it, cross-section landing, and what is and is not guaranteed.
+
+---
+
+## 0d. M1.2: two defects the new tests found, and powered flight
+
+### D-21: the swept landing rescued falls it should not have
+
+The most serious defect in this milestone, and M1.1's own fix caused it.
+
+D-17's repair added a case: "the gap is closing and the character is already
+below the surface -- land, because the alternative is to keep descending
+through solid road." That is correct for the situation it was written for, a
+road climbing into a character by a metre or two. It had **no bound on how far
+below**, and the surface search looks `max(50, landingSearchRadius)` metres in
+each direction.
+
+So a character that ran off the edge of the road, fell 99 m, and was still
+laterally over the road -- which happens constantly on a winding road, because
+the next arc of the S sweeps underneath -- was **landed back onto the road it
+had fallen off**, from 99 m below, at 66 m/s. Measured by steering off the edge
+and watching the attempt refuse to end: 40 seconds of holding a steering input
+produced zero falls, with the character oscillating between grounded and 99 m
+below.
+
+That is the safety snapping section 19 forbids, and it silently weakened the
+full-attempt reset rule (R07) that section 28 forbids weakening.
+
+**The fix** bounds the case by physics: within one substep a road can only have
+overtaken the character by that substep's relative vertical displacement, plus
+the landing tolerance. Anything deeper is not a road arriving, it is a
+character that is somewhere else. Falls now end attempts; D-17's regression
+tests still pass; the collision probe still reports zero penetrations in 96
+runs.
+
+**Why nothing caught it earlier.** The collision probe's scenarios all begin
+with a jump from the road, so the character is never far below road it is still
+over. The e2e "steered off the road and falls" test runs at the entrance, where
+the road is near-straight and a departing character leaves laterally rather
+than staying over the surface. It took a winding road to expose it.
+
+### D-20: airborne thrust had no ceiling
+
+`airborneAccelerationMetresPerSecondSquared` (6 m/s^2) was added in M0.2 as a
+limited nudge -- "it cannot create flight". It had no upper bound, and a
+character that stayed airborne while holding forward accelerated indefinitely:
+**263 m/s on a 30 m/s road**, by repeatedly leaving the surface, accelerating
+in the air and landing again, with the ground speed inheriting the airborne
+horizontal speed each time. It bypassed the speed cap and the progression curve
+together, cost no stamina, and earned no experience.
+
+The bound is `max(takeoffSpeed, runSpeed + oneFlightsThrust)`, and its shape is
+what matters:
+
+- `takeoffSpeed` honours section 9's "inherited airborne momentum" -- a
+  character who loses the road at 300 m/s keeps 300;
+- `runSpeed + allowance` preserves the intended single-jump nudge, so the
+  measured jump ranges and the shortcut tiers derived from them are unchanged;
+- and because the allowance is added to the RUN SPEED rather than to the
+  takeoff speed, it reaches a fixed point after one jump instead of climbing by
+  13 m/s every jump.
+
+A ceiling of `max(takeoff, runSpeed)` alone was tried first and was too tight:
+it broke a cross-section jump that legitimately needs the nudge.
+
+### Powered flight
+
+Flight reuses this entire chart -- the Cartesian integration, the swept landing
+test, the floating-origin transform of airborne state, the cross-section
+landing resolution. The only difference is that the player commands the
+vertical velocity and gravity is suspended. See
+`docs/design/STAMINA_AND_FLIGHT.md`.
+
+One rule had to change for it. The M0.2 touchdown case grounds any airborne
+character within the landing tolerance whose vertical velocity is non-positive,
+and a hover has a vertical velocity of exactly zero -- so activating flight
+from the road landed again in the same step and flight could never start. In
+powered flight a landing now requires a **strictly** descending velocity.
+Ballistic trajectories keep `<= 0`, because the apex of a jump has zero
+velocity too and must not be read as a hover.
 
 ---
 

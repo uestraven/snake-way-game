@@ -53,9 +53,38 @@ function formatMetresAsKilometres(metres: number, fractionDigits = 3): string {
   })} km`;
 }
 
+/**
+ * The rows an ordinary player sees (M1.2 section 22).
+ *
+ * Section 22 lists exactly what the gameplay HUD should show and then warns
+ * against it "resembl[ing] a technical debugging dashboard" -- which, since
+ * M0, is precisely what this HUD has been. Every other row is still here and
+ * is one keypress away (F2); it is simply not what the game shows by default
+ * any more.
+ *
+ * The technical rows are not developer-only code: they report simulation state
+ * that exists in a production build, and the production-isolation check is
+ * about developer MODULES rather than about verbosity. Hiding them behind a
+ * toggle is a presentation decision, not an exclusion.
+ */
+const GAMEPLAY_ROWS: readonly string[] = [
+  'state',
+  'speed',
+  'runTarget',
+  'stamina',
+  'flight',
+  'routePosition',
+  'routeRemaining',
+  'lifetimeRunning',
+  'progression',
+];
+
 export class Hud {
   private readonly root: HTMLElement;
   private readonly rows = new Map<string, HTMLElement>();
+  private readonly title: HTMLElement;
+  /** False shows only `GAMEPLAY_ROWS`; true shows everything. */
+  private technical = false;
 
   constructor(container: HTMLElement) {
     this.root = document.createElement('div');
@@ -65,7 +94,7 @@ export class Hud {
 
     const title = document.createElement('div');
     title.className = 'hud-title';
-    title.textContent = 'SNAKE WAY — M1 TECHNICAL PROTOTYPE';
+    this.title = title;
     this.root.appendChild(title);
 
     for (const key of [
@@ -90,6 +119,8 @@ export class Hud {
       'shortcuts',
       'geometry',
       'braking',
+      'cloudAndBoundary',
+      'flightDetail',
       'cameraView',
       'precision',
       'chunks',
@@ -106,6 +137,24 @@ export class Hud {
       row.dataset.testid = `hud-${key}`;
       this.root.appendChild(row);
       this.rows.set(key, row);
+    }
+    this.applyMode();
+  }
+
+  /** Switches between the gameplay HUD and the full technical readout (F2). */
+  toggleTechnical(): void {
+    this.technical = !this.technical;
+    this.applyMode();
+  }
+
+  get technicalVisible(): boolean {
+    return this.technical;
+  }
+
+  private applyMode(): void {
+    this.title.textContent = this.technical ? 'SNAKE WAY — TECHNICAL READOUT (F2)' : 'SNAKE WAY';
+    for (const [key, row] of this.rows) {
+      row.style.display = this.technical || GAMEPLAY_ROWS.includes(key) ? '' : 'none';
     }
   }
 
@@ -305,18 +354,57 @@ export class Hud {
         curvature > 0 ? 'left' : curvature < 0 ? 'right' : '-'
       }`,
     );
+    // Coasting and braking distances side by side, because the difference is
+    // the point of M1.2 section 11: the player needs to know what the brake
+    // buys before a curve, not after it.
+    const speed = Math.abs(player.speedMetresPerSecond);
+    const brakeDistance = (speed * speed) / (2 * movement.activeBrakeMetresPerSecondSquared);
     this.set(
       'braking',
       'braking / steering',
-      `stop in ${stoppingDistanceMetres(player.speedMetresPerSecond, movement, runSpeed).toFixed(
-        1,
-      )} m   model ${movement.speedTransitionModel}   max yaw ${maxYawRateRadiansPerSecond(
+      `coast ${stoppingDistanceMetres(player.speedMetresPerSecond, movement, runSpeed).toFixed(
+        0,
+      )} m   BRAKE ${brakeDistance.toFixed(0)} m (Ctrl)   max yaw ${maxYawRateRadiansPerSecond(
         player.speedMetresPerSecond,
         movement,
         runSpeed,
       ).toExponential(
         2,
       )} rad/s (${movement.steeringModel})   substeps ${simulation.lastSubstepCount}`,
+    );
+
+    // ---- developer diagnostics for the vertical world (section 22) ---------
+    const cloudAltitude = simulation.cloudRelativeAltitudeMetres;
+    const roadElevation = simulation.roadElevationMetres;
+    const boundary = inputs.config.presentation.fallResetHeightMetres;
+    this.set(
+      'cloudAndBoundary',
+      'elevation / cloud / boundary',
+      roadElevation === null
+        ? 'authored test world: no generated elevation'
+        : `road ${roadElevation.toFixed(0)} m   cloud top ${inputs.config.presentation.cloudSurfaceElevationMetres.toFixed(
+            0,
+          )} m   ${
+            cloudAltitude === null
+              ? ''
+              : cloudAltitude < 0
+                ? `IN CLOUD (${(-cloudAltitude).toFixed(0)} m deep)`
+                : `${cloudAltitude.toFixed(0)} m above cloud`
+          }   boundary ${boundary.toFixed(0)} m below the surface left${
+            player.attemptFailed ? '   ATTEMPT FAILED' : ''
+          }`,
+    );
+    const flightConfig = inputs.config.flight;
+    const flightSeconds =
+      player.staminaUnits / Math.max(1e-6, inputs.config.stamina.flightCostPerSecond);
+    this.set(
+      'flightDetail',
+      'flight (developer)',
+      `${player.flying ? 'powered' : 'idle'}   ceiling ${flightConfig.maxSpeedMetresPerSecond} m/s   altitude cap ${flightConfig.maxAltitudeAboveRoadMetres} m   ${flightSeconds.toFixed(
+        1,
+      )} s of flight left   flown ${(distances.poweredFlightMetres / 1000).toFixed(
+        3,
+      )} km in ${distances.flightActivations} activations   recoveries ${distances.flightRecoveries}`,
     );
 
     const camera = inputs.cameraSettings;

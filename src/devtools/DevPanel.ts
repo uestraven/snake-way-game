@@ -34,7 +34,9 @@ import {
   FORMATION_CELL_LENGTH_METRES,
   type FormationType,
 } from '../world/Formations.js';
+import { planGradeAt } from '../world/FormationPlan.js';
 import { lateralDirection } from '../world/Frames.js';
+import { VERTICAL_CHARACTERS, type VerticalCharacter } from '../world/VerticalProfiles.js';
 import {
   PRINCESS_SNAKE_NOMINAL_STATION_METRES,
   regionForStation,
@@ -99,8 +101,8 @@ const MAX_VALIDATED_SPEED_METRES_PER_SECOND = 27_778;
  * rose: they are now reachable in play, and leaving them labelled "beyond the
  * cap" would have misreported the cap.
  */
-const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100, 150, 300, 500] as const;
-const DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND = [600, 1000] as const;
+const SPEED_PRESETS_METRES_PER_SECOND = [8, 30, 60, 100, 150, 200, 300] as const;
+const DEVELOPER_SPEED_PRESETS_METRES_PER_SECOND = [500, 1000] as const;
 
 interface SliderSpec {
   readonly label: string;
@@ -513,7 +515,7 @@ export class DevPanel {
 
     const developerHeader = document.createElement('div');
     developerHeader.className = 'dev-section';
-    developerHeader.textContent = 'above the 500 m/s production cap (developer research only)';
+    developerHeader.textContent = 'above the 300 m/s production cap (developer research only)';
     wrapper.appendChild(developerHeader);
 
     const developerRow = document.createElement('div');
@@ -638,7 +640,7 @@ export class DevPanel {
     // 500 is the experimental ceiling (ADR-0015): without a grant for it the
     // panel cannot put the player at the speed the owner is being asked to
     // judge, since earning it by running takes hours.
-    for (const target of [60, 100, 500] as const) {
+    for (const target of [60, 100, 300] as const) {
       const button = document.createElement('button');
       button.textContent = `Grant xp for ${target} m/s`;
       button.dataset.testid = `dev-progression-grant-${target}`;
@@ -1047,6 +1049,7 @@ export class DevPanel {
     // than terrain and has its own button below.
     for (const type of [
       'straightaway',
+      'winding',
       'rolling',
       'sweeping',
       'serpentine',
@@ -1064,6 +1067,33 @@ export class DevPanel {
       typeRow.appendChild(button);
     }
     wrapper.appendChild(typeRow);
+
+    // ---- vertical character (M1.2 section 25) -------------------------------
+    //
+    // Elevation is an independent layer, so "go to the next hilly stretch" is
+    // a different question from "go to the next winding one" and needs its own
+    // controls. The playtest guide asks the owner to judge rolling hills,
+    // ridges, cloud-covered dips and winding uphill road, and they cannot do
+    // that by running until one happens to appear.
+    const verticalRow = document.createElement('div');
+    verticalRow.className = 'dev-row';
+    const verticalLabel = document.createElement('span');
+    verticalLabel.textContent = 'go to next elevation:';
+    verticalRow.appendChild(verticalLabel);
+    wrapper.appendChild(verticalRow);
+
+    const verticalButtonRow = document.createElement('div');
+    verticalButtonRow.className = 'dev-row';
+    for (const character of VERTICAL_CHARACTERS) {
+      const button = document.createElement('button');
+      button.textContent = character;
+      button.dataset.testid = `dev-goto-vertical-${character}`;
+      button.addEventListener('click', () => {
+        this.jumpToNextVerticalCharacter(character);
+      });
+      verticalButtonRow.appendChild(button);
+    }
+    wrapper.appendChild(verticalButtonRow);
 
     const landmarkRow = document.createElement('div');
     landmarkRow.className = 'dev-row';
@@ -1116,6 +1146,48 @@ export class DevPanel {
     }
     if (this.routeReadout !== undefined) {
       this.routeReadout.textContent = `no ${type} formation within 600 cells (12,000 km) ahead`;
+    }
+  }
+
+  /**
+   * Walks forward to the next cell with a given vertical character, and lands
+   * at its deepest or highest point rather than at the cell boundary.
+   *
+   * The boundary is where every profile is level by construction (that is what
+   * makes cells join without a kink), so landing there would show the owner
+   * flat road and call it a ridge.
+   */
+  private jumpToNextVerticalCharacter(character: VerticalCharacter): void {
+    const config = this.options.getConfig();
+    const seedWord = hashSeedString(this.options.simulation.route.worldSeed);
+    const current = cellIndexForStation(this.options.simulation.state.player.stationMetres);
+    const cellCount = Math.ceil(ROUTE_LENGTH_METRES / FORMATION_CELL_LENGTH_METRES);
+    for (let offset = 1; offset <= 600; offset += 1) {
+      const cell = (current + offset) % cellCount;
+      const formation = formationForCell(seedWord, cell, config.route);
+      if (formation.verticalCharacter !== character) {
+        continue;
+      }
+      // Find the station of greatest elevation excursion inside the cell.
+      let elevation = 0;
+      let extremeStation = 0;
+      let extreme = 0;
+      const step = 100;
+      for (let station = 0; station < formation.lengthMetres; station += step) {
+        elevation += planGradeAt(formation.plan, station + step / 2) * step;
+        if (Math.abs(elevation) > Math.abs(extreme)) {
+          extreme = elevation;
+          extremeStation = station;
+        }
+      }
+      this.options.simulation.devJumpToStation(formation.startStationMetres + extremeStation);
+      if (this.routeReadout !== undefined) {
+        this.routeReadout.textContent = `${character}: ${extreme.toFixed(0)} m from the cell's start`;
+      }
+      return;
+    }
+    if (this.routeReadout !== undefined) {
+      this.routeReadout.textContent = `no ${character} cell within 600 cells ahead`;
     }
   }
 

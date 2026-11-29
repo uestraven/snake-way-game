@@ -41,6 +41,15 @@ export interface SnakeWayDebugBridge {
   isPaused(): boolean;
   setPaused(paused: boolean): void;
   snapshot(): Record<string, unknown>;
+  /**
+   * Sets stamina directly, for tests that need an empty or full bar.
+   *
+   * A write, unlike everything else on this bridge, and deliberately narrow:
+   * the alternative is a test that runs for 16 simulated minutes to empty the
+   * bar by running. It is developer-only code and a production build does not
+   * contain it.
+   */
+  setStamina(units: number): void;
 }
 
 declare global {
@@ -181,6 +190,17 @@ function boot(): void {
     })();
   }
 
+  // F2 switches the HUD between the gameplay rows and the full technical
+  // readout (M1.2 section 22). Not developer-only: the technical rows report
+  // production simulation state, and a player who wants to see their curvature
+  // and braking distance is welcome to.
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'F2') {
+      event.preventDefault();
+      hud.toggleTechnical();
+    }
+  });
+
   window.addEventListener('resize', () => renderer.resize());
 
   // Returning to a hidden tab must not replay the elapsed wall-clock time.
@@ -254,6 +274,9 @@ function boot(): void {
       getConfig: () => config,
       isPaused: () => loop.isPaused,
       setPaused,
+      setStamina: (units: number) => {
+        simulation.state.player.staminaUnits = Math.max(0, Math.min(config.stamina.maximum, units));
+      },
       snapshot: () => ({
         tick: simulation.state.tick,
         paused: loop.isPaused,
@@ -298,6 +321,15 @@ function boot(): void {
           simulation.state.player.speedMetresPerSecond,
           config.movement,
         ),
+        // M1.2 additions.
+        staminaUnits: simulation.state.player.staminaUnits,
+        flying: simulation.state.player.flying,
+        attemptFailed: simulation.state.player.attemptFailed,
+        poweredFlightMetres: simulation.state.distances.poweredFlightMetres,
+        flightActivations: simulation.state.distances.flightActivations,
+        flightRecoveries: simulation.state.distances.flightRecoveries,
+        roadElevationMetres: simulation.roadElevationMetres,
+        cloudRelativeAltitudeMetres: simulation.cloudRelativeAltitudeMetres,
         successfulLandings: simulation.state.distances.successfulLandings,
         crossSectionJumps: simulation.state.distances.crossSectionJumps,
         failedJumps: simulation.state.distances.failedJumps,

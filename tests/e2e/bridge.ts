@@ -53,6 +53,20 @@ export interface Snapshot {
   failedJumps: number;
   bypassedForwardMetres: number;
   bypassedBackwardMetres: number;
+  // M1.2 additions.
+  /** Stamina, 0..100 by default. */
+  staminaUnits: number;
+  /** True while powered flight is active. */
+  flying: boolean;
+  /** True once the attempt has been finalised as a failure. */
+  attemptFailed: boolean;
+  poweredFlightMetres: number;
+  flightActivations: number;
+  flightRecoveries: number;
+  /** Absolute road elevation, or null in an authored test world. */
+  roadElevationMetres: number | null;
+  /** Height above the cloud surface; negative inside it. Null in test worlds. */
+  cloudRelativeAltitudeMetres: number | null;
 }
 
 declare global {
@@ -60,6 +74,8 @@ declare global {
     __snakeWay?: {
       snapshot: () => Snapshot;
       isPaused: () => boolean;
+      /** M1.2: sets stamina directly, so a test need not run for 16 minutes. */
+      setStamina: (units: number) => void;
     };
   }
 }

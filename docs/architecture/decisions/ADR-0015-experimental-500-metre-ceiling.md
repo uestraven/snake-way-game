@@ -1,6 +1,10 @@
 # ADR-0015: Experimental 500 m/s ceiling
 
-Status: **proposed — this ADR changes an owner-approved decision (ADR-0012's
+Status: **SUPERSEDED BY ADR-0016.** The owner played it and asked for 300 m/s.
+Retained because its reasoning about steering authority is still correct and is
+what ADR-0016 builds on; only the number was wrong.
+
+Was: **proposed — this ADR changes an owner-approved decision (ADR-0012's
 100 m/s cap) and is not accepted until the owner validates the revised
 controls**
 Date: 2026-11-29

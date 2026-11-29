@@ -295,31 +295,39 @@ these are bounds rather than predictions:
 
 | Assumption | Active travel time |
 | --- | --- |
-| **Always at the earned maximum, following the curve** | **781 hours** |
+| **Always at the earned maximum, M1.2's anchors** | **1,194 hours** |
+| Always at the earned maximum, M1.1's anchors | 781 hours |
 | Always at 100 m/s (M1's cap) | 2,778 hours |
-| Always at 500 m/s (only earned at the very end) | 556 hours |
+| Always at 300 m/s (M1.2's cap, only earned at the very end) | 926 hours |
 | Always at the initial 30 m/s | 9,259 hours |
 
-The 781 hours is the integral of `dd / v(d)` over the curve, computed rather
-than estimated — an earlier draft of this table guessed "about 1,500 hours",
-which was wrong by nearly a factor of two.
+Computed, not estimated: `npm run report:progression` integrates `dd / v(d)`
+over the curve and prints its own convergence check. An earlier draft of this
+table guessed "about 1,500 hours", which was wrong by nearly a factor of two.
 
-So the anchored curve takes M1's 2,778 hours down to **781 hours** if the
-player always runs at their maximum. That is a large change and the owner
-should see it as one: it is 28% of M1's figure, and M1's figure was itself
-accepted as a deliberate design choice (ADR-0012). The curve is faster because
-it grants speed much earlier — 100 m/s at 5,000 km, where M1's curve took
-2,200 km to reach 100 and then stopped.
+The scale has now moved three times: M1's 2,778 hours (accepted as a
+deliberate design choice in ADR-0012), M1.1's 781, and M1.2's **1,194**. The
+movement is a by-product rather than a decision — each milestone changed the
+cap or the anchors for other reasons and the duration followed. M1.2's figure
+is 43% of M1's.
 
-Two caveats that make 781 an optimistic floor rather than a prediction:
+Six assumptions make 1,194 hours a FLOOR rather than a prediction, and
+`npm run report:progression` prints all of them next to the number:
 
-- it assumes the player holds their maximum continuously, and the measured
-  reality is that high speeds are only sustainable on suitable terrain. A
-  500 m/s run through tight terrain falls (see `HIGH_SPEED_MOVEMENT.md` §0);
-- it ignores every fall. R07 resets the journey to kilometre zero, so a real
-  playthrough is the sum of many attempts.
+- the player runs continuously, holding forward and Shift, for the whole
+  journey;
+- they always run at their current maximum — and the speed target exists
+  precisely because they should not: the measured result of taking tight
+  terrain at the ceiling is a fall;
+- no falls. R07 resets to kilometre zero, so one fall at kilometre 900,000
+  costs more than this entire estimate;
+- no shortcuts, which bypass 0.9% by jumping and 0.8% more by flight, and
+  which cost more time than they save above about 240 m/s anyway;
+- no flight, which is nine times slower over a journey;
+- experience accrues at one unit per eligible grounded running metre, with no
+  multiplier.
 
-**This is the number to look at if 781 hours is not the intended scale.** The
+**This is the number to look at if 1,194 hours is not the intended scale.** The
 anchors are a single table in `GameConfig.ts`.
 
 ### What is still open
@@ -327,5 +335,6 @@ anchors are a single table in `GameConfig.ts`.
 | # | Decision | Needed |
 | --- | --- | --- |
 | P9 | Is the anchored curve's shape right? It is the brief's proposal, measured and implemented, not a validated balance. | Direction after playing |
-| P10 | Experience is earned per route metre while running, so a player who takes shortcuts earns less. Deliberate (ADR-0009), but the interaction with the 500 m/s cap has not been examined. | Direction |
+| P10 | Experience is earned per route metre while running, so a player who takes shortcuts earns less. Deliberate (ADR-0009), but the interaction with the speed cap has not been examined. | Direction |
+| P12 | Stamina now bounds the run speed as well: at zero it tapers to a walk. With the brief's 0.1/s running cost that is 16.7 minutes of running, a 2% tax on the journey. Whether progression and stamina should interact more than that is open. | Direction after playing |
 | P11 | What progression means once the cap is reached at the route's end — i.e. nothing after the last anchor. | Direction |

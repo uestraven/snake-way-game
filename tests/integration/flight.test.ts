@@ -214,6 +214,41 @@ describe('powered flight', () => {
   });
 });
 
+describe('what must NOT change stamina (section 13)', () => {
+  it('a developer teleport neither spends nor recovers it', () => {
+    const simulation = simulationAt(60_000);
+    simulation.state.player.staminaUnits = 42;
+    simulation.devJumpToStation(500_000);
+    expect(simulation.state.player.staminaUnits).toBe(42);
+    simulation.devJumpToStation(60_000);
+    expect(simulation.state.player.staminaUnits).toBe(42);
+  });
+
+  it('a step that is never taken cannot recover it', () => {
+    // Section 13: "Paused or backgrounded simulation does not recover
+    // stamina." That holds by construction -- stamina moves only inside
+    // `stepPlayer` -- and this asserts the construction rather than trusting
+    // it, because a future "catch up on elapsed time" change would break it
+    // silently.
+    const simulation = simulationAt(60_000);
+    simulation.state.player.staminaUnits = 17;
+    // Time passes; no step is taken.
+    simulation.setInput(held({}));
+    expect(simulation.state.player.staminaUnits).toBe(17);
+  });
+
+  it('running spends it and standing still recovers it', () => {
+    const simulation = simulationAt(60_000);
+    simulation.state.player.staminaUnits = 50;
+    run(simulation, held({ forward: true, run: true }), 10);
+    const afterRunning = simulation.state.player.staminaUnits;
+    expect(afterRunning).toBeLessThan(50);
+
+    run(simulation, held({}), 5);
+    expect(simulation.state.player.staminaUnits).toBeGreaterThan(afterRunning);
+  });
+});
+
 describe('flight and the failure boundary (section 15)', () => {
   it('cannot be activated once the attempt has been finalised', () => {
     const simulation = simulationAt(60_000);

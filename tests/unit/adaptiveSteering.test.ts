@@ -273,6 +273,39 @@ describe('running-speed target notches survive the frame/step mismatch', () => {
     expect(simulation.state.player.runTargetMetresPerSecond).toBeCloseTo(earned - step, 6);
   });
 
+  it('keeps a flight toggle pressed on a frame that ran no step', () => {
+    // D-18 again, in a new control. The flight toggle is an event count and
+    // was stored on the intent, which the frame overwrites -- so a press on a
+    // frame too short to run a fixed step was dropped. Under software
+    // rendering that is the common case, and a browser test caught it after
+    // every unit test (which always steps immediately after setting input)
+    // had passed.
+    const simulation = simulationAtRest();
+    expect(simulation.state.player.flying).toBe(false);
+
+    // Frame 1: the key is pressed, no step runs.
+    simulation.setInput({ ...EMPTY_INPUT, flightToggles: 1 });
+    expect(simulation.state.player.flying).toBe(false);
+
+    // Frame 2: nothing pressed, and this time a step runs.
+    simulation.setInput(EMPTY_INPUT);
+    simulation.step(1 / 60);
+    expect(simulation.state.player.flying).toBe(true);
+  });
+
+  it('applies a flight toggle exactly once across several steps in one frame', () => {
+    const simulation = simulationAtRest();
+    simulation.setInput({ ...EMPTY_INPUT, flightToggles: 1 });
+    simulation.step(1 / 60);
+    simulation.step(1 / 60);
+    simulation.step(1 / 60);
+    // One activation, not three: three would have charged three activation
+    // costs and left flight off (odd/even flipping).
+    expect(simulation.state.player.flying).toBe(true);
+    const spent = simulation.config.stamina.maximum - simulation.state.player.staminaUnits;
+    expect(spent).toBeLessThan(simulation.config.stamina.flightActivationCost + 1);
+  });
+
   it('keeps both notches when two frames pass with no step between them', () => {
     const simulation = simulationAtRest();
     const earned = simulation.config.movement.runSpeedMetresPerSecond;

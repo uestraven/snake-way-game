@@ -203,11 +203,20 @@ test.describe('M0.1 developer fixtures in the browser', () => {
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
 
+    // M1.2 made the HUD a short gameplay readout by default, with the
+    // technical rows behind F2. This test is about the technical diagnostics,
+    // so it asks for them.
+    await page.keyboard.press('F2');
+
     await expect(page.getByTestId('hud-speed')).toContainText('km/h');
     await expect(page.getByTestId('hud-speed')).toContainText('target');
     await expect(page.getByTestId('hud-geometry')).toContainText('width');
     await expect(page.getByTestId('hud-geometry')).toContainText('curvature');
-    await expect(page.getByTestId('hud-braking')).toContainText('stop in');
+    // M1.2 renamed this row's contents: it now reports the coasting distance
+    // AND the active-brake distance side by side, because the difference is
+    // the point of the brake.
+    await expect(page.getByTestId('hud-braking')).toContainText('coast');
+    await expect(page.getByTestId('hud-braking')).toContainText('BRAKE');
     await expect(page.getByTestId('hud-braking')).toContainText('substeps');
     await expect(page.getByTestId('hud-cameraView')).toContainText('look-ahead');
     await expect(page.getByTestId('hud-cameraView')).toContainText('visible road');

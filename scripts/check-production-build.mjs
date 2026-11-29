@@ -44,7 +44,11 @@ const FORBIDDEN = [
   // reach a production bundle. The cap's enforcement must, so the flag's own
   // name is in REQUIRED below, not here.
   'DEVELOPER (uncapped',
+  // The label moves with the cap, so every version of it is listed: a stale
+  // entry would silently stop checking anything.
   'above the 100 m/s production cap',
+  'above the 500 m/s production cap',
+  'above the 300 m/s production cap',
   // M1 developer route inspector and formation navigation.
   'M1 route inspector',
   'dev-goto-',
@@ -56,6 +60,10 @@ const FORBIDDEN = [
   "Princess Snake's palace branch",
   'Princess Snake Palace',
   'dev-world-palace',
+  // M1.2 developer-only controls.
+  'go to next elevation',
+  'dev-goto-vertical-',
+  'setStamina',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

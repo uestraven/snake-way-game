@@ -74,6 +74,8 @@ export class Simulation {
   private intent: MovementIntent = intentFromInput(EMPTY_INPUT);
   /** Target notches pressed but not yet consumed by a fixed step. */
   private pendingRunTargetDelta = 0;
+  /** Flight toggles pressed but not yet consumed by a fixed step. */
+  private pendingFlightToggles = 0;
   private previousPoseValue: RenderPose = ZERO_POSE;
   private currentPoseValue: RenderPose = ZERO_POSE;
   private lastRebaseEvent: RebaseEvent | null = null;
@@ -215,7 +217,8 @@ export class Simulation {
   setInput(snapshot: InputSnapshot): void {
     this.input = snapshot;
     this.pendingRunTargetDelta += snapshot.runTargetDelta;
-    this.intent = { ...intentFromInput(snapshot), runTargetDelta: 0 };
+    this.pendingFlightToggles += snapshot.flightToggles;
+    this.intent = { ...intentFromInput(snapshot), runTargetDelta: 0, flightToggles: 0 };
   }
 
   get currentInput(): InputSnapshot {
@@ -232,12 +235,24 @@ export class Simulation {
       ? maxRunSpeedForExperience(this.state.progression.experienceMetres, progression)
       : 0;
 
-    // The accumulated target notches belong to this step and no other.
+    // The accumulated control EVENTS belong to this step and no other.
+    //
+    // Both of these are counts rather than held state, and both were dropped
+    // by the first version of this code for the same reason: the intent is
+    // overwritten every frame, and a frame runs zero, one or several fixed
+    // steps. D-18 was this defect for the speed target; the flight toggle was
+    // written with the same mistake and found by a browser test, where frames
+    // are long and a keypress often lands on a frame that runs no step at all.
     const intent =
-      this.pendingRunTargetDelta === 0
+      this.pendingRunTargetDelta === 0 && this.pendingFlightToggles === 0
         ? this.intent
-        : { ...this.intent, runTargetDelta: this.pendingRunTargetDelta };
+        : {
+            ...this.intent,
+            runTargetDelta: this.pendingRunTargetDelta,
+            flightToggles: this.pendingFlightToggles,
+          };
     this.pendingRunTargetDelta = 0;
+    this.pendingFlightToggles = 0;
 
     const result = stepPlayer(
       this.state,

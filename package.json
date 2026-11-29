@@ -31,6 +31,7 @@
     "check:production": "node scripts/check-production-build.mjs",
     "report:endpoint": "node scripts/run.mjs scripts/endpoint-investigation.ts",
     "report:endpoint-window": "node scripts/run.mjs scripts/endpoint-window.ts",
+    "report:flight-topology": "node scripts/run.mjs scripts/flight-topology-report.ts",
     "report:flight": "node scripts/run.mjs scripts/flight-report.ts",
     "report:geometry": "node scripts/run.mjs scripts/geometry-report.ts",
     "report:jumps": "node scripts/run.mjs scripts/jump-capability.ts",

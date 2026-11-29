@@ -352,7 +352,7 @@ test.describe('visual evidence', () => {
 
   /** M1.1: the new terrain, the speed controls and the palace. */
   test('captures the M1.1 terrain, controls and landmark', async ({ page }) => {
-    // Accelerating to the 500 m/s ceiling is 31 seconds of simulated time at
+    // Accelerating to the 300 m/s ceiling is 19 seconds of simulated time at
     // the fixed 16 m/s^2, and software rendering makes a simulated second cost
     // several wall seconds.
     test.setTimeout(240_000);
@@ -372,15 +372,15 @@ test.describe('visual evidence', () => {
     await shoot(page, '38-m11-straightaway');
 
     // Running at the experimental cap on it.
-    await page.getByTestId('dev-speed-500').click();
+    await page.getByTestId('dev-speed-300').click();
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');
     await page.waitForFunction(
-      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 400,
+      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 250,
       undefined,
       { timeout: 200_000 },
     );
-    await shoot(page, '39-m11-500-metres-per-second');
+    await shoot(page, '39-m12-250-metres-per-second');
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
 

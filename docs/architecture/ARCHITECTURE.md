@@ -27,10 +27,13 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0009](decisions/ADR-0009-experience-is-route-metres-while-running.md) — running experience is route metres earned while running
 - [ADR-0010](decisions/ADR-0010-hierarchical-generation-and-macro-trunk.md) — three generation scales and a bounded macro trunk
 - [ADR-0011](decisions/ADR-0011-route-manifest-and-proximity-table.md) — a route manifest and proximity table shipped as built data
-- [ADR-0012](decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md) — literal distance at a 100 m/s cap, and a 2,778-hour journey (**the cap is superseded by ADR-0015; literal distance stands**)
+- [ADR-0012](decisions/ADR-0012-literal-distance-at-a-100-metre-cap.md) — literal distance at a 100 m/s cap, and a 2,778-hour journey (**the cap is superseded by ADR-0016 via ADR-0015; literal distance stands**)
 - [ADR-0013](decisions/ADR-0013-swept-airborne-collision.md) — swept airborne landing on the closing gap (supersedes ADR-0007's landing rule)
 - [ADR-0014](decisions/ADR-0014-adaptive-steering-constant-lateral-acceleration.md) — steering at constant maximum lateral acceleration
-- [ADR-0015](decisions/ADR-0015-experimental-500-metre-ceiling.md) — experimental 500 m/s ceiling (**proposed**, needs owner approval)
+- [ADR-0015](decisions/ADR-0015-experimental-500-metre-ceiling.md) — experimental 500 m/s ceiling (**superseded by ADR-0016**)
+- [ADR-0016](decisions/ADR-0016-experimental-300-metre-ceiling.md) — experimental 300 m/s ceiling, and the ceiling as a terrain constraint (**proposed**, supersedes ADR-0015)
+- [ADR-0017](decisions/ADR-0017-independent-vertical-layer.md) — elevation as an independent layer over the horizontal templates
+- [ADR-0018](decisions/ADR-0018-stamina-limited-flight.md) — bounded, stamina-limited flight (**proposed**, reverses a previous exclusion)
 
 ---
 

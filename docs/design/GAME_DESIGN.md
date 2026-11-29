@@ -52,6 +52,43 @@ between them.
 **[PROPOSED]** A jump exists only as an M0 feasibility experiment. Whether the
 shipped game has a jump is an open design decision (§10).
 
+### Braking (M1.2 §11) — **[PROPOSED]**
+
+`Ctrl` brakes at 70 m/s² (3.2 g) against the 22 m/s² of coasting: 641 m from
+the 300 m/s ceiling against 2,044 m. Holding backward while moving forward
+brakes to a stop before reversing. Braking never steers and nothing brakes
+automatically — there is no assistance before a curve, which would be
+automatic driving by another name.
+
+### Flight (M1.2 §§14–16) — **[PROPOSED]**, and an intentional revision
+
+Flight was previously excluded. The owner asked for it directly after playing
+M1.1: *"Goku should be able to fly. Flight should consume extreme amounts of
+stamina so that running remains the primary means of travel."*
+
+It is **bounded and stamina-limited**, never free:
+
+- `F` to activate, costing 10 of 100 stamina, then 8 per second — 11.3 seconds
+  on a full bar, with no recovery while flying;
+- entirely manual: holding forward to move, `A`/`D` to steer, `Space` and
+  `Ctrl` for vertical. No autonomous movement, no route following, no automatic
+  landing, no unlimited hovering, no unlimited altitude (600 m);
+- 120 m/s, which is 40% of the running ceiling. **Measured never to beat
+  running at any point on the progression curve** — 1.1× at the start of the
+  game and 11.3× at the end (`docs/evidence/flight-balance.txt`).
+
+Its purpose is tactical: rescuing a missed jump before the failure boundary
+(§4), crossing what a jump cannot, and seeing where the road goes.
+
+### Stamina (M1.2 §13) — **[PROPOSED]**
+
+One resource shared by running, jumping and flight. Running costs 0.1 per
+second against 5 per second of resting recovery, which is a 2% tax on the
+journey; flight costs 80 times as much per second. At zero stamina running
+tapers to a walk rather than stopping, and walking is always possible.
+
+See `docs/design/STAMINA_AND_FLIGHT.md`.
+
 ---
 
 ## 3. The million-kilometre journey
@@ -259,10 +296,14 @@ Each of these is unresolved and needs the project owner.
 | ~~D4~~ | ~~Road width~~ | **RESOLVED (M1):** 11 m everywhere; it does not vary along the route. | — |
 | ~~D5~~ | ~~Whether curvature may vary by station~~ | **RESOLVED (M1):** curvature varies by FORMATION, not by station. Tight and open road are mixed throughout rather than tight-early and open-late. | — |
 | ~~D13~~ | ~~What progression means after the cap is reached at ~2,200 km~~ | **ADDRESSED (M1.1):** the anchored curve spreads improvement across the whole route, reaching the cap only at the end. What happens *after* the final anchor is still open (P11). | — |
-| D16 | Is 500 m/s the right ceiling, and is 781 hours the right journey scale? | Both were derived from M1.1's experiments rather than chosen; they change the game's shape | A decision after playing |
+| ~~D16~~ | ~~Is 500 m/s the right ceiling?~~ | **ANSWERED by the owner (M1.2): no, 300 m/s.** Which turned out to decide how curved the road could be as well -- see `PROCEDURAL_GENERATION.md` §0b. The journey is now 1,194 hours, and whether THAT is the right scale is still open. | Scale still open |
 | D17 | Is 14.7 g the right lateral-acceleration budget for steering? | Sets how heavy the controls feel at every speed above 100 m/s | A direction after playing |
+| D19 | Is the stamina running cost (0.1/s, a 2% tax on the journey) enough for stamina to be a mechanic at all while running? | A full bar is 16.7 minutes of running; the duty cycle is 98%. Raising it is the single number that would make stamina felt | A direction after playing |
+| D20 | Should the irreversible failure boundary apply while flying under power? | It does now: flying 140 m below the road you left ends the attempt, so flight cannot be used to explore below the road. The alternative is a separate, deeper boundary for flight | A decision after playing |
+| D21 | Is 120 m/s the right flight speed? | At the brief's suggested 300 m/s, flight would be the fastest way to travel for the first 7,000 km, which section 16 forbids. 120 never beats running, but the margin at the very start is only 1.1x | A direction after playing |
+| D22 | Should the palace silhouette become solid, now that flight can reach it? | It stands 170 m to the side of the road and 34 m below, which is inside one bar of flight. It currently has no collision | M8, but worth knowing now |
 | D18 | Should the route offer gaps that are challenging at 500 m/s? | At the new ceiling the usable jump range is 673 m against a widest built gap of 191 m, so range no longer limits anything; and because flight time is fixed at 2.22 s, a shortcut is SLOWER than running round it above 236 m/s. Shortcuts remain a skill expression but are no longer a time saving | A direction after playing |
-| D14 | Whether ~1% of the route being bypassable by shortcuts is the right magnitude | Sets how much shortcuts matter against the pilgrimage | A direction, after playing |
+| D14 | Whether ~1.7% of the route being bypassable by shortcuts is the right magnitude | Jumping bypasses 0.9%; flight adds about 0.8% by crossing the serpentines and coils that were deliberately out of jump range. Both cost more time than they save above about 240 m/s | A direction, after playing |
 | D15 | Whether the macro trunk's bounded heading is acceptable aesthetically | The route no longer doubles back at the largest scale, which removed a visual effect the owner had noticed | Direction, after playing |
 | D6  | Whether edge forgiveness (coyote time) is permitted                  | Affects whether R07 feels fair or cruel                           | Approve or reject in principle                                 |
 | D7  | Whether the game has a jump                                          | Changes level grammar and the failure model                       | Keep, cut, or defer to playtesting                             |

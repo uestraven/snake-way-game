@@ -34,10 +34,10 @@ async function openDevPanel(page: Page): Promise<void> {
  */
 const HIGH_SPEED_TEST_TIMEOUT_MS = 240_000;
 const HIGH_SPEED_WAIT_MS = 200_000;
-const HIGH_SPEED_REACHED_METRES_PER_SECOND = 400;
+const HIGH_SPEED_REACHED_METRES_PER_SECOND = 250;
 
-test.describe('M1.1 experimental 500 m/s ceiling', () => {
-  test('progression tops out at 500 m/s, not 100', async ({ page }) => {
+test.describe('M1.2 experimental 300 m/s ceiling', () => {
+  test('progression tops out at 300 m/s, not 100', async ({ page }) => {
     await openDevPanel(page);
     await page.getByTestId('dev-progression-grant-100').click();
     await page.waitForFunction(
@@ -51,7 +51,7 @@ test.describe('M1.1 experimental 500 m/s ceiling', () => {
     // at or below the new one.
     const state = await snapshot(page);
     expect(state.maxRunSpeedMetresPerSecond).toBeGreaterThan(99);
-    expect(state.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(500.001);
+    expect(state.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(300.001);
   });
 
   test('runs far above the old 100 m/s cap in play on suitable road', async ({ page }) => {
@@ -59,7 +59,7 @@ test.describe('M1.1 experimental 500 m/s ceiling', () => {
     await openDevPanel(page);
     // A straightaway is what 500 m/s is for; tight terrain is measurably not.
     await page.getByTestId('dev-goto-straightaway').click();
-    await page.getByTestId('dev-speed-500').click();
+    await page.getByTestId('dev-speed-300').click();
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');
     await page.waitForFunction(
@@ -85,19 +85,20 @@ test.describe('M1.1 adaptive steering', () => {
     const atRest = await snapshot(page);
     expect(atRest.steeringSensitivity).toBeCloseTo(1, 3);
 
-    await page.getByTestId('dev-speed-500').click();
+    await page.getByTestId('dev-speed-300').click();
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');
     await page.waitForFunction(
-      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 400,
+      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 250,
       undefined,
       { timeout: HIGH_SPEED_WAIT_MS },
     );
     const fast = await snapshot(page);
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
-    // At 400+ m/s the derived curve gives 15% or less.
-    expect(fast.steeringSensitivity).toBeLessThan(0.16);
+    // At 250+ m/s the derived curve gives `budget / (v * fullAuthority)`,
+    // which is 144 / (250 * 2.4) = 24% or less.
+    expect(fast.steeringSensitivity).toBeLessThan(0.25);
     expect(fast.steeringSensitivity).toBeGreaterThan(0);
   });
 
@@ -191,24 +192,29 @@ test.describe('M1.1 running-speed target', () => {
     test.setTimeout(HIGH_SPEED_TEST_TIMEOUT_MS);
     await openDevPanel(page);
     await page.getByTestId('dev-goto-straightaway').click();
-    await page.getByTestId('dev-speed-500').click();
-    // Drop the target well below the maximum, then run flat out. 14 notches of
-    // 25 m/s take the target from 500 to 150; the wait is for the simulation to
-    // have consumed them all, because the presses land faster than fixed steps
-    // run under software rendering.
-    for (let i = 0; i < 14; i += 1) {
+    await page.getByTestId('dev-speed-300').click();
+    // Drop the target well below the maximum, then run flat out. Six notches
+    // of 25 m/s take the target from 300 to 150; the wait is for the
+    // simulation to have consumed them all, because the presses land faster
+    // than fixed steps run under software rendering.
+    //
+    // It was 14 notches when the ceiling was 500. At 300 that overshoots to
+    // the walk-speed floor of 8 m/s, and the test then waited forever for a
+    // speed above 50 that the target itself forbade.
+    for (let i = 0; i < 6; i += 1) {
       await page.keyboard.press('BracketLeft');
     }
     await page.waitForFunction(
       () => {
         const value = window.__snakeWay?.snapshot().runTargetMetresPerSecond ?? 0;
-        return value > 0 && value < 200;
+        return value > 100 && value < 200;
       },
       undefined,
       { timeout: 20_000 },
     );
     const target = await snapshot(page);
     expect(target.runTargetMetresPerSecond).toBeLessThan(200);
+    expect(target.runTargetMetresPerSecond).toBeGreaterThan(100);
 
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');

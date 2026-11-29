@@ -140,8 +140,8 @@ test.describe('M0.2 running progression', () => {
     await openDevPanel(page);
     await page.getByTestId('dev-progression-accelerated').click();
     // Was `grant-150`, and asserted a maximum above 100 m/s. The ceiling has
-    // moved twice since (ADR-0012's 100, then ADR-0015's experimental 500), so
-    // the assertion is written against what this test is actually about:
+    // moved three times since (ADR-0012's 100, ADR-0015's 500, and M1.2's
+    // 300), so the assertion is written against what this test is about:
     // RETENTION across a fall. It grants the 100 m/s target and asserts only
     // that the maximum is well past the 60 m/s the owner enjoyed and no higher
     // than the ceiling -- accelerated progression is on, so running before the
@@ -151,7 +151,7 @@ test.describe('M0.2 running progression', () => {
     await holdFor(page, ['w', 'Shift'], 1200);
     const before = await snapshot(page);
     expect(before.maxRunSpeedMetresPerSecond).toBeGreaterThan(60);
-    expect(before.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(500.001);
+    expect(before.maxRunSpeedMetresPerSecond).toBeLessThanOrEqual(300.001);
 
     // Steer off the edge and wait for the reset.
     await page.keyboard.down('w');
@@ -204,13 +204,25 @@ test.describe('M0.2 jump laboratory', () => {
     expect(before.grounded).toBe(true);
 
     await page.keyboard.down('Space');
-    await page.waitForFunction(() => window.__snakeWay?.snapshot().grounded === false, undefined, {
-      timeout: 10_000,
-    });
+    // The condition asserts the whole airborne state, rather than waiting for
+    // `grounded === false` and then sampling in a SECOND round trip: at 60 Hz
+    // a round trip is several steps, and a short jump can be over by the time
+    // the sample arrives. This failed once that way, reporting a height of
+    // exactly 0 -- the character had already landed.
+    await page.waitForFunction(
+      () => {
+        const state = window.__snakeWay?.snapshot();
+        return (
+          state !== undefined &&
+          state.grounded === false &&
+          state.airborneCartesian === true &&
+          state.heightMetres > 0
+        );
+      },
+      undefined,
+      { timeout: 10_000 },
+    );
     await page.keyboard.up('Space');
-    const airborne = await snapshot(page);
-    expect(airborne.heightMetres).toBeGreaterThan(0);
-    expect(airborne.airborneCartesian).toBe(true);
 
     // Wait for a definite outcome: a landing, or a fall. Waiting only on
     // `grounded` would also be satisfied by the post-fall reset.

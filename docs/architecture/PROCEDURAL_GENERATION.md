@@ -1,12 +1,165 @@
 # Procedural Generation
 
-**Milestone:** M1, extended by M1.1 (§0 below)
-**Status:** implemented; generation version 3
+**Milestone:** M1, extended by M1.1 (§0) and M1.2 (§0b)
+**Status:** implemented; generation version 4, identity `a027a568c1923e4e`
 **Scope:** how Snake Way is generated at three scales, why it is addressed the
 way it is, and the geometric claims the design rests on — including the ones
 that turned out to be false.
 
 ---
+
+## 0b. M1.2: why the road read as straight, and what changed
+
+### The complaint, and the measurement that explained it
+
+> *"Terrain variety has improved but remains insufficient. The road appears to
+> consist primarily of long straightaways interrupted by random sections of
+> extreme turns. Snake Way should feel more naturally serpentine. Curves do not
+> need to turn 180 degrees."*
+
+M1.1's terrain report said the route was 30.5% serpentine and met every target
+in its table. Both statements were true, and the owner was right, because a
+formation's NAME is not its geometry. `npm run report:geometry` is new in M1.2
+and measures what the road does, length-weighted over all 1,000,000 km:
+
+| | M1.1 | M1.2 | |
+| --- | --- | --- | --- |
+| Effectively straight | **86.1%** | **36.2%** | radius above 4,091 m |
+| Longest continuous straight | **2,090 km** | **97 km** | |
+| 99th percentile straight run | 161 km | 10 km | |
+| Median bend angle | **111°** | **25°** | |
+| Bends over 90° | **100%** | **5.7%** | |
+| Near-180° reversals, per 1,000 km | 22.6 | 7.0 | |
+| Bends per 1,000 km | 156 | 478 | |
+| Median radius of curved road | 455 m | 2,988 m | |
+| Kilometres turning 10° or more | 18.3% | 72.1% | |
+| Curving AND graded | 11.3% | 28.9% | |
+
+"Effectively straight" is defined as road that deflects less than one road
+width (11 m) over a 300 m sight line, which is a radius of 4,091 m. That
+threshold is a judgement about perception, but it is a judgement expressed in
+metres, which can be argued with — unlike a formation name.
+
+### The cause: the speed ceiling decided the curvature
+
+This is the part worth remembering. Adaptive steering (M1.1, ADR-0014) holds
+lateral acceleration constant, so the tightest radius followable at the speed
+cap is
+
+```
+R_followable = v / (budget / v) = v^2 / budget
+```
+
+and the generator builds high-speed road at three times that, to leave steering
+margin. Against the 4,091 m straight-looking threshold:
+
+| Cap | Followable | Road built at | Visibly curved? |
+| --- | --- | --- | --- |
+| 100 m/s | 69 m | 772 m | yes |
+| **500 m/s** | **1,736 m** | **5,208 m** | **no — above the threshold** |
+| 300 m/s | 625 m | 1,875 m | yes |
+
+At 500 m/s, "runnable at the cap" and "visibly curved" were **mutually
+exclusive**. Every `sweeping` formation, every `rolling` bend and every
+straightaway drift was above the threshold, so the only curvature a player
+could see came from the tight formations — radii of a few hundred metres
+turning more than 90°. Hence "long straightaways interrupted by random sections
+of extreme turns": that is literally what the generator could produce.
+
+**The owner's two requests were the same request.** "More naturally serpentine"
+and "300 m/s" are the same change seen from opposite ends, and lowering the cap
+is what made the terrain fix possible rather than merely desirable.
+
+The same relationship governs elevation: the crest-safety bound is
+`kappa_v <= g / v^2`, so a grade change needs 1.1 km at 500 m/s and 410 m at
+300. Hills were impossible at the old ceiling for the same reason curves were.
+
+### What changed in the generator
+
+**A new horizontal register.** `winding` (30% of the route) is a chain of
+alternating arcs with no straights between them, at radii between the
+followable minimum and the straight-looking threshold, turning 20–55° per bend.
+It is the middle register M1.1 did not have.
+
+**Arcs sized to fill their cell.** `arcOfLength` solves for the angle that
+makes an arc an exact length, ramps included, so a template can fill its cell
+with curvature instead of leaving a remainder for `fitPlanToLength` to pour
+into a straight. The first draft of `winding` left its leads flexible and the
+slack inflated them to 1.8 km — straights at both ends of a formation whose
+whole purpose is to wind.
+
+**Bend angles bounded well under 90°.** Serpentine lobes went from a fixed 92°
+to 55–80°, and the radius is now derived from whichever angle is chosen rather
+than from a constant. Note which way that works: a GENTLER lobe needs a LARGER
+radius to stay out of jump range, because it doubles back less and therefore
+passes closer to itself.
+
+**No two consecutive straightaway stretches.** A stretch fixes a category for
+four cells (80 km) and nothing stopped several adjacent stretches rolling
+`straightaway`; the measured consequence was 2,090 km of continuous straight on
+the M1.1 world and 481 km on M1.2's first draft. The lookback is exactly one
+stretch and costs one extra hash, so cell generation stays O(1).
+
+**Elevation became its own layer.** `VerticalProfiles.ts` gives each cell a
+grade profile of breakpoints interpolated linearly, chosen from a hash that is
+INDEPENDENT of the horizontal category, which is what section 5 means by
+requiring the two to vary independently. Grade used to be a property of each
+primitive, so the road could only change height where the horizontal template
+happened to have a boundary, and `planGradeAt` ramped every primitive's grade
+to zero at both ends — a hill built from two graded primitives had a flat spot
+in the middle.
+
+The one deliberate coupling: the `rolling` category pins its vertical character
+to `hilly`. Section 5 asks for 30% "rolling, hilly sections", and leaving that
+share to an independent roll would make it a matter of luck.
+
+### Measured distribution
+
+| Category | Measured | Target |
+| --- | --- | --- |
+| Long straightaways | 14.6% | 15% |
+| Gently winding | 29.6% | 30% |
+| Rolling and hilly | 30.6% | 30% |
+| Pronounced serpentine | 20.3% | 20% |
+| Tight and exceptional | 4.9% | 5% |
+
+Elevation: median relief 44 m per 20 km cell, 95.3% of cells with 20 m or more,
+total climb 5,819 km over the route, maximum grade 8.5%.
+
+### D-19: the route sank 68.9 km
+
+Found by the new elevation measurement, and present since M1.
+
+Every formation is net-zero in HEADING by construction (ADR-0010) and none was
+net-zero in ELEVATION. `vertical-stack` formations descend by design — their
+decks are their grade — and nothing climbed back, so about 800 of them over the
+route accumulated into the road ending **68.9 km below its starting
+elevation**, with a low point 17.5 km down. The previous reports measured
+chunk-local elevation only, which is why it had never been seen.
+
+Two fixes, both measured rather than reasoned:
+
+- a **recovery climb** after each stack, sized from the elevation the finished
+  plan actually delivers (not from the grade its primitives declare, which
+  differ by a ramp's worth each), with a loud throw if the residual exceeds 1 m;
+- an **exact net-zero correction** on every vertical profile: a window-shaped
+  bump whose integral cancels the profile's residual. A metre per cell does not
+  sound like much and it is 50,000 cells.
+
+The route now stays within **−213 m to +280 m** over 1,000,000 km.
+
+That property is what makes an absolute cloud surface possible at all (§8 of
+the brief), and it makes the road's absolute elevation an O(1) query: a cell's
+profile integrated from its own start, because every cell boundary is at the
+entrance's elevation.
+
+### What did not change
+
+The architecture. Cells are still 20 km, chunks still 2 km, geometry is still a
+pure hash of (seed, index), the macro trunk is still a bounded closed form, and
+every formation still turns a net zero. The generation version is 4 and the
+seed is unchanged; the identity is `a027a568c1923e4e` and the route still
+passes 21 of 21 validation checks with zero intersections.
 
 ## 0. M1.1: terrain balance
 

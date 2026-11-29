@@ -1,13 +1,80 @@
 # High-Speed Movement
 
-**Milestone:** M0.1, extended by M1.1 (§0 below)
-**Status:** M1.1's steering model is implemented; the 500 m/s ceiling is
-**experimental and awaiting the owner's validation**
+**Milestone:** M0.1, extended by M1.1 (§0) and M1.2 (§0c)
+**Status:** the adaptive steering model stands; the ceiling is **300 m/s,
+experimental, and awaiting the owner's validation**
 **Scope:** what changes about movement, collision, geometry and the camera when
 the character travels between 40 km/h and 100,000 km/h.
 
 Companion documents: `WORLD_SCALE_FEASIBILITY.md` (why these speeds are on the
 table at all), `docs/milestones/M11.md` (acceptance, defects, limitations).
+
+---
+
+## 0c. M1.2: the ceiling came back down, and braking arrived
+
+### What the owner said after playing M1.1
+
+> *"Hairpin turns are virtually impossible to navigate at 500 m/s.
+> Deceleration needs to be easier. A maximum running speed of 300 m/s is
+> preferable."*
+
+All three are the same complaint from different angles, and the first two
+follow from the third.
+
+### 300 m/s, and what it bought
+
+The cap is not just a player limit: it decides how curved the road is allowed
+to be, because the followable radius goes as `v^2 / budget`. See
+`PROCEDURAL_GENERATION.md` §0b for the full argument -- at 500 m/s road
+runnable at the cap was NECESSARILY straight-looking, and lowering the cap is
+what made organic curvature possible.
+
+Steering was recalibrated by construction rather than by hand: everything in
+§0's model is derived from the cap, so changing the constant moved the whole
+curve. At 300 m/s the yaw rate at the cap is 0.48 rad/s (up from 0.288),
+the tightest followable radius is 625 m (down from 1,736), and the road is
+built at 1,875 m -- asking for 33% of the available authority, exactly as
+before.
+
+### Active braking
+
+Coasting decelerates at 22 m/s^2, which from 300 m/s is 13.6 s and 2,044 m.
+`Ctrl` brakes at **70 m/s^2 (3.2 g)**: 4.3 s and **641 m**, a factor of 3.2.
+Measured in `docs/evidence/braking.txt` at 30, 60, 100, 200 and 300 m/s.
+
+Four cases, in priority order:
+
+| Input | Result |
+| --- | --- |
+| `Ctrl` held | 70 m/s^2 toward a standstill |
+| Backward held while moving forward | the same -- brake first, reverse after |
+| No throttle | coast at 22 m/s^2 |
+| Throttle | approach the target speed |
+
+The second case is explicit in the brief and is not what the fourth would do on
+its own: approaching the backward target from +300 m/s would sweep through zero
+and reverse in one continuous motion at the coasting rate. Braking first makes
+`S` mean "stop, then back up".
+
+**A fixed rate, not a constant time.** A constant-time brake (stop in 0.7 s
+from any speed) implies 429 m/s^2 at the ceiling -- 44 g, and a stop so abrupt
+it reads as a teleport rather than as braking. It also makes the brake feel
+different at every speed, which is precisely the thing §0's steering work
+existed to eliminate. The report prints what that model would have given, so
+the rejection is visible rather than asserted.
+
+**Against the road:** slowing from 300 to 170 m/s (a comfortable speed for the
+tightest radius outside the rare tight formations) takes 436 m braking against
+1,389 m coasting, with 4,000 m of camera draw distance. So a curve that can be
+seen can be taken.
+
+### Hairpins
+
+Still unfollowable at running speed, on purpose -- a 12 m radius needs 8.3
+rad/s at 100 m/s against the 2.4 available. What changed is that they are now
+**rare** (a quarter of the 3.3% tight category, about one formation every
+2,600 km) and that there is a brake to meet one with.
 
 ---
 
@@ -108,6 +175,30 @@ That is §7's stated intent — "fast movement on suitable stretches and slower
 controlled movement on difficult stretches" — observed rather than asserted.
 It is also why §9's adjustable speed target exists: without it, a player with
 a 500 m/s maximum would arrive at a hairpin at 500 m/s every time.
+
+### D-22: the flight toggle lost presses -- D-18 again, in a new control
+
+Found by a browser test, and it is the same defect as D-18 in the control M1.2
+added. `setInput` latched the speed-target delta (D-18's fix) and left
+`flightToggles` on the movement intent, which every frame overwrites. So a
+press that landed on a frame too short to run a fixed step was dropped -- and
+under software rendering, where frames are long and simulated time is
+discarded, that is the common case. `F` simply did not take off in the browser
+while all fourteen unit tests passed, because a unit test sets input and steps
+immediately and never opens the gap.
+
+The rule is worth stating as a rule, because writing it as a comment in M1.1
+was not enough to stop me violating it in M1.2:
+
+> **Held input is state and may be overwritten each frame. A control event is
+> a count and must be accumulated until a fixed step consumes it.**
+
+Any future control that is a press rather than a hold -- a toggle, a notch, a
+one-shot action -- belongs in the simulation's pending-event accumulator, not
+on the intent. There are now regression tests for both the no-step case and
+the several-steps-in-one-frame case; the latter matters independently, because
+three steps consuming the same toggle would charge three activation costs and
+leave flight OFF, odd/even flipping having cancelled it.
 
 ### D-18: the speed target lost presses, and sometimes doubled them
 

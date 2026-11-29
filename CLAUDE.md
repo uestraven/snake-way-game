@@ -249,7 +249,28 @@ npm run report:fixtures     # M0.1 speed fixture geometry, all presets
 npm run report:topology     # route self-intersection experiment
 npm run report:drift        # full-route accumulation drift (~50 s)
 npm run find:seed           # re-derive the default world seed
+
+# M1 and later: world build, validation and measurement
+npm run build:manifest      # rebuild the route manifest (~15 min)
+npm run validate:route      # 21 whole-route geometry and topology checks
+npm run report:terrain      # formation distribution, by label
+npm run report:geometry     # what the road ACTUALLY does, by length
+npm run report:progression  # the curve, and the journey duration it implies
+npm run report:braking      # measured stopping times and distances
+npm run report:flight       # stamina and flight balance against running
+npm run report:flight-topology  # what flight makes reachable
+npm run report:shortcuts    # shortcut gap distribution
+npm run report:jumps        # measured jump capability
+npm run report:collision    # high-speed collision probe
+npm run report:performance  # sustained simulation profile
 ```
 
 Browser tests build with `VITE_ENABLE_DEVTOOLS=true`, because they assert
 against the developer bridge. A plain `npm run build` excludes it.
+
+**Do not run `npm run build`, `npm run verify` or `npm run check:production`
+while the browser suite is running.** The preview server serves `dist/`, and
+those commands rebuild it — `check:production` rebuilds it *without* the
+developer bridge, so every test after that point fails waiting for
+`window.__snakeWay`. This has cost two full suite runs; the failures look like
+product defects and are not.

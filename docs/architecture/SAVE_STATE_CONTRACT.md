@@ -107,6 +107,39 @@ interface SaveStateV1 {
   /** Player-facing steering sensitivity multiplier (§8). A setting, not state. */
   playerSteeringSensitivity: number;
 
+  // ---- stamina and flight (M1.2 sections 13, 14, 23) ------------------
+  /**
+   * Stamina at the moment of writing, 0..maximum.
+   *
+   * Saved rather than refilled, because stamina is simulation state and a save
+   * that refilled it would make saving a way to rest. The resume state is at
+   * REST on the road (below), so the bar begins recovering the moment the
+   * player loads -- which is the same thing that happens if they stand still,
+   * and therefore not an exploit.
+   */
+  staminaUnits: number;
+  /**
+   * NOT SAVED, and the field is listed to say so: `flying`.
+   *
+   * A resume always lands grounded and not flying. Restoring powered flight
+   * would mean restoring an airborne Cartesian position, a velocity vector and
+   * a reference surface, and then hoping the character is somewhere survivable
+   * -- see the resume-state discussion below. A player who saves mid-flight
+   * resumes on the road, which loses them a few seconds of flight and nothing
+   * else.
+   */
+  // flying: never written.
+  /**
+   * NOT SAVED either: `attemptFailed`.
+   *
+   * This is the field a careless resume policy would use to rescue a finalised
+   * failure, so it is excluded deliberately. A save is only ever written from
+   * a safe grounded state (section 5), and a finalised failure is not one: the
+   * attempt has already reset to kilometre zero by the time anything could be
+   * written. There is no representable save in which the flag would be true.
+   */
+  // attemptFailed: never written.
+
   // ---- lifetime statistics -------------------------------------------
   furthestRoutePositionMetres: number;
   actualMovementMetres: number;
@@ -261,9 +294,24 @@ that this cannot happen by accident.
 
 ## 8. Readiness assessment
 
+> **M1.2 verdict: ready in shape, not ready in stability.** Every field the
+> brief's section 23 lists is specified and every rule it asks for is decided.
+> What is not settled is the WORLD: the terrain distribution, the speed
+> ceiling, the progression anchors and the stamina and flight values are all
+> experimental and awaiting the owner. Three of those four change the identity
+> hash or the curve a save's experience maps through. Building persistence
+> before the owner has played M1.2 would mean building it against a world that
+> is about to move.
+>
+> The recommendation is therefore: **get the playtest answers first, then
+> M1.3.** The contract below does not need to change for that to happen.
+
 | Requirement | State |
 | --- | --- |
-| Stable world identity | **present** — `worldIdentityHash`, asserted in tests. **Changed in M1.1**: the generator version is now 3 and the identity hash differs, so no M1-era save would load. Nothing is lost, because no saves exist yet — but this is the last milestone where that is free. |
+| Stamina | **specified** — saved as simulation state, resumes at rest and recovers normally (M1.2 §23) |
+| Powered flight state | **specified as EXCLUDED** — a resume is always grounded and not flying, so there is no airborne velocity vector to restore and no chance of resuming inside geometry |
+| Finalised failure | **specified as EXCLUDED, deliberately** — `attemptFailed` is never written, and no save can be taken while it is true, so no resume policy can accidentally rescue a failed attempt (the brief's explicit warning) |
+| Stable world identity | **present** — `worldIdentityHash`, asserted in tests. **Changed again in M1.2**: generation version 4, identity `a027a568c1923e4e`. No M1 or M1.1 save would load. Nothing is lost, because no saves exist yet — and M1.2 is now the last milestone where that is free, which was also said of M1.1. The terrain is still experimental, so one more invalidating change is likely before persistence lands. |
 | Manifest identity | **present** — `contentHash`, verified at load |
 | Deterministic reconstruction from a station alone | **present** — O(1), asserted |
 | Route length fixed, so a station means the same fraction | **present** — exactly 1e9 m, asserted |
