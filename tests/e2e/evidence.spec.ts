@@ -410,4 +410,77 @@ test.describe('visual evidence', () => {
     await page.waitForTimeout(900);
     await shoot(page, '42-m11-palace-branch');
   });
+
+  /** M1.3: the persistence interface (section 28 K). */
+  test('captures the M1.3 persistence screens', async ({ page, context }) => {
+    test.setTimeout(240_000);
+    await page.goto('/');
+    await waitForBoot(page, { keepMenu: true });
+
+    // The main menu on a fresh browser: no save, so no Continue. It appears
+    // once storage has been read, which is asynchronous.
+    await expect(page.getByTestId('main-menu')).toBeVisible({ timeout: 20_000 });
+    await shoot(page, '43-m13-main-menu-no-save');
+
+    await page.getByTestId('menu-new').click();
+    // Run far enough that the summary has something to report.
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().stationMetres ?? 0) > 400,
+      undefined,
+      { timeout: 90_000 },
+    );
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+
+    // The pause menu, with every save action.
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('pause-menu')).toBeVisible();
+    await shoot(page, '44-m13-pause-menu');
+
+    // A manual save, confirmed.
+    await page.getByTestId('pause-save').click();
+    await expect(page.getByTestId('pause-save-status')).toHaveText('Saved.');
+    await shoot(page, '45-m13-save-confirmed');
+
+    // The journal.
+    await page.getByTestId('pause-journal').click();
+    await expect(page.getByTestId('journal-panel')).toBeVisible();
+    await shoot(page, '46-m13-journey-journal');
+    await page.getByTestId('journal-back').click();
+
+    // Save management, including the storage caveat and report.
+    await page.getByTestId('pause-manage').click();
+    await expect(page.getByTestId('save-management')).toBeVisible();
+    await shoot(page, '47-m13-save-management');
+
+    // Export, then import the same file, which is necessarily not newer --
+    // enough to photograph the confirmation.
+    const download = page.waitForEvent('download');
+    await page.getByTestId('manage-export').click();
+    const file = await download;
+    const backupPath = await file.path();
+    await page.getByTestId('manage-import-input').setInputFiles(backupPath ?? '');
+    await expect(page.getByTestId('confirm-import')).toBeVisible();
+    await shoot(page, '48-m13-import-confirmation');
+    await page.getByTestId('confirm-cancel').click();
+
+    // The Continue summary, after a reload.
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await waitForBoot(page, { keepMenu: true });
+    await expect(page.getByTestId('main-menu')).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByTestId('main-menu-summary')).toBeVisible();
+    await shoot(page, '49-m13-continue-summary');
+
+    // The multiple-tab warning, from the second tab's point of view.
+    await page.getByTestId('menu-continue').click();
+    const second = await context.newPage();
+    await second.goto('/');
+    await waitForBoot(second, { keepMenu: true });
+    await second.waitForTimeout(600);
+    await second.screenshot({ path: `${OUTPUT_DIR}/50-m13-second-tab.png` });
+    await second.close();
+  });
 });

@@ -92,3 +92,155 @@ body {
   font-size: 2rem;
   color: var(--hud-accent);
 }
+
+/* ---- M1.3 persistence UI -------------------------------------------------
+ *
+ * Placeholder styling, as section 19 asks: no production artwork and no
+ * branding. Readable, keyboard-reachable, and obviously provisional.
+ */
+
+.save-indicator {
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  padding: 6px 10px;
+  background: var(--hud-bg);
+  border-radius: 6px;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.save-indicator[data-status='saved'] {
+  color: #9fe6a0;
+}
+
+/* A failed or blocked save is the one HUD element allowed to shout. */
+.save-indicator[data-status='failed'],
+.save-indicator[data-status='blocked'] {
+  color: #ffd2d2;
+  background: rgba(96, 16, 16, 0.85);
+  font-weight: 700;
+}
+
+.menu-overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(14, 6, 20, 0.86);
+  z-index: 50;
+  overflow: auto;
+}
+
+.menu-panel {
+  min-width: 420px;
+  max-width: 760px;
+  max-height: 86vh;
+  overflow: auto;
+  padding: 24px 28px;
+  background: rgba(28, 12, 36, 0.96);
+  border: 1px solid rgba(240, 194, 90, 0.35);
+  border-radius: 10px;
+}
+
+.menu-panel h1 {
+  margin: 0 0 16px;
+  letter-spacing: 0.3em;
+  font-size: 1.5rem;
+  color: var(--hud-accent);
+}
+
+.menu-panel h2 {
+  margin: 0 0 10px;
+  font-size: 1.1rem;
+  color: var(--hud-accent);
+}
+
+.menu-panel h3 {
+  margin: 16px 0 6px;
+  font-size: 0.95rem;
+  letter-spacing: 0.12em;
+  color: var(--hud-accent);
+}
+
+.menu-panel p {
+  margin: 6px 0;
+  line-height: 1.5;
+}
+
+.menu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.menu-actions button {
+  padding: 8px 14px;
+  font: inherit;
+  color: inherit;
+  background: rgba(60, 28, 74, 0.9);
+  border: 1px solid rgba(240, 194, 90, 0.4);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.menu-actions button:hover,
+.menu-actions button:focus-visible {
+  background: rgba(86, 40, 104, 0.95);
+  outline: 1px solid var(--hud-accent);
+}
+
+/* Warnings carry consequences the player must read before acting, so they are
+ * visually distinct from ordinary copy rather than merely bold. */
+.menu-warning {
+  margin: 12px 0;
+  padding: 10px 12px;
+  background: rgba(96, 16, 16, 0.5);
+  border-left: 3px solid #ff8a8a;
+  border-radius: 4px;
+  line-height: 1.5;
+}
+
+.menu-status {
+  min-height: 1.2em;
+  margin: 10px 0;
+  font-size: 13px;
+  color: #d9c6e8;
+}
+
+.menu-status[data-outcome='failed'] {
+  color: #ffb0b0;
+}
+
+.menu-status[data-outcome='saved'] {
+  color: #9fe6a0;
+}
+
+.journal-section {
+  margin-bottom: 14px;
+}
+
+.journal-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 2px 0;
+  font-size: 13px;
+}
+
+.journal-label {
+  color: #bda8cc;
+}
+
+.journal-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-empty {
+  font-size: 13px;
+  color: #bda8cc;
+}

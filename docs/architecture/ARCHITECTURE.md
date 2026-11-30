@@ -34,6 +34,9 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0016](decisions/ADR-0016-experimental-300-metre-ceiling.md) — experimental 300 m/s ceiling, and the ceiling as a terrain constraint (**proposed**, supersedes ADR-0015)
 - [ADR-0017](decisions/ADR-0017-independent-vertical-layer.md) — elevation as an independent layer over the horizontal templates
 - [ADR-0018](decisions/ADR-0018-stamina-limited-flight.md) — bounded, stamina-limited flight (**proposed**, reverses a previous exclusion)
+- [ADR-0019](decisions/ADR-0019-indexeddb-native-no-dependency.md) — IndexedDB through the native API, with no dependency
+- [ADR-0020](decisions/ADR-0020-epoch-ordered-writes.md) — epoch-ordered writes, and the atomic failure transaction
+- [ADR-0021](decisions/ADR-0021-session-ownership.md) — session ownership through Web Locks, with the ordering rule as the guarantee
 
 ---
 
@@ -406,25 +409,33 @@ kilometres rather than metres. Quantified in
 
 ---
 
-## 10. Persistence (planned, M4)
+## 10. Persistence (implemented, M1.3)
 
-Not implemented. Intended shape:
+Implemented. See `PERSISTENCE.md` for the full account, `SAVE_STATE_CONTRACT.md`
+for the schema, `ATTEMPT_LIFECYCLE.md` for failure transactions and
+`SAVE_COMPATIBILITY.md` for world identity and migration.
 
-- IndexedDB, one object store, one record per save slot.
-- The record is the ledger (§4) plus the attempt counters plus
-  `worldGenerationVersion` plus the seed. It does **not** contain geometry:
-  geometry is reproducible from the seed, so a save is tiny and cannot go
-  stale in a way that corrupts the world.
-- `worldGenerationVersion` is bumped whenever a generator change alters the
-  geometry a seed produces. A save written under an older version must be
-  treated as suspect rather than silently reinterpreted.
-- Writes must be atomic with respect to a fall: the moment that matters is the
-  one where route position resets and lifetime running distance does not. A
-  torn write there would either steal or gift progress.
-- No offline progression: the record stores distances, never timestamps that
-  could be turned into distance.
+The shape planned here turned out to be close to right, and the four places it
+was incomplete are worth recording:
 
----
+- **IndexedDB, three object stores** rather than one: the current save, bounded
+  recovery copies, and attempt history. The second and third were not
+  anticipated and both are required (sections 15 and 20).
+- **The record is the ledgers plus the player state plus the world identity**,
+  and it does not contain geometry — which was right, and is why a save is
+  1.9 kB and cannot go stale in a way that corrupts the world.
+- **It also contains the floating-origin anchor**, which was not anticipated
+  and is load-bearing. Airborne position and velocity are anchor-frame, so a
+  save without the anchor silently relocates an airborne character. See
+  `PERSISTENCE.md` §3.
+- **Atomicity with respect to a fall** was the right thing to worry about, and
+  the mechanism is stronger than "atomic writes": an `attemptEpoch` that
+  increments on each finalised failure and dominates the revision ordering, so
+  a stale autosave from the failed attempt is rejected whenever it arrives
+  (ADR-0020).
+- **No offline progression**, as planned: the record stores distances and
+  ticks, and the autosave timer runs on simulated time. Timestamps are present
+  but are metadata, and nothing in the restore path reads them.
 
 ## 11. Future asset integration (planned, M6)
 

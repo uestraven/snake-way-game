@@ -69,6 +69,23 @@ export interface Snapshot {
   cloudRelativeAltitudeMetres: number | null;
 }
 
+/** M1.3: what the persistence layer reports to a test. */
+export interface PersistenceSnapshot {
+  status: string;
+  statusDetail: string;
+  revision: number;
+  attemptEpoch: number;
+  lastSavedAtIso: string | null;
+  blocked: boolean;
+  developerSuspended: boolean;
+  ownership: string;
+  storageAvailable: boolean;
+  lastSaveBytes: number;
+  lastCommitMilliseconds: number;
+  commitCount: number;
+  menuVisible: boolean;
+}
+
 declare global {
   interface Window {
     __snakeWay?: {
@@ -76,16 +93,56 @@ declare global {
       isPaused: () => boolean;
       /** M1.2: sets stamina directly, so a test need not run for 16 minutes. */
       setStamina: (units: number) => void;
+      /** M1.3: persistence state, read-only. */
+      persistence: () => PersistenceSnapshot;
+      /** M1.3: awaits every queued write. */
+      drainSaves: () => Promise<void>;
     };
   }
 }
 
-export async function waitForBoot(page: Page): Promise<void> {
+export interface BootOptions {
+  /**
+   * Leave the main menu open instead of starting a pilgrimage.
+   *
+   * Only the persistence tests want this: they are ABOUT the menu, so
+   * dismissing it would remove their subject. Everything else wants to be in
+   * the game.
+   */
+  readonly keepMenu?: boolean;
+}
+
+/**
+ * Waits for the game to be ready to control, and starts a pilgrimage.
+ *
+ * M1.3 added a main menu, so booting no longer means "ready to play": the
+ * simulation starts PAUSED behind the menu, which is correct behaviour
+ * (section 12) and broke every existing browser test at once -- fifty tests
+ * pressed keys at a paused simulation and timed out.
+ *
+ * Dismissing the menu here, rather than in fifty tests, is the fix that keeps
+ * "boot" meaning what those tests have always assumed it means. A fresh
+ * pilgrimage is chosen rather than Continue because each Playwright test gets
+ * a clean browser context, so there is nothing to continue and a deterministic
+ * starting state is what the tests want.
+ */
+export async function waitForBoot(page: Page, options: BootOptions = {}): Promise<void> {
   await page.waitForFunction(() => window.__snakeWay !== undefined, undefined, {
     timeout: 30_000,
   });
   await page.waitForFunction(() => (window.__snakeWay?.snapshot().tick ?? -1) >= 0, undefined, {
     timeout: 10_000,
+  });
+  if (options.keepMenu === true) {
+    return;
+  }
+  // The menu appears once persistence has read storage, which is asynchronous,
+  // so this waits for it rather than assuming it is already there.
+  const newGame = page.getByTestId('menu-new');
+  await newGame.waitFor({ state: 'visible', timeout: 20_000 });
+  await newGame.click();
+  await page.waitForFunction(() => window.__snakeWay?.isPaused() === false, undefined, {
+    timeout: 20_000,
   });
 }
 
@@ -96,6 +153,24 @@ export async function snapshot(page: Page): Promise<Snapshot> {
       throw new Error('debug bridge missing');
     }
     return bridge.snapshot();
+  });
+}
+
+/** M1.3: the persistence layer's state. */
+export async function persistence(page: Page): Promise<PersistenceSnapshot> {
+  return page.evaluate(() => {
+    const bridge = window.__snakeWay;
+    if (bridge === undefined) {
+      throw new Error('debug bridge missing');
+    }
+    return bridge.persistence();
+  });
+}
+
+/** M1.3: waits for every queued write to settle. */
+export async function drainSaves(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    await window.__snakeWay?.drainSaves();
   });
 }
 

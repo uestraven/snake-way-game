@@ -208,7 +208,12 @@ export interface ProgressionLedger {
 export interface GameState {
   tick: number;
   paused: boolean;
-  /** Incremented by the prototype reset. Not persisted in M0. */
+  /**
+   * Incremented by the prototype reset.
+   *
+   * Persisted since M1.3, along with `tick` and `fallCount`: they are counts
+   * of things that happened and nothing can rederive them.
+   */
   attemptNumber: number;
   fallCount: number;
   lastFallTick: number;

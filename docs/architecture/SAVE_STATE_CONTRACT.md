@@ -1,20 +1,33 @@
 # Save State Contract
 
-**Milestone:** M1, updated by M1.1 (§19)
-**Status:** definition only — **the persistence system is not implemented**.
-M1.1 is the last milestone before M1.2 builds it.
-**Status:** contract defined; implementation is the next milestone
-**Purpose:** so that when persistence is built, a save written today still
-means what it said, and a save that cannot be trusted is detected rather than
-loaded.
+**Milestone:** specified in M1, extended in M1.1 and M1.2, **implemented in
+M1.3**
+**Status:** implemented; human validation pending
+**Scope:** the authoritative shape of a save, field by field.
 
-The owner's M1 feedback is the reason this exists at all: *"persistent saving
-is necessary so the player can return to the pilgrimage over an extended
-period."* A 1,000,000 km journey at 100 m/s is about **2,778 hours of active
-travel**. Nobody plays that in one sitting, so the save is not a convenience
-feature — it is the only way the journey can happen.
-
----
+> **M1.3: this document is no longer a plan.** The schema is implemented in
+> `src/persistence/SaveSchema.ts`, which is now the authority — the types are
+> the contract and this document describes them. Where the two disagree, the
+> code is right and this file is stale.
+>
+> What changed from the specification below, and why, is in
+> `docs/architecture/PERSISTENCE.md` §2. The three additions worth knowing
+> here:
+>
+> - **the floating-origin anchor** is part of the record. Airborne position and
+>   velocity are anchor-frame, so a save without it silently relocates an
+>   airborne character (`PERSISTENCE.md` §3);
+> - **`attemptEpoch` and `revision`** order every write, and the epoch is what
+>   makes a finalised failure final (ADR-0020);
+> - **`attemptId`, `startTick`** and the attempt-history store, which the
+>   journal and the failure transaction both need.
+>
+> The resume-state policy below said a save is always written from a safe
+> grounded state. **That changed in M1.3 and the change is deliberate:** section
+> 12 requires airborne, flight and falling states to be restored as they were,
+> so the schema carries the full airborne chart and the restore puts the
+> character back in mid-air, still descending, paused until they resume. The
+> old policy would have been a safety teleport, which section 12 forbids.
 
 ## 1. The one thing that must not happen
 

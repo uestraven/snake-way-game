@@ -270,6 +270,31 @@ Nothing is implemented. M9.
 
 ---
 
+## 8a. Persistence (M1.3) — **[IMPLEMENTED]**
+
+A pilgrimage of 1,000,000 km takes about 1,194 hours of active travel at the
+measured progression curve. Persistence is what makes it attemptable, and it is
+deliberately **not** a safety net:
+
+- saving records consequences and never softens them;
+- a finalised failure is final — reloading does not undo a fall (R07);
+- permanent running experience survives every failure (R08) and every reload;
+- nothing advances while the game is closed. No offline movement, no offline
+  stamina recovery, no timestamps that could become distance.
+
+One pilgrimage per browser profile, in IndexedDB, with export and import as the
+backup mechanism. A save is 1.9 kB and does not grow with the journey.
+
+The one path that can roll progress back is an **explicitly imported older
+backup**, which takes two confirmations and states in kilometres what it costs.
+Preventing it would need an authority a local single-player game does not have,
+and pretending otherwise would be dishonest; what is guaranteed is that it can
+never happen by accident.
+
+See `docs/architecture/PERSISTENCE.md`.
+
+---
+
 ## 9. Scope exclusions
 
 Not in the game at all (owner-established): conventional combat, artificial

@@ -449,6 +449,40 @@ export class Simulation {
     this.refreshPoses(true);
   }
 
+  /**
+   * Installs a restored state's anchor (M1.3 section 8).
+   *
+   * Called after `restoreSave` has written the state, and before the first
+   * step or render. The anchor is load-bearing for airborne saves: `air*`
+   * coordinates are expressed relative to the anchor chunk's start frame, so
+   * restoring them without restoring the anchor would place the character in a
+   * different frame -- potentially kilometres away, or inside geometry.
+   *
+   * Chunk geometry is a pure function of (seed, chunk index), so this
+   * reconstructs the exact frame the save was taken in rather than an
+   * approximation of it.
+   */
+  restoreAnchor(sectionIndex: number, chunkIndex: number): void {
+    const section = Math.min(this.world.sections.length - 1, Math.max(0, sectionIndex));
+    this.anchorSectionIndex = section;
+    this.floatingOrigin.resetAnchor(Math.max(0, chunkIndex));
+    this.world.invalidateCaches();
+    this.rebaseQueue = [];
+    // The camera must not interpolate from wherever it was to wherever the
+    // save is: that would sweep it across the world over a second. A snap is
+    // what a restore means.
+    this.snapRequested = true;
+    this.refreshPoses(true);
+  }
+
+  /**
+   * The number of fixed steps this simulation has run. Exposed for the save's
+   * attempt bookkeeping, which needs a monotonic measure of SIMULATED time.
+   */
+  get tickCount(): number {
+    return this.state.tick;
+  }
+
   /** Developer-only hard reset, including the progression ledger. */
   resetPrototype(): void {
     this.state = createGameState();

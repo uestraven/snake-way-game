@@ -1,0 +1,340 @@
+/**
+ * M1.3 section 22 — persistence performance and storage bounds.
+ *
+ * Run with:  npm run report:persistence
+ * Output:    stdout, and docs/evidence/persistence.txt
+ *
+ * Section 22 asks for typical and worst-case save sizes, snapshot and
+ * serialisation costs, transaction durations, load durations, recovery
+ * overhead and attempt-history growth — and for the whole thing to remain
+ * practical "over years of gameplay".
+ *
+ * ## What is measured here and what is not
+ *
+ * Everything except the IndexedDB transaction itself. There is no IndexedDB in
+ * Node, and a faked one would measure the fake. The transaction duration is
+ * measured in the browser instead, by `tests/e2e/persistence.spec.ts`, which
+ * reports it through the debug bridge — and the figure appears in the
+ * milestone report labelled as a browser measurement rather than mixed in with
+ * these.
+ *
+ * That split is deliberate: the numbers below are the ones that depend only on
+ * the schema and the serialiser, so they are reproducible on any machine, and
+ * the one number that depends on a browser's storage engine is reported as
+ * such.
+ */
+
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import {
+  cloneConfig,
+  DEFAULT_CONFIG,
+  DEFAULT_WORLD_SEED,
+  WORLD_GENERATION_VERSION,
+} from '../src/config/GameConfig.js';
+import { createGameState, type GameState } from '../src/core/GameState.js';
+import { worldIdentityHash } from '../src/world/RouteManifest.js';
+import { captureSave, restoreSave, snapshotState } from '../src/persistence/SaveSerializer.js';
+import { validateSaveRecord } from '../src/persistence/SaveValidator.js';
+import { InMemorySaveRepository, RECOVERY_COPIES } from '../src/persistence/SaveRepository.js';
+import { SaveManager, DEFAULT_AUTOSAVE_INTERVAL_SECONDS } from '../src/persistence/SaveManager.js';
+import { buildSaveFile, serialiseSaveFile } from '../src/persistence/SaveTransfer.js';
+import type { AttemptHistoryEntry, SaveAnchor, SaveRecord } from '../src/persistence/SaveSchema.js';
+
+const config = cloneConfig(DEFAULT_CONFIG);
+const world = {
+  generationVersion: WORLD_GENERATION_VERSION,
+  worldSeed: DEFAULT_WORLD_SEED,
+  worldIdentityHash: worldIdentityHash(DEFAULT_WORLD_SEED, WORLD_GENERATION_VERSION, config.route),
+  manifestIdentity: 'a027a568c1923e4e',
+};
+const anchor: SaveAnchor = { sectionIndex: 0, chunkIndex: 206_003 };
+
+/** A state with every numeric field at a wide, realistic magnitude. */
+function lateJourneyState(): GameState {
+  const state = createGameState();
+  state.tick = 1_194 * 3600 * 60; // the full journey, in fixed steps
+  state.attemptNumber = 137;
+  state.fallCount = 136;
+  state.player.stationMetres = 412_006_251.7;
+  state.player.stationCompensationMetres = 1.2345678901234e-9;
+  state.player.lateralMetres = -2.7513;
+  state.player.headingOffsetRadians = 0.1373737;
+  state.player.speedMetresPerSecond = 287.654321;
+  state.player.staminaUnits = 73.5;
+  state.player.runTargetMetresPerSecond = 225;
+  state.player.airPositionX = -98_765.4321;
+  state.player.airPositionY = 1_234.5678;
+  state.player.airPositionZ = 87_654.321;
+  state.progression.experienceMetres = 412_006_251.7;
+  state.progression.eligibleRunningMetres = 412_006_251.7;
+  state.distances.routePositionMetres = 412_006_251.7;
+  state.distances.furthestRoutePositionMetres = 500_123_456.7;
+  state.distances.actualMovementMetres = 987_654_321.1;
+  state.distances.lifetimeRunningMetres = 912_345_678.9;
+  state.distances.poweredFlightMetres = 1_234_567.8;
+  state.distances.bypassedForwardMetres = 7_654_321.9;
+  return state;
+}
+
+function capture(state: GameState, revision: number): SaveRecord {
+  return captureSave({
+    state,
+    anchor,
+    world,
+    profileId: 'measurement',
+    attemptId: '0123456789abcdef',
+    attemptStartTick: 1_000_000,
+    attemptStartedAtIso: '2026-11-29T12:00:00.000Z',
+    attemptStatus: 'active',
+    createdAtIso: '2026-01-01T00:00:00.000Z',
+    savedAtIso: '2026-11-29T18:34:56.789Z',
+    revision,
+    attemptEpoch: 136,
+    gameVersion: '4',
+    resetCount: 136,
+    lifetimeFurthestRoutePositionMetres: 500_123_456.7,
+  });
+}
+
+/** Median of a sample, which is more honest than a mean for timings. */
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 0) {
+    return ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+  }
+  return sorted[middle] ?? 0;
+}
+
+function percentile(values: readonly number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.round(p * (sorted.length - 1))));
+  return sorted[index] ?? 0;
+}
+
+const lines: string[] = [];
+lines.push('SNAKE WAY — PERSISTENCE PERFORMANCE AND BOUNDS (M1.3 section 22)');
+lines.push('generated by scripts/persistence-report.ts');
+lines.push(`node ${process.version}`);
+lines.push('');
+
+// ---------------------------------------------------------------------------
+// Save size
+// ---------------------------------------------------------------------------
+
+const fresh = capture(createGameState(), 1);
+const late = capture(lateJourneyState(), 999_999);
+
+lines.push('SAVE SIZE');
+lines.push('');
+const freshBytes = Buffer.byteLength(JSON.stringify(fresh), 'utf8');
+const lateBytes = Buffer.byteLength(JSON.stringify(late), 'utf8');
+lines.push(`  a brand-new pilgrimage      ${freshBytes.toLocaleString('en-US')} bytes`);
+lines.push(`  a late journey, worst case  ${lateBytes.toLocaleString('en-US')} bytes`);
+lines.push('');
+lines.push('  The worst case is a state whose every numeric field is at a wide magnitude:');
+lines.push('  a station of 412,006,251.7 m, a Kahan residual with seventeen significant');
+lines.push('  digits, and attempt 137. Numbers serialise longer when they are long, which');
+lines.push('  is the whole reason the two differ -- the FIELD COUNT is fixed by the schema.');
+lines.push('');
+lines.push('  A save is a flat record of about 60 fields. It does not grow with the');
+lines.push('  journey: nothing in it is a list of where the player has been. That is the');
+lines.push('  property section 22 is really asking about, and it is structural rather than');
+lines.push('  a tuning choice.');
+lines.push('');
+
+// Export file, with a full attempt history.
+const history: AttemptHistoryEntry[] = Array.from({ length: 200 }, (_entry, index) => ({
+  attemptId: `attempt-${index}`,
+  attemptNumber: index + 1,
+  furthestRoutePositionMetres: 412_006_251.7,
+  failureRoutePositionMetres: 412_006_251.7,
+  failureReason: 'fell-below-boundary',
+  ticks: 1_234_567,
+  endedAtIso: '2026-11-29T18:34:56.789Z',
+  experienceAtEndMetres: 412_006_251.7,
+}));
+const exportBytes = Buffer.byteLength(
+  serialiseSaveFile(buildSaveFile(late, history, '2026-11-29T18:34:56.789Z')),
+  'utf8',
+);
+lines.push(`  exported file with 200 failed attempts: ${(exportBytes / 1024).toFixed(1)} kB`);
+lines.push(
+  `  per attempt-history entry:              ${Math.round(
+    (exportBytes - lateBytes) / history.length,
+  )} bytes`,
+);
+lines.push('');
+
+// ---------------------------------------------------------------------------
+// Snapshot and serialisation cost
+// ---------------------------------------------------------------------------
+
+const state = lateJourneyState();
+const SAMPLES = 2_000;
+
+const snapshotTimes: number[] = [];
+for (let i = 0; i < SAMPLES; i += 1) {
+  const started = performance.now();
+  snapshotState(state);
+  snapshotTimes.push((performance.now() - started) * 1000);
+}
+
+const captureTimes: number[] = [];
+for (let i = 0; i < SAMPLES; i += 1) {
+  const started = performance.now();
+  capture(state, i);
+  captureTimes.push((performance.now() - started) * 1000);
+}
+
+const serialiseTimes: number[] = [];
+for (let i = 0; i < SAMPLES; i += 1) {
+  const started = performance.now();
+  JSON.stringify(late);
+  serialiseTimes.push((performance.now() - started) * 1000);
+}
+
+const validateTimes: number[] = [];
+for (let i = 0; i < SAMPLES; i += 1) {
+  const started = performance.now();
+  validateSaveRecord(late, { maximumStamina: config.stamina.maximum });
+  validateTimes.push((performance.now() - started) * 1000);
+}
+
+const restoreTimes: number[] = [];
+const scratch = createGameState();
+for (let i = 0; i < SAMPLES; i += 1) {
+  const started = performance.now();
+  restoreSave(late, scratch, config);
+  restoreTimes.push((performance.now() - started) * 1000);
+}
+
+lines.push('COST PER OPERATION, microseconds');
+lines.push('');
+lines.push('  operation                     median      p99');
+for (const [label, sample] of [
+  ['snapshot (at the step boundary)', snapshotTimes],
+  ['capture (snapshot + checksum)', captureTimes],
+  ['JSON serialisation', serialiseTimes],
+  ['validation', validateTimes],
+  ['restore into live state', restoreTimes],
+] as const) {
+  lines.push(
+    `  ${label.padEnd(30)} ${median(sample).toFixed(1).padStart(7)} ${percentile(sample, 0.99)
+      .toFixed(1)
+      .padStart(8)}`,
+  );
+}
+lines.push('');
+lines.push('  The number that matters for frame timing is the SNAPSHOT, because it is the');
+lines.push('  only part that happens on the main thread at a step boundary: the capture,');
+lines.push('  serialisation and the storage transaction all happen after it, and a failed');
+lines.push('  or slow write cannot stall the simulation.');
+lines.push('');
+lines.push(
+  `  The 60 Hz frame budget is 16,667 us. The snapshot is ${(
+    (median(snapshotTimes) / 16_667) *
+    100
+  ).toFixed(4)}% of it, once every`,
+);
+lines.push(`  ${DEFAULT_AUTOSAVE_INTERVAL_SECONDS} seconds.`);
+lines.push('');
+
+// ---------------------------------------------------------------------------
+// Write throughput through the manager, and recovery overhead
+// ---------------------------------------------------------------------------
+
+const repository = new InMemorySaveRepository();
+const manager = new SaveManager({
+  repository,
+  profileId: 'measurement',
+  world,
+  gameVersion: '4',
+  autosaveIntervalSeconds: DEFAULT_AUTOSAVE_INTERVAL_SECONDS,
+});
+
+const WRITES = 500;
+const writeStarted = performance.now();
+for (let i = 0; i < WRITES; i += 1) {
+  state.player.stationMetres += 1_500;
+  await manager.saveNow(state, anchor);
+}
+const writeElapsed = performance.now() - writeStarted;
+
+lines.push('WRITE PATH (in-memory repository, so this is everything EXCEPT IndexedDB)');
+lines.push('');
+lines.push(`  ${WRITES} sequential saves in ${writeElapsed.toFixed(1)} ms`);
+lines.push(`  per save                    ${((writeElapsed / WRITES) * 1000).toFixed(1)} us`);
+lines.push(`  commits recorded            ${manager.metrics.commitCount}`);
+lines.push(`  last save size              ${manager.metrics.lastSaveBytes} bytes`);
+lines.push('');
+
+const stored = await repository.load('measurement');
+const usage = await repository.estimateUsage();
+lines.push('RECOVERY AND STORAGE BOUNDS');
+lines.push('');
+lines.push(
+  `  recovery copies retained    ${stored?.recovery.length} (bounded at ${RECOVERY_COPIES})`,
+);
+lines.push(
+  `  storage for one profile     ${((usage.usageBytes ?? 0) / 1024).toFixed(1)} kB after ${WRITES} saves`,
+);
+lines.push('');
+lines.push('  Bounded by construction, not by a cleanup pass: a write replaces the current');
+lines.push('  record and keeps at most three previous ones, so storage is');
+lines.push(
+  `  (1 + ${RECOVERY_COPIES}) records plus the attempt history, whatever the journey's length.`,
+);
+lines.push('');
+lines.push('  Attempt history is the only part that grows with play. At about');
+lines.push(
+  `  ${Math.round((exportBytes - lateBytes) / history.length)} bytes per failed attempt, a thousand failures is ${(
+    (Math.round((exportBytes - lateBytes) / history.length) * 1_000) /
+    1024
+  ).toFixed(0)} kB. The journal reads`,
+);
+lines.push('  the newest 50 by default, so a long history costs storage rather than');
+lines.push('  render time.');
+lines.push('');
+
+// ---------------------------------------------------------------------------
+// The rollback window (section 10)
+// ---------------------------------------------------------------------------
+
+lines.push('ROLLBACK WINDOW (section 10)');
+lines.push('');
+lines.push(
+  `  Autosave interval           ${DEFAULT_AUTOSAVE_INTERVAL_SECONDS} s of SIMULATED time`,
+);
+lines.push('');
+lines.push('  Under ordinary operation -- save and quit, or the page being hidden -- the');
+lines.push('  rollback window is zero: a manual save is awaited and confirmed before the');
+lines.push('  menu returns.');
+lines.push('');
+lines.push('  Under unexpected termination (a crash, a killed tab, a lost power supply)');
+lines.push('  the window is the time since the last COMMITTED autosave, which is at most');
+lines.push(
+  `  ${DEFAULT_AUTOSAVE_INTERVAL_SECONDS} seconds of simulated time plus the duration of the write in flight.`,
+);
+lines.push('  At the 300 m/s ceiling five seconds is 1.5 km of route; at a typical earned');
+lines.push('  speed of 100 m/s it is 500 m.');
+lines.push('');
+lines.push('  There is one case where the window matters more than distance: a FAILED');
+lines.push('  ATTEMPT that has not reached storage. If the process dies between the');
+lines.push('  simulation finalising a fall and the transaction committing, the next load');
+lines.push('  resumes the attempt that fell. That is a real limitation of a local');
+lines.push('  browser application and it is documented in ATTEMPT_LIFECYCLE.md rather');
+lines.push('  than claimed away.');
+lines.push('');
+lines.push('Not measured here: the IndexedDB transaction itself, which needs a browser.');
+lines.push('`tests/e2e/persistence.spec.ts` measures it and the figure is reported in');
+lines.push('docs/milestones/M1_3.md labelled as a browser measurement.');
+
+const text = `${lines.join('\n')}\n`;
+console.log(text);
+const outputPath = resolve(process.cwd(), 'docs/evidence/persistence.txt');
+mkdirSync(dirname(outputPath), { recursive: true });
+writeFileSync(outputPath, text, 'utf8');
+console.log(`written: ${outputPath}`);

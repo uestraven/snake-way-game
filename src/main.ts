@@ -18,6 +18,8 @@ import {
   cloneConfig,
   DEFAULT_CONFIG,
   DEFAULT_WORLD_SEED,
+  ROUTE_LENGTH_METRES,
+  WORLD_GENERATION_VERSION,
   type GameConfig,
 } from './config/GameConfig.js';
 import { FixedTimestepLoop } from './core/GameLoop.js';
@@ -30,6 +32,25 @@ import { formationForStation } from './world/Formations.js';
 import { loadRouteManifest } from './world/RouteManifestLoader.js';
 import { Renderer } from './rendering/Renderer.js';
 import { Hud } from './ui/Hud.js';
+import { GameMenus, type SaveSummary, type StorageReport } from './ui/Menus.js';
+import { SaveIndicator } from './ui/SaveIndicator.js';
+import { IndexedDbSaveRepository } from './persistence/IndexedDbSaveRepository.js';
+import { InMemorySaveRepository, type SaveRepository } from './persistence/SaveRepository.js';
+import { SaveManager } from './persistence/SaveManager.js';
+import { SessionCoordinator } from './persistence/SessionCoordinator.js';
+import { SessionOwnership } from './persistence/SessionOwnership.js';
+import { assessCompatibility, migrateSaveRecord } from './persistence/SaveCompatibility.js';
+import { describeProblems, validateSaveRecord } from './persistence/SaveValidator.js';
+import { restoreSave } from './persistence/SaveSerializer.js';
+import {
+  buildSaveFile,
+  compareToCurrent,
+  parseSaveFile,
+  serialiseSaveFile,
+  suggestedFilename,
+} from './persistence/SaveTransfer.js';
+import type { SaveRecord, SaveWorldIdentity } from './persistence/SaveSchema.js';
+import { worldIdentityHash } from './world/RouteManifest.js';
 
 /** Test and tooling bridge. Read-only use only; not a gameplay API. */
 export interface SnakeWayDebugBridge {
@@ -50,6 +71,24 @@ export interface SnakeWayDebugBridge {
    * contain it.
    */
   setStamina(units: number): void;
+  /** Persistence state, for the M1.3 browser tests. Read-only. */
+  persistence(): {
+    readonly status: string;
+    readonly statusDetail: string;
+    readonly revision: number;
+    readonly attemptEpoch: number;
+    readonly lastSavedAtIso: string | null;
+    readonly blocked: boolean;
+    readonly developerSuspended: boolean;
+    readonly ownership: string;
+    readonly storageAvailable: boolean;
+    readonly lastSaveBytes: number;
+    readonly lastCommitMilliseconds: number;
+    readonly commitCount: number;
+    readonly menuVisible: boolean;
+  };
+  /** Awaits every queued write. Lets a test assert on a committed state. */
+  drainSaves(): Promise<void>;
 }
 
 declare global {
@@ -89,6 +128,22 @@ function boot(): void {
   const worldSeedWord = hashSeedString(resolveSeed());
   let devPanelTick: () => void = () => {};
   let manifestStatus = 'loading...';
+  /**
+   * The world a save is bound to (M1.3 section 8).
+   *
+   * The manifest identity is filled in once the manifest loads; the rest is
+   * known synchronously, because it is a function of the seed and the config.
+   * A save written before the manifest arrives therefore carries an empty
+   * manifest identity, which `assessCompatibility` treats as a reportable
+   * difference rather than a mismatch -- the manifest is a derived index and
+   * the world identity is the authority.
+   */
+  let worldIdentity: SaveWorldIdentity = {
+    generationVersion: WORLD_GENERATION_VERSION,
+    worldSeed: resolveSeed(),
+    worldIdentityHash: worldIdentityHash(resolveSeed(), WORLD_GENERATION_VERSION, config.route),
+    manifestIdentity: '',
+  };
   void (async () => {
     const loaded = await loadRouteManifest(resolveSeed(), config.route);
     if (loaded === null) {
@@ -101,6 +156,7 @@ function boot(): void {
     }
     simulation.world.setProximityIndex(loaded.foreignChunkIndex);
     manifestStatus = `${loaded.manifest.proximityPairs.length} pairs, identity ${loaded.manifest.contentHash}`;
+    worldIdentity = { ...worldIdentity, manifestIdentity: loaded.manifest.contentHash };
   })();
 
   let renderer: Renderer;
@@ -128,7 +184,21 @@ function boot(): void {
   };
 
   const input = new InputManager({
-    onPauseToggle: () => setPaused(!loop.isPaused),
+    onPauseToggle: () => {
+      // Esc opens the pause MENU now rather than only pausing: section 11
+      // asks for a functional pause menu, and a pause with no menu would
+      // leave Save and Save-and-quit unreachable.
+      if (menus.anyVisible) {
+        menus.hideAll();
+        setPaused(false);
+        return;
+      }
+      setPaused(true);
+      menus.showPauseMenu();
+      // Refresh so the journal and the save status describe now, not the last
+      // manual save.
+      void refreshSummary();
+    },
   });
   const detachInput = input.attach(window);
 
@@ -176,6 +246,14 @@ function boot(): void {
         setFixtureLabel: (label) => {
           fixtureLabel = label;
         },
+        // Section 21: developer operations must not contaminate the player's
+        // persistent progress. The moment one happens, this session stops
+        // saving -- for the rest of the session, because there is no way back
+        // to a state that is purely the result of play. A reload starts clean
+        // from the last legitimate save.
+        onDeveloperStateChange: (operation) => {
+          manager.suspendForDeveloperUse(operation);
+        },
       });
       refreshDevPanel = () => devPanel.refresh();
       // The route inspector describes where the player IS, so it has to
@@ -201,6 +279,442 @@ function boot(): void {
     }
   });
 
+  // ---- persistence (M1.3) --------------------------------------------------
+  //
+  // The session starts PAUSED behind the main menu, and nothing is written
+  // until the player either continues a save or starts a new pilgrimage.
+  // Section 12: "After loading, the simulation must remain paused until the
+  // player explicitly resumes."
+  const PROFILE_ID = 'default';
+  const indexedDbRepository = new IndexedDbSaveRepository();
+  let repository: SaveRepository = indexedDbRepository;
+  let storageReport: StorageReport = {
+    persistent: null,
+    usageBytes: null,
+    quotaBytes: null,
+    available: true,
+    detail: 'checking',
+  };
+
+  const saveIndicator = new SaveIndicator(overlay);
+
+  const manager = new SaveManager({
+    repository,
+    profileId: PROFILE_ID,
+    world: worldIdentity,
+    gameVersion: WORLD_GENERATION_VERSION.toString(),
+    events: {
+      onStatus: (status, detail) => saveIndicator.set(status, detail),
+      onFailureUncommitted: (detail) => {
+        // Section 13: prevent ambiguous continuation. The session stops.
+        setPaused(true);
+        menus.showPauseMenu();
+        saveIndicator.set('blocked', `the failed attempt could not be recorded — ${detail}`);
+      },
+      onOwnershipLost: () => {
+        setPaused(true);
+        menus.showPauseMenu();
+      },
+    },
+  });
+
+  const coordinator = new SessionCoordinator({
+    simulation,
+    manager,
+    config: () => config,
+  });
+
+  const ownership = new SessionOwnership(PROFILE_ID, {
+    onStateChange: (state, detail) => {
+      manager.setOwnsWrites(state === 'owner' || state === 'unsupported');
+      if (state === 'observer') {
+        saveIndicator.set('blocked', detail);
+      }
+    },
+  });
+
+  /** The save the main menu is describing, and the history behind it. */
+  let currentSummary: SaveSummary | null = null;
+
+  async function readStorageReport(): Promise<StorageReport> {
+    const available = await repository.isAvailable();
+    const usage = await repository.estimateUsage();
+    let persistent: boolean | null = null;
+    const storage = globalThis.navigator?.storage;
+    if (storage?.persisted !== undefined) {
+      try {
+        persistent = await storage.persisted();
+      } catch {
+        persistent = null;
+      }
+    }
+    return {
+      persistent,
+      usageBytes: usage.usageBytes,
+      quotaBytes: usage.quotaBytes,
+      available,
+      detail: available ? 'IndexedDB' : 'IndexedDB is unavailable in this context',
+    };
+  }
+
+  /**
+   * Loads the stored save and decides whether it can be continued.
+   *
+   * Four outcomes, and none of them is "load it and hope": absent, valid,
+   * invalid (with recovery attempted), or incompatible (retained and
+   * explained).
+   */
+  async function refreshSummary(): Promise<void> {
+    storageReport = await readStorageReport();
+    menus.setStorage(storageReport);
+
+    // During a SESSION, the summary describes the live journey.
+    //
+    // The journal reads it, and section 20 asks the journal for the current
+    // journey -- so using the stored record would show the player figures
+    // from their last manual save. Autosaves do not refresh this, so the lag
+    // could be the whole session. The stored record is still the right thing
+    // at the main menu, where it is what Continue would load.
+    if (sessionStarted) {
+      const history = await repository.attemptHistory(PROFILE_ID).catch(() => []);
+      currentSummary = {
+        record: coordinator.captureForExport(),
+        history,
+        blockedReason: null,
+      };
+      menus.setSummary(currentSummary);
+      return;
+    }
+    if (!storageReport.available) {
+      // Section 18: never present an unsaved session as persistent. The
+      // in-memory repository keeps the session playable and the menu says
+      // plainly that nothing will be kept.
+      repository = new InMemorySaveRepository();
+      currentSummary = null;
+      menus.setSummary(null);
+      return;
+    }
+
+    const stored = await repository.load(PROFILE_ID).catch(() => null);
+    if (stored === null) {
+      currentSummary = null;
+      menus.setSummary(null);
+      return;
+    }
+
+    const history = await repository.attemptHistory(PROFILE_ID).catch(() => []);
+    const candidates: SaveRecord[] = [stored.record, ...stored.recovery];
+    for (const [index, candidate] of candidates.entries()) {
+      const validation = validateSaveRecord(candidate, {
+        maximumStamina: config.stamina.maximum,
+        sectionCount: simulation.world.sections.length,
+      });
+      if (!validation.valid) {
+        continue;
+      }
+      const compatibility = assessCompatibility(candidate, worldIdentity);
+      if (
+        compatibility.verdict === 'world-mismatch' ||
+        compatibility.verdict === 'schema-too-new'
+      ) {
+        currentSummary = {
+          record: candidate,
+          history,
+          blockedReason: compatibility.message,
+        };
+        menus.setSummary(currentSummary);
+        return;
+      }
+      if (compatibility.verdict === 'migratable') {
+        const migrated = migrateSaveRecord(
+          JSON.parse(JSON.stringify(candidate)) as Record<string, unknown>,
+        );
+        if (!migrated.ok) {
+          continue;
+        }
+        const revalidated = validateSaveRecord(migrated.record, {
+          maximumStamina: config.stamina.maximum,
+        });
+        if (!revalidated.valid) {
+          continue;
+        }
+        currentSummary = {
+          record: migrated.record as unknown as SaveRecord,
+          history,
+          blockedReason: null,
+        };
+        menus.setSummary(currentSummary);
+        return;
+      }
+      currentSummary = {
+        record: candidate,
+        history,
+        // A recovery copy is usable, and the player is told that is what it
+        // is: section 15 requires recovery to be explicit rather than silent.
+        blockedReason: null,
+      };
+      if (index > 0) {
+        saveIndicator.set(
+          'failed',
+          `the latest save was unreadable; recovered the previous one (${index} back)`,
+        );
+      }
+      menus.setSummary(currentSummary);
+      return;
+    }
+
+    // Nothing was usable. Section 15: never silently delete an unrecoverable
+    // save. It is retained and reported.
+    const validation = validateSaveRecord(stored.record, {
+      maximumStamina: config.stamina.maximum,
+    });
+    currentSummary = {
+      record: stored.record,
+      history,
+      blockedReason:
+        'Your save could not be read: ' +
+        `${describeProblems(validation.problems)}. It has been kept and can be exported.`,
+    };
+    menus.setSummary(currentSummary);
+  }
+
+  /**
+   * True once the player has continued a save or started a pilgrimage.
+   *
+   * Export needs to know. A session in progress should export the journey AS
+   * IT IS, not the last state that happened to be written -- the first
+   * version exported `currentSummary`, which is only refreshed on a save, so
+   * exporting after running 300 m produced a file at kilometre zero. A browser
+   * test caught it, and the same bug made the older-backup comparison
+   * meaningless because both exports were identical.
+   *
+   * At the main menu there is no session, and the live simulation is a fresh
+   * zeroed state, so the stored record is the right thing to export there.
+   */
+  let sessionStarted = false;
+
+  async function downloadCurrentSave(): Promise<void> {
+    // A live session exports its current state; the menu exports what is
+    // stored. Capturing does not modify gameplay state (section 16): it is the
+    // same frozen snapshot an autosave takes.
+    const record = sessionStarted
+      ? coordinator.captureForExport()
+      : (currentSummary?.record ?? coordinator.captureForExport());
+    // Read the history now rather than using the summary's copy, which is
+    // only as fresh as the last refresh and would miss a failure recorded
+    // since.
+    const history = await repository.attemptHistory(PROFILE_ID).catch(() => []);
+    const now = new Date();
+    const text = serialiseSaveFile(buildSaveFile(record, history, now.toISOString()));
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = suggestedFilename(record, now);
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function importSaveFile(file: File): Promise<void> {
+    const text = await file.text();
+    const parsed = parseSaveFile(text, {
+      maximumStamina: config.stamina.maximum,
+      routeLengthMetres: ROUTE_LENGTH_METRES,
+    });
+    if (!parsed.ok) {
+      menus.showImportRejection(
+        `${parsed.rejection}: ${parsed.detail}` +
+          (parsed.problems === undefined ? '' : ` (${describeProblems(parsed.problems)})`),
+      );
+      return;
+    }
+    const compatibility = assessCompatibility(parsed.file.save, worldIdentity);
+    if (compatibility.verdict === 'world-mismatch' || compatibility.verdict === 'schema-too-new') {
+      menus.showImportRejection(compatibility.message);
+      return;
+    }
+    // Compare against what is STORED, read now -- not against `currentSummary`.
+    //
+    // The summary is only refreshed on a manual save and at boot, so during a
+    // session it lags behind the autosaves. Comparing against it meant a
+    // backup was measured against a stale record: in the browser test it was
+    // measured against the station-zero record written at New pilgrimage, so a
+    // backup from 300 m looked NEWER than the current save and section 17's
+    // warning never appeared. Reading storage here is the question the player
+    // is actually asking -- "is this older than my save?" -- and it does not
+    // depend on when anything was last refreshed.
+    const storedNow = await repository.load(PROFILE_ID).catch(() => null);
+    const comparison = compareToCurrent(parsed.file.save, storedNow?.record ?? null);
+    const summary = parsed.summary;
+    menus.showImportConfirmation({
+      lines: [
+        `Route position: ${(summary.routePositionMetres / 1000).toFixed(3)} km`,
+        `Lifetime experience: ${(summary.experienceMetres / 1000).toFixed(3)} km`,
+        `Attempt #${summary.attemptNumber}, save revision ${summary.revision}`,
+        `Saved: ${summary.savedAtIso}`,
+        `World: ${summary.worldSeed} (${summary.worldIdentityHash})`,
+        `Failed attempts in this backup: ${summary.attemptHistoryCount}`,
+      ],
+      warning: comparison.age === 'older' ? comparison.message : null,
+      onConfirm: () => {
+        void (async () => {
+          // An import ENDS the live session, and must do so before the write.
+          //
+          // Two things went wrong when it did not. The session's queued
+          // autosaves carry a revision stamped from the pre-import save, so
+          // one landing after the replace would beat the restored record on
+          // the ordering rule and silently undo the restore; draining first
+          // closes that window. And `refreshSummary` describes the LIVE
+          // journey while a session is running, so it rebuilt the summary
+          // from the running simulation -- Continue then reloaded the state
+          // the player had just asked to roll back. Clearing the flag makes
+          // the summary read storage, which is what Continue will load.
+          setPaused(true);
+          await coordinator.drain();
+          sessionStarted = false;
+          const outcome = await repository.replaceProfile(
+            parsed.file.save,
+            parsed.file.attemptHistory,
+          );
+          if (!outcome.committed) {
+            // Section 17: preserve the current save if import fails -- and
+            // the live session with it. Nothing was written, so the journey
+            // in memory is still the journey, and the summary must describe
+            // it again.
+            sessionStarted = true;
+            menus.showImportRejection(
+              `The import could not be written (${outcome.rejection}: ${outcome.detail}). ` +
+                'Your existing save has not been changed.',
+            );
+            return;
+          }
+          await refreshSummary();
+          menus.showMainMenu();
+        })();
+      },
+      onCancel: () => menus.showSaveManagement(() => menus.showMainMenu()),
+    });
+  }
+
+  /** Puts a validated record into the live simulation and starts paused. */
+  function continueFromSave(record: SaveRecord): void {
+    const result = restoreSave(record, simulation.state, config);
+    simulation.restoreAnchor(result.anchor.sectionIndex, result.anchor.chunkIndex);
+    manager.adoptLoadedSave(record);
+    coordinator.resynchronise();
+    // Section 12: clear held input and pending control events. A key the
+    // player is not holding must not still be held after a reload.
+    input.clearHeldInputs('restored from a save');
+    setPaused(true);
+    renderer.render(0, 0);
+  }
+
+  const menus = new GameMenus(overlay, {
+    onContinue: () => {
+      const record = currentSummary?.record;
+      if (record === undefined) {
+        return;
+      }
+      continueFromSave(record);
+      sessionStarted = true;
+      menus.hideAll();
+      setPaused(false);
+    },
+    onNewPilgrimage: () => {
+      simulation.resetPrototype();
+      manager.beginNewPilgrimage();
+      coordinator.resynchronise();
+      sessionStarted = true;
+      input.clearHeldInputs('new pilgrimage');
+      void manager.saveNow(simulation.state, simulation.anchor).then(() => {
+        void refreshSummary();
+      });
+      setPaused(false);
+    },
+    onExport: () => {
+      void downloadCurrentSave();
+    },
+    onImport: (file) => importSaveFile(file),
+    onDeleteSave: async () => {
+      await repository.deleteProfile(PROFILE_ID);
+      await refreshSummary();
+    },
+    onRequestPersistentStorage: async () => {
+      const storage = globalThis.navigator?.storage;
+      if (storage?.persist === undefined) {
+        return false;
+      }
+      try {
+        const granted = await storage.persist();
+        storageReport = await readStorageReport();
+        menus.setStorage(storageReport);
+        return granted;
+      } catch {
+        return false;
+      }
+    },
+    onResume: () => setPaused(false),
+    onSave: async () => {
+      const outcome = await coordinator.saveNow();
+      await refreshSummary();
+      return outcome;
+    },
+    onSaveAndQuit: async () => {
+      setPaused(true);
+      sessionStarted = false;
+      const outcome = await coordinator.saveNow();
+      await coordinator.drain();
+      if (outcome.committed) {
+        await refreshSummary();
+      }
+      return outcome;
+    },
+  });
+
+  void (async () => {
+    // PAUSE FIRST.
+    //
+    // Section 12: "the simulation must remain paused until the player
+    // explicitly resumes". The main menu appears only after storage has been
+    // read, which is asynchronous, so without this the simulation runs behind
+    // the menu for however long that takes -- and a browser test caught it
+    // reporting `paused: false` at the main menu. Nothing visible moves,
+    // because the menu covers the viewport, which is exactly why it would have
+    // been easy to miss.
+    setPaused(true);
+    const owned = await ownership.claim();
+    // Apply the RESOLVED state rather than relying on the change event.
+    //
+    // `onStateChange` only fires on a change, and `observer` is the initial
+    // value -- so a second tab that resolves to `observer` never fired it and
+    // the manager still believed it owned writes. The ordering rule would have
+    // rejected its writes anyway, so no save could be lost, but the player
+    // would have had no warning that the pilgrimage was open elsewhere, which
+    // section 14 requires. A browser test caught it.
+    manager.setOwnsWrites(owned === 'owner' || owned === 'unsupported');
+    await refreshSummary();
+    menus.showMainMenu();
+  })();
+
+  /**
+   * Best-effort save when the page is being hidden or closed (section 11).
+   *
+   * `visibilitychange` to `hidden` is the last reliably delivered event, and
+   * even then an asynchronous IndexedDB transaction may not complete before
+   * the process is gone. So this is explicitly best-effort and the
+   * documentation says so rather than claiming close-time persistence.
+   */
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && !loop.isPaused) {
+      void coordinator.saveNow();
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    if (!loop.isPaused) {
+      void coordinator.saveNow();
+    }
+  });
+
   window.addEventListener('resize', () => renderer.resize());
 
   // Returning to a hidden tab must not replay the elapsed wall-clock time.
@@ -222,7 +736,17 @@ function boot(): void {
     lastFrameMs = nowMs;
 
     simulation.setInput(input.snapshot);
+    const stepsBefore = loop.stats.totalSteps;
     loop.advance(frameDeltaSeconds, (fixedDeltaSeconds) => simulation.step(fixedDeltaSeconds));
+
+    // Persistence runs AFTER the fixed steps and before rendering, so a
+    // snapshot is always taken at a step boundary (section 7). The time it is
+    // given is SIMULATED -- steps actually run times the fixed step -- so a
+    // slow or suspended frame cannot advance the autosave timer.
+    const simulatedThisFrame = (loop.stats.totalSteps - stepsBefore) * loop.fixedStepSeconds;
+    if (simulatedThisFrame > 0) {
+      coordinator.afterFrame(simulatedThisFrame);
+    }
 
     renderer.render(loop.stats.interpolationAlpha, frameDeltaSeconds);
 
@@ -274,7 +798,25 @@ function boot(): void {
       getConfig: () => config,
       isPaused: () => loop.isPaused,
       setPaused,
+      persistence: () => ({
+        status: manager.status,
+        statusDetail: manager.statusMessage,
+        revision: manager.revision,
+        attemptEpoch: manager.attemptEpoch,
+        lastSavedAtIso: manager.lastSavedAtIso,
+        blocked: manager.isBlocked,
+        developerSuspended: manager.isDeveloperSuspended,
+        ownership: ownership.state,
+        storageAvailable: storageReport.available,
+        lastSaveBytes: manager.metrics.lastSaveBytes,
+        lastCommitMilliseconds: manager.metrics.lastCommitMilliseconds,
+        commitCount: manager.metrics.commitCount,
+        menuVisible: menus.anyVisible,
+      }),
+      drainSaves: () => coordinator.drain(),
       setStamina: (units: number) => {
+        // A developer write, like every other: it stops this session saving.
+        manager.suspendForDeveloperUse('set stamina directly');
         simulation.state.player.staminaUnits = Math.max(0, Math.min(config.stamina.maximum, units));
       },
       snapshot: () => ({

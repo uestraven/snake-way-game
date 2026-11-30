@@ -76,6 +76,16 @@ export interface DevPanelOptions {
   readonly baseConfig: GameConfig;
   readonly setFixtureLabel: (label: string | null) => void;
   readonly container: HTMLElement;
+  /**
+   * Called before any operation that changes gameplay state (M1.3 §21).
+   *
+   * Developer operations produce states that are not the result of play --
+   * teleporting, granting experience, setting stamina, loading a test world --
+   * and section 21 requires that they cannot contaminate the player's
+   * persistent progress. The panel reports them and persistence stops saving;
+   * the panel does not need to know what the consequence is.
+   */
+  readonly onDeveloperStateChange?: (operation: string) => void;
 }
 
 const SPRITE_DIRECTION_CHOICES = [8, 16, 32] as const;
@@ -472,6 +482,7 @@ export class DevPanel {
     reset.textContent = 'Reset prototype';
     reset.dataset.testid = 'dev-reset';
     reset.addEventListener('click', () => {
+      this.options.onDeveloperStateChange?.('reset the prototype');
       this.options.simulation.resetPrototype();
     });
     row.appendChild(reset);
@@ -480,6 +491,10 @@ export class DevPanel {
     forceFall.textContent = 'Force prototype reset (simulate fall)';
     forceFall.dataset.testid = 'dev-force-fall';
     forceFall.addEventListener('click', () => {
+      // A forced reset is NOT a gameplay failure: it must not be recorded as
+      // a failed attempt in the player's history, which is why it reports
+      // itself as a developer operation and stops saving.
+      this.options.onDeveloperStateChange?.('force a prototype reset');
       this.options.simulation.resetAfterFall();
     });
     row.appendChild(forceFall);
@@ -574,6 +589,7 @@ export class DevPanel {
 
   /** Clamps to the validated bound and reports what it did. */
   private setManualRunSpeed(speedMetresPerSecond: number): void {
+    this.options.onDeveloperStateChange?.(`override the run speed to ${speedMetresPerSecond} m/s`);
     const clamped = Math.min(
       MAX_VALIDATED_SPEED_METRES_PER_SECOND,
       Math.max(0.5, speedMetresPerSecond),
@@ -608,6 +624,7 @@ export class DevPanel {
       button.textContent = label;
       button.dataset.testid = testid;
       button.addEventListener('click', () => {
+        this.options.onDeveloperStateChange?.(`switch progression to ${label}`);
         const current = this.options.getConfig();
         this.options.setConfig({
           ...current,
@@ -630,6 +647,7 @@ export class DevPanel {
     clear.textContent = 'Clear experience';
     clear.dataset.testid = 'dev-progression-clear';
     clear.addEventListener('click', () => {
+      this.options.onDeveloperStateChange?.('clear experience');
       const progression = this.options.simulation.state.progression;
       progression.experienceMetres = 0;
       progression.attemptExperienceMetres = 0;
@@ -645,6 +663,7 @@ export class DevPanel {
       button.textContent = `Grant xp for ${target} m/s`;
       button.dataset.testid = `dev-progression-grant-${target}`;
       button.addEventListener('click', () => {
+        this.options.onDeveloperStateChange?.(`grant experience for ${target} m/s`);
         const config = this.options.getConfig().progression;
         const needed = experienceForMaxRunSpeed(target, config);
         const progression = this.options.simulation.state.progression;
@@ -675,13 +694,19 @@ export class DevPanel {
       const button = document.createElement('button');
       button.textContent = label;
       button.dataset.testid = `dev-world-${id}`;
-      button.addEventListener('click', () => this.loadTestWorld(id));
+      button.addEventListener('click', () => {
+        this.options.onDeveloperStateChange?.(`load the ${label} test world`);
+        this.loadTestWorld(id);
+      });
       row.appendChild(button);
     }
     const restore = document.createElement('button');
     restore.textContent = 'Back to Snake Way';
     restore.dataset.testid = 'dev-world-none';
-    restore.addEventListener('click', () => this.restoreRealRoute());
+    restore.addEventListener('click', () => {
+      this.options.onDeveloperStateChange?.('restore the real route');
+      this.restoreRealRoute();
+    });
     row.appendChild(restore);
     wrapper.appendChild(row);
 
@@ -1106,6 +1131,7 @@ export class DevPanel {
       button.textContent = label;
       button.dataset.testid = `dev-goto-${label.replace(' ', '-')}`;
       button.addEventListener('click', () => {
+        this.options.onDeveloperStateChange?.(`jump to ${label}`);
         this.options.simulation.devJumpToStation(station);
       });
       landmarkRow.appendChild(button);
@@ -1127,6 +1153,7 @@ export class DevPanel {
    * player where they are and says so, rather than scanning 50,000 cells.
    */
   private jumpToNextFormation(type: FormationType): void {
+    this.options.onDeveloperStateChange?.(`go to next ${type}`);
     const config = this.options.getConfig();
     const seedWord = hashSeedString(this.options.simulation.route.worldSeed);
     const current = cellIndexForStation(this.options.simulation.state.player.stationMetres);
@@ -1158,6 +1185,7 @@ export class DevPanel {
    * flat road and call it a ridge.
    */
   private jumpToNextVerticalCharacter(character: VerticalCharacter): void {
+    this.options.onDeveloperStateChange?.(`go to next ${character} elevation`);
     const config = this.options.getConfig();
     const seedWord = hashSeedString(this.options.simulation.route.worldSeed);
     const current = cellIndexForStation(this.options.simulation.state.player.stationMetres);

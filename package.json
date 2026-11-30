@@ -42,6 +42,7 @@
     "report:shortcuts": "node scripts/run.mjs scripts/shortcut-report.ts",
     "report:progression": "node scripts/run.mjs scripts/progression-report.ts",
     "report:terrain": "node scripts/run.mjs scripts/terrain-report.ts",
+    "report:persistence": "node scripts/run.mjs scripts/persistence-report.ts",
     "report:performance": "node scripts/run.mjs scripts/performance-profile.ts"
   },
   "dependencies": {
