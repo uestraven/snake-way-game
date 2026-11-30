@@ -32,7 +32,13 @@ import {
 import { EMPTY_INPUT, type InputSnapshot } from '../../src/core/InputManager.js';
 import { Simulation } from '../../src/core/Simulation.js';
 import { Route } from '../../src/world/Route.js';
-import { buildRoadGeometry, sampleMeshSurfaceHeight } from '../../src/rendering/RoadMeshBuilder.js';
+import {
+  buildRoadGeometry,
+  bodyDepthMetres,
+  ROAD_SURFACE_COLUMNS,
+  sampleMeshSurfaceHeight,
+  verticesPerMeshRow,
+} from '../../src/rendering/RoadMeshBuilder.js';
 import { sampleChunk } from '../../src/world/PathGenerator.js';
 import { longitudinalV } from '../../src/rendering/RoadUv.js';
 import { captureSave, restoreSave } from '../../src/persistence/SaveSerializer.js';
@@ -216,7 +222,9 @@ describe('road rendering and collision alignment (section 6)', () => {
   const route = new Route(DEFAULT_WORLD_SEED, DEFAULT_CONFIG.route);
   const visual = DEFAULT_CONFIG.visual.road;
 
-  function geometryFor(chunkIndex: number, stride: number) {
+  const BODY_SEGMENTS = DEFAULT_CONFIG.graphics.bodySegments;
+
+  function geometryFor(chunkIndex: number, stride: number, uv = visual) {
     const chunk = route.getChunk(chunkIndex);
     const chunkStart = chunkIndex * route.config.chunkLengthMetres;
     const halfWidth = route.halfWidthAtStation(chunkStart);
@@ -228,8 +236,9 @@ describe('road rendering and collision alignment (section 6)', () => {
         thicknessMetres: 1.2,
         sampleStride: stride,
         presentation: DEFAULT_CONFIG.presentation,
-        uv: visual,
+        uv,
         chunkStartStationMetres: chunkStart,
+        bodySegments: BODY_SEGMENTS,
       }),
     };
   }
@@ -267,7 +276,15 @@ describe('road rendering and collision alignment (section 6)', () => {
         let worstError = 0;
         let samples = 0;
         for (let local = 0; local < chunk.lengthMetres - rowSpacing * 2; local += 37) {
-          const meshHeight = sampleMeshSurfaceHeight(geometry, chunk, local, stride);
+          const meshHeight = sampleMeshSurfaceHeight(
+            geometry,
+            chunk,
+            local,
+            stride,
+            0.5,
+            BODY_SEGMENTS,
+            visual.bodyProfile,
+          );
           if (meshHeight === null) {
             continue;
           }
@@ -323,7 +340,11 @@ describe('road rendering and collision alignment (section 6)', () => {
     // Fourteen vertices per tessellation row: eight surface columns (the two
     // rim boundaries are duplicated so the rim is a band), two per side wall,
     // two for the underside.
-    const VERTICES_PER_ROW = 14;
+    // The row stride is no longer a constant 14: M1.4-D1's swept body emits
+    // `2 * bodySegments + 1` cross-section points instead of four wall
+    // vertices and two underside ones. Asked of the builder rather than
+    // hardcoded, which is what stopped three call sites going wrong at once.
+    const VERTICES_PER_ROW = verticesPerMeshRow(BODY_SEGMENTS, visual.bodyProfile);
     expect(position.count % VERTICES_PER_ROW).toBe(0);
     for (let row = 0; row < 40; row += 1) {
       const expected = chunk.positionY[row] ?? 0;
@@ -350,17 +371,64 @@ describe('road rendering and collision alignment (section 6)', () => {
     }
   });
 
-  it('puts the underside a full thickness below the surface', () => {
-    const { chunk, geometry } = geometryFor(3, 1);
+  it('hangs the rounded body below the surface, reaching its full depth', () => {
+    const { chunk, halfWidth, geometry } = geometryFor(3, 1);
     const position = geometry.getAttribute('position');
-    // Row layout: 8 surface columns, then left wall top/bottom, right wall
-    // top/bottom, then the two underside vertices.
-    const surfaceY = position.getY(0);
     expect(chunk.sampleCount).toBeGreaterThan(0);
-    const undersideLeftY = position.getY(12);
-    const undersideRightY = position.getY(13);
-    expect(surfaceY - undersideLeftY).toBeCloseTo(1.2, 6);
-    expect(surfaceY - undersideRightY).toBeCloseTo(1.2, 6);
+    const surfaceY = position.getY(0);
+    // The body's points follow the eight surface columns. The arc runs from
+    // the left road edge round the belly to the right, so its midpoint is the
+    // lowest vertex and the two ends sit exactly ON the surface.
+    const bodyStart = ROAD_SURFACE_COLUMNS;
+    const bodyPoints = BODY_SEGMENTS * 2 + 1;
+    const expectedDepth = bodyDepthMetres(
+      halfWidth,
+      visual.bodyDepthFraction,
+      visual.bodyMaximumDepthMetres,
+    );
+    // The belly reaches the full depth.
+    const bellyY = position.getY(bodyStart + Math.floor(bodyPoints / 2));
+    expect(surfaceY - bellyY).toBeCloseTo(expectedDepth, 4);
+    // And the arc's ends meet the road surface exactly, so there is no gap
+    // and no overlap between the roadway and the body (§7).
+    expect(surfaceY - position.getY(bodyStart)).toBeCloseTo(0, 6);
+    expect(surfaceY - position.getY(bodyStart + bodyPoints - 1)).toBeCloseTo(0, 6);
+    // Every body vertex is at or below the surface -- §5 requires the visual
+    // body never to rise above the navigable road.
+    for (let point = 0; point < bodyPoints; point += 1) {
+      expect(position.getY(bodyStart + point)).toBeLessThanOrEqual(surfaceY + 1e-6);
+    }
+  });
+
+  it('keeps the navigable edges exactly where they were (§5)', () => {
+    // The authoritative road edges must not move. The body's arc ENDS on
+    // them, so this checks the two against each other rather than against a
+    // remembered number.
+    const { halfWidth, geometry } = geometryFor(3, 1);
+    const position = geometry.getAttribute('position');
+    const bodyPoints = BODY_SEGMENTS * 2 + 1;
+    const leftEdge = { x: position.getX(0), z: position.getZ(0) };
+    const rightEdge = {
+      x: position.getX(ROAD_SURFACE_COLUMNS - 1),
+      z: position.getZ(ROAD_SURFACE_COLUMNS - 1),
+    };
+    const bodyLeft = {
+      x: position.getX(ROAD_SURFACE_COLUMNS),
+      z: position.getZ(ROAD_SURFACE_COLUMNS),
+    };
+    const bodyRight = {
+      x: position.getX(ROAD_SURFACE_COLUMNS + bodyPoints - 1),
+      z: position.getZ(ROAD_SURFACE_COLUMNS + bodyPoints - 1),
+    };
+    expect(bodyLeft.x).toBeCloseTo(leftEdge.x, 6);
+    expect(bodyLeft.z).toBeCloseTo(leftEdge.z, 6);
+    expect(bodyRight.x).toBeCloseTo(rightEdge.x, 6);
+    expect(bodyRight.z).toBeCloseTo(rightEdge.z, 6);
+    // And the edges are a full road width apart.
+    expect(Math.hypot(rightEdge.x - leftEdge.x, rightEdge.z - leftEdge.z)).toBeCloseTo(
+      halfWidth * 2,
+      4,
+    );
   });
 
   it('is UV-continuous across a real chunk boundary', () => {

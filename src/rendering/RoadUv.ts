@@ -76,6 +76,14 @@ export interface RoadUvConfig {
    * direction; it changes the V the MESH asks for and never the texture.
    */
   readonly sideTextureFlipped: boolean;
+  /** Visual cross-section of the body (M1.4-D1 §5). Rendering only. */
+  readonly bodyProfile: 'rectangular' | 'rounded';
+  /** Body depth as a fraction of the navigable road width (§6). */
+  readonly bodyDepthFraction: number;
+  /** Absolute cap on body depth, metres (§6's bounded relationship). */
+  readonly bodyMaximumDepthMetres: number;
+  /** Fraction of the cross-section arc reserved for E03 (§9). */
+  readonly ventralArcFraction: number;
   /** Longitudinal length of one repeat of the underside texture, metres. */
   readonly undersideTileLengthMetres: number;
   /** How many times the underside texture repeats across the road's width. */

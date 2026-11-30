@@ -61,6 +61,7 @@ import {
 } from './persistence/SaveTransfer.js';
 import type { SaveRecord, SaveWorldIdentity } from './persistence/SaveSchema.js';
 import { worldIdentityHash } from './world/RouteManifest.js';
+import { bodyDepthMetres } from './rendering/RoadMeshBuilder.js';
 
 /** Test and tooling bridge. Read-only use only; not a gameplay API. */
 export interface SnakeWayDebugBridge {
@@ -312,6 +313,11 @@ export interface SnakeWayDebugBridge {
     readonly sideWallTopShade?: number;
     readonly sideWallBaseShade?: number;
     readonly anisotropy?: number;
+    /** §20 geometry controls. Rendering only. */
+    readonly bodyProfile?: 'rectangular' | 'rounded';
+    readonly bodyDepthFraction?: number;
+    readonly bodySegments?: number;
+    readonly ventralArcFraction?: number;
   }): void;
   /**
    * §2: select one of the three lighting configurations for evaluation.
@@ -324,6 +330,11 @@ export interface SnakeWayDebugBridge {
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
     readonly sideTileLengthMetres: number;
+    readonly bodyProfile: string;
+    readonly bodyDepthFraction: number;
+    readonly bodyDepthMetres: number;
+    readonly bodySegments: number;
+    readonly ventralArcFraction: number;
     readonly sideTextureFlipped: boolean;
     readonly surfaceSource: string;
     readonly sideSource: string;
@@ -1367,10 +1378,13 @@ function boot(): void {
             ...config.visual,
             road: { ...config.visual.road, ...options },
           },
-          graphics:
-            options.anisotropy === undefined
-              ? config.graphics
-              : { ...config.graphics, textureAnisotropy: options.anisotropy },
+          graphics: {
+            ...config.graphics,
+            ...(options.anisotropy === undefined ? {} : { textureAnisotropy: options.anisotropy }),
+            ...(options.bodySegments === undefined
+              ? {}
+              : { bodySegments: options.bodySegments, farBodySegments: options.bodySegments }),
+          },
         };
         applyConfig(next);
       },
@@ -1387,9 +1401,22 @@ function boot(): void {
         };
         const sources = renderer.roadTextureSources;
         const anisotropy = renderer.appliedRoadAnisotropy;
+        const halfWidth = simulation.route.halfWidthAtStation(
+          simulation.state.player.stationMetres,
+        );
         return {
           surfaceTileLengthMetres: road.surfaceTileLengthMetres,
           sideTileLengthMetres: road.sideTileLengthMetres,
+          bodyProfile: road.bodyProfile,
+          bodyDepthFraction: road.bodyDepthFraction,
+          // The depth at the player's CURRENT road width, which is the number
+          // that matters for clearance and is not the configured fraction.
+          bodyDepthMetres:
+            road.bodyProfile === 'rectangular'
+              ? config.route.roadThicknessMetres
+              : bodyDepthMetres(halfWidth, road.bodyDepthFraction, road.bodyMaximumDepthMetres),
+          bodySegments: config.graphics.bodySegments,
+          ventralArcFraction: road.ventralArcFraction,
           sideTextureFlipped: road.sideTextureFlipped,
           surfaceSource: sources.surface,
           sideSource: sources.side,

@@ -80,6 +80,59 @@ interface StrideCost {
 }
 const strideCosts = new Map<number, StrideCost>();
 
+// ---- M1.4-D1 §23: rectangular slab against the rounded serpent body -------
+//
+// Measured from the geometry the builder actually emits, at stride 1, rather
+// than reasoned about from the segment count.
+const PROFILE_ROWS: { readonly text: string }[] = [];
+{
+  const chunk = route.getChunk(0);
+  const halfWidth = route.halfWidthAtStation(0);
+  const build = (uv: typeof visual, segments: number) =>
+    buildRoadGeometry(chunk, {
+      halfWidthMetres: halfWidth,
+      thicknessMetres: 1.2,
+      sampleStride: 1,
+      presentation: config.presentation,
+      uv,
+      chunkStartStationMetres: 0,
+      bodySegments: segments,
+    });
+  const rows = Math.ceil(chunk.sampleCount / 1);
+  const cases: readonly [string, typeof visual, number][] = [
+    ['rectangular (previous)', { ...visual, bodyProfile: 'rectangular' as const }, 16],
+    ['rounded, 8 segments (low)', visual, 8],
+    ['rounded, 16 segments (medium)', visual, 16],
+    ['rounded, 24 segments (high)', visual, 24],
+    ['rounded, 6 segments (far LOD)', visual, 6],
+  ];
+  PROFILE_ROWS.push({
+    text:
+      'CROSS-SECTION COST, measured at stride 1\n' +
+      `${'profile'.padEnd(32)}${'verts/row'.padStart(10)}${'tris/row'.padStart(10)}` +
+      `${'bytes/row'.padStart(11)}`,
+  });
+  for (const [label, uv, segments] of cases) {
+    const geometry = build(uv, segments);
+    const vertices = geometry.getAttribute('position').count;
+    const triangles = (geometry.getIndex()?.count ?? 0) / 3;
+    const bytes = vertices * (3 + 3 + 3 + 2) * 4;
+    PROFILE_ROWS.push({
+      text:
+        `${label.padEnd(32)}${(vertices / rows).toFixed(1).padStart(10)}` +
+        `${(triangles / rows).toFixed(1).padStart(10)}${(bytes / rows).toFixed(0).padStart(11)}`,
+    });
+    geometry.dispose();
+  }
+  PROFILE_ROWS.push({
+    text:
+      '\nThe rounded body is the dominant vertex cost: 8 surface columns plus\n' +
+      '2*segments+1 cross-section points per row. The previous slab emitted 6\n' +
+      'body points. Triangle count rises in step, and the far LOD exists so\n' +
+      'distant chunks pay the 6-segment price rather than the 16-segment one.',
+  });
+}
+
 for (const stride of [1, 2, 3, 4, 6, 8]) {
   const chunk = route.getChunk(0);
   const geometry = buildRoadGeometry(chunk, {
@@ -88,6 +141,7 @@ for (const stride of [1, 2, 3, 4, 6, 8]) {
     sampleStride: stride,
     presentation: config.presentation,
     uv: visual,
+    bodySegments: config.graphics.bodySegments,
     chunkStartStationMetres: 0,
   });
   const vertices = geometry.getAttribute('position').count;
@@ -104,7 +158,7 @@ for (const stride of [1, 2, 3, 4, 6, 8]) {
   geometry.dispose();
 }
 say();
-say('Fourteen vertices per row: eight surface columns -- the two rim boundaries are');
+say(`${PROFILE_ROWS.map((row) => row.text).join('\n')}`);
 say('DUPLICATED so the rim is a constant-coloured band rather than a gradient that');
 say('fades the edge marker away (D-32) -- plus two per side wall and two underside.');
 say();

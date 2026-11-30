@@ -8,14 +8,25 @@ sample spacing 2 m, road 11 m wide.
 ---------------------------------------------------
 
 stride   rows   vertices   triangles   position+normal+colour+uv bytes
-     1   1001      14014       20000      836.5 kB
-     2    501       7014       10000      418.6 kB
-     3    334       4676        6660      279.0 kB
-     4    251       3514        5000      209.6 kB
-     6    167       2338        3320      139.4 kB
-     8    126       1764        2500      105.1 kB
+     1   1001      41041       78000     2677.5 kB
+     2    501      20541       39000     1339.7 kB
+     3    334      13694       25974      892.8 kB
+     4    251      10291       19500      670.7 kB
+     6    167       6847       12948      445.9 kB
+     8    126       5166        9750      336.2 kB
 
-Fourteen vertices per row: eight surface columns -- the two rim boundaries are
+CROSS-SECTION COST, measured at stride 1
+profile                          verts/row  tris/row  bytes/row
+rectangular (previous)                14.0      20.0        616
+rounded, 8 segments (low)             25.0      46.0       1100
+rounded, 16 segments (medium)         41.0      77.9       1804
+rounded, 24 segments (high)           57.0     109.9       2508
+rounded, 6 segments (far LOD)         21.0      38.0        924
+
+The rounded body is the dominant vertex cost: 8 surface columns plus
+2*segments+1 cross-section points per row. The previous slab emitted 6
+body points. Triangle count rises in step, and the far LOD exists so
+distant chunks pay the 6-segment price rather than the 16-segment one.
 DUPLICATED so the rim is a constant-coloured band rather than a gradient that
 fades the edge marker away (D-32) -- plus two per side wall and two underside.
 
@@ -26,9 +37,9 @@ UV attribute, an underside, and a rim that is a band rather than a gradient.
 -----------------------------------------
 
 preset   chunks   near/far stride   triangles   geometry memory
-low           4      3/8              22480   0.92 MB
-medium        5      2/6              43320   1.77 MB
-high          7      1/4             125000   5.11 MB
+low           4      3/8              87672   2.94 MB
+medium        5      2/6             168948   5.67 MB
+high          7      1/4             487500   16.34 MB
 
 3. TEXTURE MEMORY
 ------------------
@@ -64,10 +75,10 @@ of magnitude finer, and is seamless because every tile length divides the chunk.
 -------------------------------------------------------------------
 
 steps measured      6000
-median              7.3 µs
-95th percentile     13.1 µs
-worst              14440.4 µs
-median as % of a 16.7 ms frame   0.044%
+median              6.3 µs
+95th percentile     11.5 µs
+worst              3322.8 µs
+median as % of a 16.7 ms frame   0.038%
 
 The simulation is a rounding error in the frame budget, which is what makes a
 rendering milestone safe to attempt: essentially the whole frame is available
@@ -76,12 +87,12 @@ to the renderer, and a preset that costs 10 ms still holds 60 fps.
 6. PRODUCTION ASSET MANIFEST
 -----------------------------
 
-declared assets            13
-missing (nothing exists)   7
-technical placeholder      4
+declared assets            16
+missing (nothing exists)   5
+technical placeholder      2
 supplied, not integrated   0
-integrated                 2
-APPROVED                   0
+integrated                 9
+APPROVED                   6
 validation problems        0
 
 No asset is approved and none is integrated, which is the correct state for

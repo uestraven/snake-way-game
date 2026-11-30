@@ -239,11 +239,20 @@ declare global {
         sideWallTopShade?: number;
         sideWallBaseShade?: number;
         anisotropy?: number;
+        bodyProfile?: 'rectangular' | 'rounded';
+        bodyDepthFraction?: number;
+        bodySegments?: number;
+        ventralArcFraction?: number;
       }) => void;
       setLighting: (name: 'production' | 'neutral' | 'balanced') => void;
       roadMaterials: () => {
         surfaceTileLengthMetres: number;
         sideTileLengthMetres: number;
+        bodyProfile: string;
+        bodyDepthFraction: number;
+        bodyDepthMetres: number;
+        bodySegments: number;
+        ventralArcFraction: number;
         sideTextureFlipped: boolean;
         surfaceSource: string;
         sideSource: string;

@@ -858,6 +858,43 @@ export interface RoadMaterialConfig {
    * UV error, and this does not: it changes the V the mesh asks for.
    */
   readonly sideTextureFlipped: boolean;
+  /**
+   * Visual cross-section of the road body (M1.4-D1 revised §5).
+   *
+   * `rounded` sweeps a flattened semi-ellipse below the navigable surface so
+   * Snake Way reads as the back of an enormous serpent. `rectangular` is the
+   * previous vertical-wall slab, retained as a developer comparison.
+   *
+   * VISUAL ONLY. The navigable surface, its edges, the centreline and the
+   * collision geometry are untouched: the body hangs below an unchanged road.
+   */
+  readonly bodyProfile: 'rectangular' | 'rounded';
+  /**
+   * Maximum body depth as a fraction of the navigable road WIDTH.
+   *
+   * §6's three comparison profiles are 0.25 shallow, 0.5 rounded and 0.85
+   * deep. 0.5 on an 11 m road is 5.5 m of belly below the surface.
+   */
+  readonly bodyDepthFraction: number;
+  /**
+   * Absolute cap on body depth, metres.
+   *
+   * §6 asks whether proportional scaling produces unreasonable depths on
+   * unusually wide road sections, and to propose a bounded relationship
+   * rather than applying the ratio blindly. It does: depth is a fraction of
+   * WIDTH, so a wide section gets a deep body, and depth is what costs
+   * clearance against road below it. So the ratio is capped.
+   */
+  readonly bodyMaximumDepthMetres: number;
+  /**
+   * Fraction of the cross-section arc reserved for the ventral belly plates.
+   *
+   * Centred on the lowest point of the body. §9 suggests the lower 25-40% of
+   * the curved underside arc; 0.3 is the middle of that range. This region
+   * gets its own material group so E03 can be dropped in without touching
+   * the flanks.
+   */
+  readonly ventralArcFraction: number;
   /** Draw the surface texture at all. Developer-only (§18). */
   readonly surfaceTextureEnabled: boolean;
   /** Draw the side texture at all. Developer-only (§18). */
@@ -1237,6 +1274,16 @@ export interface GraphicsConfig {
    * presets, so it does: 1 (off), 4, 8.
    */
   readonly textureAnisotropy: number;
+  /**
+   * Radial segments across the rounded body's cross-section (§8).
+   *
+   * Half the arc, counted from one road edge to the belly, so the full
+   * cross-section is twice this. §8 suggests 8 / 16 / 24 for low / medium /
+   * high and 4-6 for the distant LOD; these are provisional and profiled.
+   */
+  readonly bodySegments: number;
+  /** Radial segments for chunks beyond `lodDistanceChunks`. */
+  readonly farBodySegments: number;
 }
 
 export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfig>> = {
@@ -1254,6 +1301,8 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     skyDomeEnabled: false,
     effectsEnabled: false,
     textureAnisotropy: 1,
+    bodySegments: 8,
+    farBodySegments: 4,
   },
   medium: {
     preset: 'medium',
@@ -1269,6 +1318,8 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     skyDomeEnabled: true,
     effectsEnabled: true,
     textureAnisotropy: 4,
+    bodySegments: 16,
+    farBodySegments: 6,
   },
   high: {
     preset: 'high',
@@ -1284,6 +1335,8 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     skyDomeEnabled: true,
     effectsEnabled: true,
     textureAnisotropy: 8,
+    bodySegments: 24,
+    farBodySegments: 8,
   },
 };
 
@@ -1302,6 +1355,12 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     // value of 1 stretched them 3.33x horizontally.
     sideHeightRepeats: null,
     sideTextureFlipped: false,
+    bodyProfile: 'rounded',
+    bodyDepthFraction: 0.5,
+    // 12 m. The deep 0.85 profile on the widest road the route contains would
+    // otherwise go deeper than any clearance evidence covers.
+    bodyMaximumDepthMetres: 12,
+    ventralArcFraction: 0.3,
     surfaceTextureEnabled: true,
     sideTextureEnabled: true,
     undersideTileLengthMetres: 16,

@@ -946,6 +946,14 @@ export class Renderer {
               presentation: this.config.presentation,
               uv: roadConfig,
               chunkStartStationMetres: chunkStart,
+              // §16: fewer radial segments on distant chunks. Keyed to the
+              // same `stride` decision the surface tessellation already
+              // uses, so the body and the roadway change detail together
+              // and no LOD transition shows one without the other.
+              bodySegments:
+                stride === this.config.graphics.nearMeshSampleStride
+                  ? this.config.graphics.bodySegments
+                  : this.config.graphics.farBodySegments,
             },
             this.roadMaterials,
           );

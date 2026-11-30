@@ -74,6 +74,186 @@ export interface RoadMeshOptions {
    * fails loudly in one place instead of seaming quietly everywhere.
    */
   readonly chunkStartStationMetres: number;
+  /**
+   * Radial segments from one road edge to the belly (M1.4-D1 §8).
+   *
+   * Supplied per chunk so the distant LOD can use fewer, which is the point
+   * of §16: the silhouette has to stay recognisable while the vertex cost
+   * falls.
+   */
+  readonly bodySegments: number;
+}
+
+/**
+ * One point on the visual cross-section, in the road's lateral/vertical frame.
+ *
+ * `lateral` is metres right of the centreline and `drop` is metres BELOW the
+ * navigable surface, so the whole body is at or below the road by
+ * construction -- §5's "the rounded visual body should remain at or below the
+ * authoritative road surface" is a property of the parameterisation rather
+ * than something checked afterwards.
+ */
+export interface CrossSectionPoint {
+  readonly lateral: number;
+  readonly drop: number;
+  /** Outward normal in the same frame, unit length. */
+  readonly normalLateral: number;
+  readonly normalVertical: number;
+  /** Arc length from the left road edge, metres. */
+  readonly arcLength: number;
+}
+
+/**
+ * The rounded serpent cross-section: a flattened semi-ellipse hanging below
+ * the navigable surface (M1.4-D1 §5).
+ *
+ * Parameterised by an angle from the LEFT road edge round the belly to the
+ * right, so
+ *
+ *   lateral = -halfWidth * cos(theta)
+ *   drop    =  depth * sin(theta)
+ *
+ * which puts theta = 0 exactly on the left edge, theta = pi/2 at the lowest
+ * point of the belly and theta = pi exactly on the right edge. Two properties
+ * fall out of that and are the reason for choosing it:
+ *
+ *  - |lateral| <= halfWidth always, so the body never protrudes beyond the
+ *    navigable edges (§5 forbids lateral protrusion);
+ *  - drop >= 0 always, so nothing rises above the road surface.
+ *
+ * The outward normal of the ellipse is (-depth*cos, -halfWidth*sin)
+ * normalised, which points left at the left edge and straight down at the
+ * belly. Derived rather than approximated by differencing neighbours, so the
+ * shading is correct at any tessellation -- §8 asks for smooth vertex normals
+ * across the curved body and this gives the exact ones.
+ *
+ * Arc length is accumulated numerically. There is no closed form for an
+ * ellipse's arc length, and §11 needs real arc length rather than a projected
+ * height, so it is integrated over the segments actually emitted.
+ */
+export function roundedCrossSection(
+  halfWidthMetres: number,
+  depthMetres: number,
+  segmentsPerSide: number,
+): readonly CrossSectionPoint[] {
+  const segments = Math.max(2, Math.round(segmentsPerSide)) * 2;
+  const points: CrossSectionPoint[] = [];
+  let arcLength = 0;
+  let previousLateral = 0;
+  let previousDrop = 0;
+  for (let index = 0; index <= segments; index += 1) {
+    const theta = (index / segments) * Math.PI;
+    const lateral = -halfWidthMetres * Math.cos(theta);
+    const drop = depthMetres * Math.sin(theta);
+    if (index > 0) {
+      arcLength += Math.hypot(lateral - previousLateral, drop - previousDrop);
+    }
+    previousLateral = lateral;
+    previousDrop = drop;
+    const rawLateral = -depthMetres * Math.cos(theta);
+    const rawVertical = -halfWidthMetres * Math.sin(theta);
+    const length = Math.hypot(rawLateral, rawVertical) || 1;
+    points.push({
+      lateral,
+      drop,
+      normalLateral: rawLateral / length,
+      normalVertical: rawVertical / length,
+      arcLength,
+    });
+  }
+  return points;
+}
+
+/**
+ * The previous rectangular slab, expressed as a cross-section.
+ *
+ * Retained as the developer comparison §6 asks for. Four points: down the
+ * left wall, across the flat bottom, up the right wall. Its normals are the
+ * true face normals rather than smoothed, because a box has creases.
+ */
+export function rectangularCrossSection(
+  halfWidthMetres: number,
+  depthMetres: number,
+): readonly CrossSectionPoint[] {
+  const wall = depthMetres;
+  const width = halfWidthMetres * 2;
+  return [
+    { lateral: -halfWidthMetres, drop: 0, normalLateral: -1, normalVertical: 0, arcLength: 0 },
+    {
+      lateral: -halfWidthMetres,
+      drop: wall,
+      normalLateral: -1,
+      normalVertical: 0,
+      arcLength: wall,
+    },
+    {
+      lateral: -halfWidthMetres,
+      drop: wall,
+      normalLateral: 0,
+      normalVertical: -1,
+      arcLength: wall,
+    },
+    {
+      lateral: halfWidthMetres,
+      drop: wall,
+      normalLateral: 0,
+      normalVertical: -1,
+      arcLength: wall + width,
+    },
+    {
+      lateral: halfWidthMetres,
+      drop: wall,
+      normalLateral: 1,
+      normalVertical: 0,
+      arcLength: wall + width,
+    },
+    {
+      lateral: halfWidthMetres,
+      drop: 0,
+      normalLateral: 1,
+      normalVertical: 0,
+      arcLength: wall * 2 + width,
+    },
+  ];
+}
+
+/**
+ * Body depth for a road of this width, bounded (§6).
+ *
+ * Depth is a fraction of WIDTH, so a wide stretch of road would get a deep
+ * body -- and depth is exactly what costs clearance against road beneath it.
+ * §6 asks for a bounded relationship rather than the ratio applied blindly,
+ * so the cap is applied here, in one place, and reported.
+ */
+export function bodyDepthMetres(
+  halfWidthMetres: number,
+  fraction: number,
+  maximumMetres: number,
+): number {
+  const proportional = halfWidthMetres * 2 * Math.max(0, fraction);
+  return Math.min(Math.max(0.05, proportional), Math.max(0.05, maximumMetres));
+}
+
+/** Surface columns per mesh row. Eight, with duplicated rim boundaries (D-32). */
+export const ROAD_SURFACE_COLUMNS = 8;
+
+/**
+ * Vertices in one longitudinal mesh row.
+ *
+ * The surface columns plus the swept body's cross-section points. Exported
+ * because anything indexing the buffer by row -- the surface-height sampler,
+ * the alignment tests -- has to agree with the builder, and this used to be a
+ * hardcoded 14 in three places. When the body stopped being four wall
+ * vertices and two underside ones, all three went wrong at once and the
+ * sampler returned NaN.
+ */
+export function verticesPerMeshRow(
+  bodySegments: number,
+  bodyProfile: 'rectangular' | 'rounded',
+): number {
+  const bodyPoints =
+    bodyProfile === 'rectangular' ? 6 : Math.max(2, Math.round(bodySegments)) * 2 + 1;
+  return ROAD_SURFACE_COLUMNS + bodyPoints;
 }
 
 interface Columns {
@@ -187,30 +367,11 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
   // artwork", which §11 forbids in those words.
   //
   // So the lip is unmodulated and the artwork renders at its own value.
-  // ---- EQUAL TEXEL DENSITY ON THE WALL (M1.4-D1 §3) ----------------------
-  //
-  // `verticalRepeat = wallHeight / physicalRepeat`, so one square texture
-  // tile covers the same number of metres up the wall as it does along the
-  // road, and the scales keep the proportions they were painted with.
-  //
-  // Derived from `thicknessMetres`, the thickness this chunk is ACTUALLY
-  // built with, rather than from a config constant: the rendered slab is
-  // `max(minimumThickness, roadThickness * scale, halfWidth * 0.18)`, so a
-  // wider stretch of road has a taller wall and needs a larger vertical
-  // repeat to keep its texels square.
-  //
-  // MEASURED before the change: 4 m along by 1.2 m up for one square tile is
-  // a 3.33x horizontal stretch, and the serpent scales rendered as broad flat
-  // arcs rather than scales.
-  const sideHeightRepeats =
-    uvConfig.sideHeightRepeats ??
-    Math.max(1e-4, thickness / Math.max(1e-6, uvConfig.sideTileLengthMetres));
-
-  const wallTopShade = presentation.sideWallTopShade;
-  const wallTop = new Color(wallTopShade, wallTopShade, wallTopShade);
-  const baseShade = wallTopShade * presentation.sideWallBaseShade;
-  const wallBase = new Color(baseShade, baseShade, baseShade);
-
+  // The flat wall's fixed-height mapping and its two shade colours are gone
+  // with the rectangular profile: the swept body derives its transverse UV
+  // from real arc length and its shade from depth, per sample. `RoadUv`'s
+  // `sideHeightRepeats` survives only for the rectangular comparison, where
+  // it is unused because that profile's arc length is its own geometry.
   const bandContrast = presentation.roadBandContrast;
   const surfaceBanded = surface.clone().multiplyScalar(bandContrast);
   const rimBanded = rimColour.clone().multiplyScalar(bandContrast);
@@ -289,9 +450,33 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
   };
 
   const rowStarts: number[] = [];
-  const leftWallRows: number[] = [];
-  const rightWallRows: number[] = [];
-  const undersideRows: number[] = [];
+  const bodyRows: number[] = [];
+
+  // ---- the cross-section, built once per chunk ---------------------------
+  //
+  // `halfWidthMetres` is one value for the chunk, so the profile is too. A
+  // route whose width varied WITHIN a chunk would need this per sample; the
+  // builder is handed a single half-width, so hoisting it is correct and
+  // saves rebuilding an arc per sample.
+  const bodyDepth =
+    uvConfig.bodyProfile === 'rectangular'
+      ? thickness
+      : bodyDepthMetres(hw, uvConfig.bodyDepthFraction, uvConfig.bodyMaximumDepthMetres);
+  const crossSection =
+    uvConfig.bodyProfile === 'rectangular'
+      ? rectangularCrossSection(hw, bodyDepth)
+      : roundedCrossSection(hw, bodyDepth, options.bodySegments);
+  const totalArc = crossSection[crossSection.length - 1]?.arcLength ?? 1;
+  const totalArcV = totalArc / Math.max(1e-6, uvConfig.sideTileLengthMetres);
+  // The belly shade, reusing the configured base factor. A rounded body needs
+  // the gradient more than a flat wall did: it is what communicates volume.
+  const bodyBaseShade = presentation.sideWallTopShade * presentation.sideWallBaseShade;
+
+  // §9: which arc quads are ventral. Centred on the lowest point, spanning
+  // `ventralArcFraction` of the arc, so E03 has its own material group.
+  const ventralHalf = Math.max(0, Math.min(1, uvConfig.ventralArcFraction)) / 2;
+  const ventralFrom = (0.5 - ventralHalf) * totalArc;
+  const ventralTo = (0.5 + ventralHalf) * totalArc;
 
   for (let i = 0; i < chunk.sampleCount; i += stride) {
     const cx = chunk.positionX[i] ?? 0;
@@ -310,7 +495,10 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
 
     const surfaceV = longitudinalV(localStation, uvConfig.surfaceTileLengthMetres);
     const sideV = longitudinalV(localStation, uvConfig.sideTileLengthMetres);
-    const undersideV = longitudinalV(localStation, uvConfig.undersideTileLengthMetres);
+    // The underside no longer has its own longitudinal mapping: the ventral
+    // region is part of the swept body and shares its arc-length space, so
+    // E03 will be authored at the same density as E02. The E03 request
+    // records that, with the measured ventral arc length.
 
     // ---- road surface row --------------------------------------------------
     let rowStart = -1;
@@ -335,73 +523,41 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
     }
     rowStarts.push(rowStart);
 
-    // ---- side walls --------------------------------------------------------
+    // ---- the swept serpent body -------------------------------------------
     //
-    // V runs 0 at the top to `sideHeightRepeats` at the bottom, so the scale
-    // texture's shadowed band lands on the bottom of the slab where the light
-    // does not reach, rather than on the lip the player is looking at.
-    // §9: the wall's V runs 0 at the lip and `sideHeightRepeats` at the base,
-    // or the reverse when the developer comparison is flipped. Flipping the V
-    // the MESH asks for, rather than the texture, is what keeps §9's "do not
-    // modify the source texture to compensate" true.
-    const wallTopV = uvConfig.sideTextureFlipped ? sideHeightRepeats : 0;
-    const wallBaseV = uvConfig.sideTextureFlipped ? 0 : sideHeightRepeats;
-    const leftTop = pushVertex(
-      cx - lx * hw,
-      cy,
-      cz - lz * hw,
-      -lx,
-      0,
-      -lz,
-      wallTop,
-      sideV,
-      wallTopV,
-    );
-    pushVertex(cx - lx * hw, cy - thickness, cz - lz * hw, -lx, 0, -lz, wallBase, sideV, wallBaseV);
-    leftWallRows.push(leftTop);
-
-    const rightTop = pushVertex(
-      cx + lx * hw,
-      cy,
-      cz + lz * hw,
-      lx,
-      0,
-      lz,
-      wallTop,
-      sideV,
-      wallTopV,
-    );
-    pushVertex(cx + lx * hw, cy - thickness, cz + lz * hw, lx, 0, lz, wallBase, sideV, wallBaseV);
-    rightWallRows.push(rightTop);
-
-    // ---- underside ---------------------------------------------------------
-    //
-    // New in M1.4-A. Without it the slab was hollow, and from below — which is
-    // exactly where the player looks during a fall, and from the air during
-    // flight — the road read as a floating paper strip.
-    const undersideLeft = pushVertex(
-      cx - lx * hw,
-      cy - thickness,
-      cz - lz * hw,
-      0,
-      -1,
-      0,
-      wallBase,
-      lateralU(-hw, hw, uvConfig.undersideWidthRepeats),
-      undersideV,
-    );
-    pushVertex(
-      cx + lx * hw,
-      cy - thickness,
-      cz + lz * hw,
-      0,
-      -1,
-      0,
-      wallBase,
-      lateralU(hw, hw, uvConfig.undersideWidthRepeats),
-      undersideV,
-    );
-    undersideRows.push(undersideLeft);
+    // One cross-section per longitudinal sample, swept along the route. The
+    // first and last points of the arc sit EXACTLY on the navigable road
+    // edges, at the same positions as the surface row's outermost columns, so
+    // the body meets the roadway with no gap and no overlap. They are
+    // separate vertices because the lip is a crease: the road's normal points
+    // up and the flank's points outward.
+    const bodyStart = positions.length / 3;
+    for (const point of crossSection) {
+      // §11: transverse V is accumulated CROSS-SECTION ARC LENGTH divided by
+      // the physical repeat, not a projected height. On a curved body those
+      // differ -- the straight-line drop from lip to belly is shorter than
+      // the path over the shoulder -- and using the projection is what
+      // compresses scales around the shoulders.
+      const transverseV = point.arcLength / Math.max(1e-6, uvConfig.sideTileLengthMetres);
+      const v = uvConfig.sideTextureFlipped ? totalArcV - transverseV : transverseV;
+      // Shade from the lip down to the belly, achromatically. `drop` is
+      // already metres below the surface, so this is a function of depth
+      // rather than of the arc, and the belly is darkest wherever it is.
+      const shadeMix = bodyDepth <= 1e-6 ? 0 : Math.min(1, point.drop / bodyDepth);
+      const shade = presentation.sideWallTopShade * (1 - shadeMix) + bodyBaseShade * shadeMix;
+      pushVertex(
+        cx + lx * point.lateral,
+        cy - point.drop,
+        cz + lz * point.lateral,
+        lx * point.normalLateral,
+        point.normalVertical,
+        lz * point.normalLateral,
+        new Color(shade, shade, shade),
+        sideV,
+        v,
+      );
+    }
+    bodyRows.push(bodyStart);
   }
 
   const rows = rowStarts.length;
@@ -436,26 +592,38 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
       }
     }
 
-    const lt = leftWallRows[r];
-    const lt2 = leftWallRows[r + 1];
-    if (lt !== undefined && lt2 !== undefined) {
-      sideIndices.push(lt, lt2, lt + 1);
-      sideIndices.push(lt2, lt2 + 1, lt + 1);
-    }
-
-    const rt = rightWallRows[r];
-    const rt2 = rightWallRows[r + 1];
-    if (rt !== undefined && rt2 !== undefined) {
-      sideIndices.push(rt, rt + 1, rt2);
-      sideIndices.push(rt + 1, rt2 + 1, rt2);
-    }
-
-    const ub = undersideRows[r];
-    const ub2 = undersideRows[r + 1];
-    if (ub !== undefined && ub2 !== undefined) {
-      // Wound so the outward normal points down.
-      undersideIndices.push(ub, ub2, ub + 1);
-      undersideIndices.push(ub + 1, ub2, ub2 + 1);
+    // ---- the body's quads -------------------------------------------------
+    //
+    // One quad per arc segment per longitudinal step. Winding is chosen so
+    // the geometric normal agrees with the vertex normals emitted above --
+    // the D-31 rule, and the reason the old side walls were invisible for
+    // three milestones was getting exactly this wrong.
+    //
+    // Each quad goes to the FLANK group or the VENTRAL group by where its
+    // midpoint sits along the arc, which is what gives E03 a region of its
+    // own without splitting any vertices.
+    const br = bodyRows[r];
+    const br2 = bodyRows[r + 1];
+    if (br !== undefined && br2 !== undefined) {
+      for (let s = 0; s < crossSection.length - 1; s += 1) {
+        const near = crossSection[s];
+        const far = crossSection[s + 1];
+        if (near === undefined || far === undefined) {
+          continue;
+        }
+        // Degenerate segments are skipped rather than emitted as zero-area
+        // triangles: the rectangular profile deliberately duplicates its
+        // corner points to get creased normals, so it HAS zero-length arc
+        // segments, and §24 asks for degenerate triangle detection.
+        if (Math.abs(far.arcLength - near.arcLength) < 1e-9) {
+          continue;
+        }
+        const midpoint = (near.arcLength + far.arcLength) / 2;
+        const target =
+          midpoint >= ventralFrom && midpoint <= ventralTo ? undersideIndices : sideIndices;
+        target.push(br + s, br2 + s, br + s + 1);
+        target.push(br2 + s, br2 + s + 1, br + s + 1);
+      }
     }
   }
 
@@ -579,14 +747,15 @@ export function sampleMeshSurfaceHeight(
   localStationMetres: number,
   sampleStride: number,
   lateralFraction = 0.5,
+  bodySegments = 16,
+  bodyProfile: 'rectangular' | 'rounded' = 'rounded',
 ): number | null {
   const position = geometry.getAttribute('position');
   if (position === undefined) {
     return null;
   }
   const stride = Math.max(1, Math.floor(sampleStride));
-  const columnsPerRow = 8;
-  const verticesPerRow = columnsPerRow + 4 + 2;
+  const verticesPerRow = verticesPerMeshRow(bodySegments, bodyProfile);
   const rowSpacing = chunk.sampleSpacingMetres * stride;
   const rowCount = Math.ceil(chunk.sampleCount / stride);
   const exact = localStationMetres / rowSpacing;
