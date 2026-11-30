@@ -44,7 +44,8 @@
     "report:terrain": "node scripts/run.mjs scripts/terrain-report.ts",
     "report:persistence": "node scripts/run.mjs scripts/persistence-report.ts",
     "report:performance": "node scripts/run.mjs scripts/performance-profile.ts",
-    "report:visual": "node scripts/run.mjs scripts/visual-report.ts"
+    "report:visual": "node scripts/run.mjs scripts/visual-report.ts",
+    "report:pivots": "node scripts/run.mjs scripts/pivot-report.ts"
   },
   "dependencies": {
     "three": "0.187.0"

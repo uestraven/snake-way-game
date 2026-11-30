@@ -19,8 +19,16 @@
  * present a character facing the wrong way.
  */
 
-export type CharacterAnimationState =
-  'idle' | 'walk' | 'run' | 'brake' | 'airborne' | 'flight' | 'land';
+/**
+ * Re-exported from the config module, which is where the union is declared.
+ *
+ * It lives there because `CharacterSpriteConfig.forcedState` is typed by it,
+ * and the dependency arrow only runs one way: rendering may import config,
+ * config may never import rendering. Everything that used to import this type
+ * from here still can.
+ */
+export type { CharacterAnimationState } from '../config/GameConfig.js';
+import type { CharacterAnimationState } from '../config/GameConfig.js';
 
 /** Direction 0 is "facing directly away from the camera" — the dominant view. */
 export interface DirectionChoice {
@@ -115,6 +123,24 @@ export interface MovementSnapshot {
   /** Seconds since the character last touched down; drives the landing pose. */
   readonly secondsSinceLanding: number;
   readonly walkSpeedMetresPerSecond: number;
+  /**
+   * Authoritative vertical velocity, metres per second, positive upward.
+   *
+   * Read from the simulation, never from the renderer's own frame-to-frame
+   * difference: §10 forbids altering simulation velocity to simplify
+   * animation selection, and a rendering-derived estimate would be a second,
+   * disagreeing source of truth for which way the character is moving.
+   */
+  readonly verticalSpeedMetresPerSecond: number;
+  /**
+   * Whether powered flight is in its accelerated mode.
+   *
+   * No authoritative accelerated-flight state exists in the simulation yet --
+   * M1.4-C3 §9 defers that mechanic to M2 -- so in ordinary gameplay this is
+   * always false and A07 is unreachable. It is wired so the developer preview
+   * can drive it and so the state machine is ready when M2 adds the mechanic.
+   */
+  readonly flightAccelerated: boolean;
 }
 
 export interface AnimationStateConfig {
@@ -127,6 +153,48 @@ export interface AnimationStateConfig {
   readonly runThresholdHysteresisMetresPerSecond: number;
   /** The previous frame's answer, for the hysteresis band. */
   readonly wasRunning: boolean;
+  /**
+   * Dead band around zero vertical velocity, metres per second.
+   *
+   * §10 requires that transitions not flicker near the jump apex and asks for
+   * "a small rendering-only transition tolerance". At the apex the vertical
+   * velocity passes through zero, and without a dead band the sign flips back
+   * and forth across it for a few frames as gravity and the integrator
+   * interact -- which would alternate the ascent and descent poses visibly.
+   *
+   * Inside the band the previous airborne choice is held, which is also
+   * exactly the behaviour §5 wants: the ascent's final tucked frame stays on
+   * screen through the apex.
+   */
+  readonly apexToleranceMetresPerSecond: number;
+  /** The previous frame's airborne answer, for the apex dead band. */
+  readonly wasAscending: boolean;
+}
+
+/**
+ * Ascending or descending, with a dead band at the apex (M1.4-C3 §10).
+ *
+ * Above `+tolerance` he is rising, below `−tolerance` he is falling, and
+ * inside the band the previous answer is held. Holding rather than defaulting
+ * is what prevents the flicker: at the apex the vertical velocity crosses zero
+ * and lingers near it for several frames, so a bare sign test alternates.
+ *
+ * Exported because the apex is the one transition §11 and §16 single out, and
+ * it is far easier to test this rule directly than to drive a whole jump.
+ */
+export function chooseAirborneState(
+  verticalSpeedMetresPerSecond: number,
+  wasAscending: boolean,
+  apexToleranceMetresPerSecond: number,
+): 'ascend' | 'descend' {
+  const tolerance = Math.max(0, apexToleranceMetresPerSecond);
+  if (verticalSpeedMetresPerSecond > tolerance) {
+    return 'ascend';
+  }
+  if (verticalSpeedMetresPerSecond < -tolerance) {
+    return 'descend';
+  }
+  return wasAscending ? 'ascend' : 'descend';
 }
 
 /**
@@ -142,11 +210,17 @@ export function chooseAnimationState(
   movement: MovementSnapshot,
   config: AnimationStateConfig,
 ): CharacterAnimationState {
+  // §10 priority order, highest first: accelerated flight, flight, ascending,
+  // descending, running, idle.
   if (movement.flying) {
-    return 'flight';
+    return movement.flightAccelerated ? 'flight-accelerated' : 'flight';
   }
   if (!movement.grounded) {
-    return 'airborne';
+    return chooseAirborneState(
+      movement.verticalSpeedMetresPerSecond,
+      config.wasAscending,
+      config.apexToleranceMetresPerSecond,
+    );
   }
   if (movement.secondsSinceLanding < config.landingHoldSeconds) {
     return 'land';

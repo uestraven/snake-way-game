@@ -49,8 +49,33 @@ export interface RoadUvConfig {
   readonly sideTileLengthMetres: number;
   /** How many times the surface texture repeats across the road's full width. */
   readonly surfaceWidthRepeats: number;
-  /** How many times the side texture repeats up the wall's height. */
-  readonly sideHeightRepeats: number;
+  /**
+   * How many times the side texture repeats up the wall's height, or null to
+   * DERIVE it so the texels are square (M1.4-D1 §3).
+   *
+   * Null is the approved provisional default. The derivation is
+   * `wallHeight / sideTileLengthMetres`, evaluated per chunk against the
+   * actual rendered slab thickness -- which is
+   * `max(minimumThickness, roadThickness * scale, halfWidth * 0.18)` and so
+   * varies with the road's width. Deriving from a config constant would be
+   * right only where the road happens to be 11 m wide.
+   *
+   * At the 4 m default and the 1.2 m wall that gives 0.3, which is 512 * 0.3
+   * / 1.2 = 128 texels per metre vertically against 512 / 4 = 128
+   * horizontally: equal density, square texels, undistorted scales.
+   *
+   * A number here forces a fixed value instead, which keeps the previous
+   * stretched mapping reachable as a developer comparison. The old default of
+   * 1 stretched one square tile across 4 m by 1.2 m -- a 3.33x horizontal
+   * smear that made the serpent scales read as broad flat arcs.
+   */
+  readonly sideHeightRepeats: number | null;
+  /**
+   * Flip the side wall's V, so the texture runs base-to-lip instead of
+   * lip-to-base (M1.4-D1 §9). A developer comparison for scale tip
+   * direction; it changes the V the MESH asks for and never the texture.
+   */
+  readonly sideTextureFlipped: boolean;
   /** Longitudinal length of one repeat of the underside texture, metres. */
   readonly undersideTileLengthMetres: number;
   /** How many times the underside texture repeats across the road's width. */

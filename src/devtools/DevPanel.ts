@@ -938,6 +938,122 @@ export class DevPanel {
     this.labelSyncs.push(syncSprite);
     row.appendChild(sprite);
 
+    // M1.4-C3 §14 — airborne animation preview.
+    //
+    // These exist as `__snakeWay.setAnimation(...)` on the developer bridge
+    // too, but a console-only control is a weak answer to §14: the owner has
+    // to perform a VISUAL evaluation, and accelerated flight cannot be
+    // reached in play at all (§9 defers the mechanic to M2). Without a button
+    // the only approved animation that most needs looking at is invisible.
+    const ANIMATION_PREVIEWS = [
+      null,
+      'idle',
+      'run',
+      'ascend',
+      'descend',
+      'flight',
+      'flight-accelerated',
+    ] as const;
+    const animation = document.createElement('button');
+    animation.dataset.testid = 'dev-anim-state';
+    const syncAnimation = (): void => {
+      const forced = this.options.getConfig().visual.characterSprite.forcedState;
+      animation.textContent = `Animation: ${forced ?? 'follow movement'}`;
+    };
+    animation.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      const forced = current.visual.characterSprite.forcedState;
+      const index = ANIMATION_PREVIEWS.findIndex((candidate) => candidate === forced);
+      const next = ANIMATION_PREVIEWS[(index + 1) % ANIMATION_PREVIEWS.length] ?? null;
+      this.options.setConfig({
+        ...current,
+        visual: {
+          ...current.visual,
+          characterSprite: { ...current.visual.characterSprite, forcedState: next },
+        },
+      });
+      syncAnimation();
+    });
+    syncAnimation();
+    this.labelSyncs.push(syncAnimation);
+    row.appendChild(animation);
+
+    // §8: compare the independent aura against the composited atlas.
+    const aura = document.createElement('button');
+    aura.dataset.testid = 'dev-anim-aura';
+    const syncAura = (): void => {
+      aura.textContent = `Ki field: ${
+        this.options.getConfig().visual.characterSprite.compositedAura
+          ? 'composited A07'
+          : 'independent'
+      }`;
+    };
+    aura.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      this.options.setConfig({
+        ...current,
+        visual: {
+          ...current.visual,
+          characterSprite: {
+            ...current.visual.characterSprite,
+            compositedAura: !current.visual.characterSprite.compositedAura,
+          },
+        },
+      });
+      syncAura();
+    });
+    syncAura();
+    this.labelSyncs.push(syncAura);
+    row.appendChild(aura);
+
+    // §14: pause, and step one frame at a time.
+    const freeze = document.createElement('button');
+    freeze.dataset.testid = 'dev-anim-pause';
+    const syncFreeze = (): void => {
+      const sprite = this.options.getConfig().visual.characterSprite;
+      const held = sprite.animationFrameOverride;
+      freeze.textContent = sprite.animationPaused
+        ? `Animation: PAUSED${held === null ? '' : ` frame ${held}`}`
+        : 'Animation: playing';
+    };
+    freeze.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      const sprite = current.visual.characterSprite;
+      // Click once to freeze on the current frame, then again to step through
+      // the frames one at a time, then once more to release. Reading the live
+      // frame count rather than assuming one means this works for a
+      // three-frame ascent and a six-frame run alike.
+      const frames = Math.max(1, this.options.renderer.characterSpriteDiagnostics.frameCount);
+      let paused = true;
+      let override: number | null;
+      if (!sprite.animationPaused) {
+        // First click freezes on whatever frame is showing, with no override.
+        override = null;
+      } else if (sprite.animationFrameOverride === null) {
+        override = 0;
+      } else if (sprite.animationFrameOverride + 1 < frames) {
+        override = sprite.animationFrameOverride + 1;
+      } else {
+        paused = false;
+        override = null;
+      }
+      this.options.setConfig({
+        ...current,
+        visual: {
+          ...current.visual,
+          characterSprite: {
+            ...sprite,
+            animationPaused: paused,
+            animationFrameOverride: override,
+          },
+        },
+      });
+      syncFreeze();
+    });
+    syncFreeze();
+    this.labelSyncs.push(syncFreeze);
+    row.appendChild(freeze);
+
     // Speed-aware camera toggle.
     const camera = document.createElement('button');
     camera.dataset.testid = 'dev-toggle-speed-camera';

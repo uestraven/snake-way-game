@@ -261,6 +261,8 @@ describe('animation state selection (sections 10 and 12)', () => {
     braking: false,
     secondsSinceLanding: 10,
     walkSpeedMetresPerSecond: 8,
+    verticalSpeedMetresPerSecond: 0,
+    flightAccelerated: false,
   };
   // M1.4-C2 added a run threshold with hysteresis, so the state decision now
   // needs to know what it decided last time. `wasRunning: false` is the
@@ -271,11 +273,29 @@ describe('animation state selection (sections 10 and 12)', () => {
     runThresholdMetresPerSecond: 8,
     runThresholdHysteresisMetresPerSecond: 2,
     wasRunning: false,
+    apexToleranceMetresPerSecond: 0.5,
+    wasAscending: false,
   };
 
   it('orders the states so flight beats airborne and braking beats running', () => {
     expect(chooseAnimationState({ ...base, flying: true, grounded: false }, config)).toBe('flight');
-    expect(chooseAnimationState({ ...base, grounded: false }, config)).toBe('airborne');
+    // M1.4-C3 §10 split `airborne` by the sign of the vertical velocity, so
+    // being off the ground is no longer one state. `airborne` is still a
+    // name an atlas may DECLARE, but nothing selects it any more -- a falling
+    // character asks for `descend`, a rising one for `ascend`.
+    expect(
+      chooseAnimationState({ ...base, grounded: false, verticalSpeedMetresPerSecond: 6 }, config),
+    ).toBe('ascend');
+    expect(
+      chooseAnimationState({ ...base, grounded: false, verticalSpeedMetresPerSecond: -6 }, config),
+    ).toBe('descend');
+    // Accelerated flight outranks ordinary flight (§10 priority 1).
+    expect(
+      chooseAnimationState(
+        { ...base, flying: true, grounded: false, flightAccelerated: true },
+        config,
+      ),
+    ).toBe('flight-accelerated');
     expect(
       chooseAnimationState({ ...base, speedMetresPerSecond: 200, braking: true }, config),
     ).toBe('brake');
@@ -447,7 +467,17 @@ describe('sprite anchoring and partial deliveries (sections 10 and 11)', () => {
       [{ speedMetresPerSecond: 0 }, 'idle'],
       [{ speedMetresPerSecond: 100 }, 'run'],
       [{ speedMetresPerSecond: 100, braking: true }, 'run'],
-      [{ speedMetresPerSecond: 100, grounded: false }, 'run'],
+      // AIRBORNE NOW PREFERS IDLE OVER RUN, and that is M1.4-C3 §6 as a
+      // fallback chain: "do not use the running animation while falling."
+      // This sample has no airborne artwork at all, so a falling character
+      // draws the standing pose -- wrong, but reported, and not the specific
+      // wrongness the brief forbids. Before M1.4-C3 both of these drew the
+      // run cycle and a falling Goku pedalled.
+      [{ speedMetresPerSecond: 100, grounded: false, verticalSpeedMetresPerSecond: -9 }, 'idle'],
+      [{ speedMetresPerSecond: 100, grounded: false, verticalSpeedMetresPerSecond: 9 }, 'idle'],
+      // Flight is unchanged: §6 constrains FALLING, and a flying character
+      // with no flight artwork still degrades to the run cycle as it did in
+      // M1.4-C2. With A06 installed this case never arises in the real game.
       [{ speedMetresPerSecond: 100, grounded: false, flying: true }, 'run'],
       [{ speedMetresPerSecond: 0, secondsSinceLanding: 0 }, 'idle'],
     ];
@@ -462,11 +492,14 @@ describe('sprite anchoring and partial deliveries (sections 10 and 11)', () => {
           braking: false,
           secondsSinceLanding: 10,
           walkSpeedMetresPerSecond: 8,
+          verticalSpeedMetresPerSecond: 0,
+          flightAccelerated: false,
           ...movement,
         },
         deltaSeconds: 1 / 60,
         camera,
         contactShadow: null,
+        altitudeMetres: 0,
       });
       const diagnostics = sprite.lastDiagnostics;
       // Every state resolves to something drawable -- which is the whole point
@@ -502,10 +535,13 @@ describe('sprite anchoring and partial deliveries (sections 10 and 11)', () => {
           braking: false,
           secondsSinceLanding: 10,
           walkSpeedMetresPerSecond: 8,
+          verticalSpeedMetresPerSecond: 0,
+          flightAccelerated: false,
         },
         deltaSeconds: 1 / 60,
         camera,
         contactShadow: null,
+        altitudeMetres: 0,
       });
     };
     update(0);
@@ -633,7 +669,6 @@ describe('the production asset manifest (section 15)', () => {
   it('rejects contradictory and oversized declarations', () => {
     const problems = validateManifest(
       wrap([
-        minimal({ integrationStatus: 'missing', approvalStatus: 'approved' }),
         minimal({
           id: 'huge',
           widthPixels: MAXIMUM_TEXTURE_DIMENSION * 2,
@@ -641,13 +676,42 @@ describe('the production asset manifest (section 15)', () => {
         }),
         minimal({ id: 'opaque-jpg', format: 'jpg', transparency: true, tiling: 'clamp' }),
         minimal({ id: 'uncriticised', acceptanceCriteria: [] }),
+        // The contradictions that are REAL: artwork wired into the game that
+        // was rejected, or never submitted for approval at all.
+        minimal({
+          id: 'rejected-but-live',
+          integrationStatus: 'integrated',
+          approvalStatus: 'rejected',
+        }),
+        minimal({
+          id: 'live-but-unsubmitted',
+          integrationStatus: 'integrated',
+          approvalStatus: 'not-submitted',
+        }),
       ]),
     );
     const text = problems.map((problem) => problem.problem).join(' | ');
-    expect(text).toMatch(/approved and missing/);
     expect(text).toMatch(/exceeds the/);
     expect(text).toMatch(/jpg cannot carry transparency/);
     expect(text).toMatch(/acceptance criterion/);
+    expect(text).toMatch(/rejected artwork must not be integrated/);
+    expect(text).toMatch(/cannot be unsubmitted/);
+  });
+
+  it('accepts approved artwork that has no loadable file, because A05 is that', () => {
+    // M1.4-C3 removed the old "approved and missing" rule. The owner approved
+    // the A05 descent pose from source artwork and directed its simplification
+    // from three frames to one; the engine-ready 256x256 sprite was then not
+    // delivered. Both facts are true at once, and the two status axes exist
+    // precisely so the manifest can say so instead of lying on one of them.
+    //
+    // Keeping the old rule would have forced either "unapproved" (false) or
+    // "supplied" (worse: `isLoadableArtwork` turns true, the loader fetches a
+    // 404, and a healthy build reports an asset failure -- D-28).
+    const problems = validateManifest(
+      wrap([minimal({ integrationStatus: 'missing', approvalStatus: 'approved' })]),
+    );
+    expect(problems).toEqual([]);
   });
 
   it('counts statuses, and never counts a placeholder as artwork', () => {

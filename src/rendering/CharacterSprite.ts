@@ -107,6 +107,19 @@ export interface CharacterSpriteDiagnostics {
   /** Frames in the active atlas's cycle, read from its metadata. */
   readonly frameCount: number;
   readonly paused: boolean;
+  /** Whether the active sequence loops, from its metadata (M1.4-C3 §5). */
+  readonly loops: boolean;
+  /** A one-shot has reached its final frame and is holding it. */
+  readonly holdingFinalFrame: boolean;
+  /** The independent ki field is being drawn behind the character (§8). */
+  readonly auraVisible: boolean;
+  /** An aura atlas is installed at all. */
+  readonly auraInstalled: boolean;
+  /**
+   * The engine is drawing BOTH the composited A07 body and the independent
+   * aura, which would show the ki field twice. Must stay false (§8, §11).
+   */
+  readonly drawsDuplicateAura: boolean;
 }
 
 /** One delivered atlas file, as the manifest describes it. */
@@ -122,6 +135,30 @@ export interface CharacterAtlas {
   readonly directionDegrees: readonly number[];
   readonly framesPerRow: number;
   readonly frameCount: number;
+  /**
+   * Whether the sequence repeats. Absent means it does.
+   *
+   * A04's ascent is a one-shot that holds its final frame (M1.4-C3 §5); every
+   * atlas before it was a loop, so absence has to keep meaning "loop".
+   */
+  readonly loops?: boolean;
+  /** The delivered playback rate in frames per second, if the file declares one. */
+  readonly framesPerSecond?: number;
+  /**
+   * This atlas is an aura drawn BEHIND the character in the named state, not a
+   * character atlas. An aura is never selected as a body.
+   */
+  readonly auraForState?: string;
+  /**
+   * A composited alternative to the independent-aura approach (M1.4-C3 §8).
+   *
+   * A07 shipped both ways. The composited atlas already contains the ki field
+   * painted onto Goku, so it must be used INSTEAD of the body-plus-aura pair,
+   * never alongside it. It is skipped during state resolution unless the
+   * composited approach is explicitly selected, which is what keeps the two
+   * approaches mutually exclusive rather than additive.
+   */
+  readonly variant?: 'composited';
   readonly anchor: AnchorMetadata;
   /**
    * The artwork already contains the halo, so the engine must not add one.
@@ -149,6 +186,14 @@ export interface CharacterSpriteUpdate {
   readonly camera: Camera;
   /** Where the contact shadow belongs, or null while airborne or off-road. */
   readonly contactShadow: { readonly x: number; readonly y: number; readonly z: number } | null;
+  /**
+   * Height above the road surface, metres, for the §13 shadow fade.
+   *
+   * Read from the simulation rather than derived from the sprite's own
+   * position: §13 requires the shadow stay rendering-only, and the authority
+   * on altitude is the simulation.
+   */
+  readonly altitudeMetres: number;
 }
 
 /**
@@ -159,13 +204,40 @@ export interface CharacterSpriteUpdate {
  * try. `brake` falls back to `run` because a braking character is still
  * running; `flight` to `airborne`; `land` to `idle`.
  */
-const STATE_FALLBACKS: Readonly<Record<CharacterAnimationState, readonly string[]>> = {
+/** Every state name the engine recognises, for narrowing manifest strings. */
+const KNOWN_STATES: readonly CharacterAnimationState[] = [
+  'idle',
+  'walk',
+  'run',
+  'brake',
+  'ascend',
+  'descend',
+  'airborne',
+  'flight',
+  'flight-accelerated',
+  'land',
+];
+
+const STATE_FALLBACKS: Readonly<
+  Record<CharacterAnimationState, readonly CharacterAnimationState[]>
+> = {
   idle: ['idle', 'run', 'walk'],
   walk: ['walk', 'run', 'idle'],
   run: ['run', 'walk', 'idle'],
   brake: ['brake', 'run', 'walk', 'idle'],
-  airborne: ['airborne', 'flight', 'run', 'idle'],
-  flight: ['flight', 'airborne', 'run', 'idle'],
+  // M1.4-C3 §6 is explicit: "do not use the running animation while falling."
+  // So both airborne chains exhaust every airborne pose before `run`, and
+  // `descend` prefers `ascend` over `flight` -- the ascent's held tuck is an
+  // unpowered airborne pose, whereas the flight pose would wrongly tell the
+  // player that powered flight is active. `run` stays at the end of the chain
+  // only so a character can never vanish for want of artwork.
+  ascend: ['ascend', 'airborne', 'descend', 'flight', 'idle', 'run'],
+  descend: ['descend', 'ascend', 'airborne', 'flight', 'idle', 'run'],
+  airborne: ['airborne', 'ascend', 'descend', 'flight', 'idle', 'run'],
+  flight: ['flight', 'airborne', 'ascend', 'descend', 'run', 'idle'],
+  // Accelerated flight degrades to ordinary flight, which is the A06 body the
+  // independent aura is designed to sit behind anyway.
+  'flight-accelerated': ['flight-accelerated', 'flight', 'airborne', 'ascend', 'run', 'idle'],
   land: ['land', 'idle', 'run'],
 };
 
@@ -191,6 +263,18 @@ export class CharacterSprite {
   private phase = 0;
   /** Previous running decision, for the §7 hysteresis band. */
   private wasRunning = false;
+  /** Previous airborne decision, for the M1.4-C3 §10 apex dead band. */
+  private wasAscending = false;
+  /**
+   * Which atlas-and-state is currently drawn, so a one-shot restarts only when
+   * the state is genuinely re-entered (M1.4-C3 §5).
+   */
+  private activeStateKey = '';
+  /** True when a one-shot has reached and is holding its final frame. */
+  private oneShotComplete = false;
+  /** The independent A07 aura: its own quad, its own phase (M1.4-C3 §8). */
+  private auraEntry: AtlasEntry | null = null;
+  private auraPhase = 0;
   private diagnostics: CharacterSpriteDiagnostics;
 
   constructor(character: CharacterConfig, config: CharacterSpriteConfig) {
@@ -229,6 +313,11 @@ export class CharacterSprite {
       framesPerSecond: 0,
       frameCount: 0,
       paused: false,
+      loops: true,
+      holdingFinalFrame: false,
+      auraVisible: false,
+      auraInstalled: false,
+      drawsDuplicateAura: false,
     };
   }
 
@@ -261,7 +350,20 @@ export class CharacterSprite {
       this.character.radiusMetres * 1.6 * config.contactShadowScale,
       20,
     );
-    const atlases = this.entries.map((entry) => entry.atlas);
+    // THE AURA HAS TO BE GATHERED BACK IN TOO.
+    //
+    // `entries` deliberately excludes the aura so it can never be resolved as
+    // a character atlas — which means rebuilding from `entries` alone silently
+    // DISCARDS it, permanently, on the first config change. And every
+    // developer control goes through `setConfig`, so in practice the ki field
+    // vanished the moment anything was adjusted and never came back. The
+    // browser probe showed `auraInstalled: false` on a build where the file
+    // had loaded perfectly.
+    const aura = this.auraEntry;
+    const atlases = [
+      ...this.entries.map((entry) => entry.atlas),
+      ...(aura === null ? [] : [aura.atlas]),
+    ];
     const wasVisible = this.root.visible;
     this.setAtlases(atlases);
     this.setVisible(wasVisible);
@@ -326,7 +428,12 @@ export class CharacterSprite {
   setAtlases(atlases: readonly CharacterAtlas[]): void {
     this.disposeEntries();
     for (const atlas of atlases) {
-      const rows = atlas.states.length * atlas.directionDegrees.length;
+      const isAura = atlas.auraForState !== undefined;
+      // An aura declares no states of its own, so the usual rows calculation
+      // gives zero and would skip it. Its rows are its directions.
+      const rows = isAura
+        ? atlas.directionDegrees.length
+        : atlas.states.length * atlas.directionDegrees.length;
       if (rows <= 0 || atlas.framesPerRow <= 0) {
         continue;
       }
@@ -384,18 +491,30 @@ export class CharacterSprite {
         0,
       );
       const mesh = new Mesh(geometry, material);
-      mesh.name = `character-sprite-quad:${atlas.assetId}`;
+      mesh.name = `${isAura ? 'character-aura-quad' : 'character-sprite-quad'}:${atlas.assetId}`;
       mesh.visible = false;
-      mesh.renderOrder = this.config.renderOrder;
+      // The aura draws BEHIND the body (§8). A lower render order with
+      // depthWrite off is what puts it there: both quads sit at the same
+      // depth, so the draw order is the only thing deciding which wins, and
+      // an aura drawn after the body would paint over Goku's face.
+      mesh.renderOrder = isAura ? this.config.renderOrder - 1 : this.config.renderOrder;
       this.root.add(mesh);
-      this.entries.push({
+      const built: AtlasEntry = {
         atlas,
         mesh,
         material,
         rows,
         quadHeightMetres: quadHeight,
         bodyHeightMetres: quadHeight * atlas.anchor.characterHeightFraction,
-      });
+      };
+      if (isAura) {
+        // Held separately, and deliberately NOT pushed into `entries`:
+        // `resolveState` walks `entries`, so an aura that lived there could be
+        // selected as a character atlas and drawn as a second Goku.
+        this.auraEntry = built;
+      } else {
+        this.entries.push(built);
+      }
     }
 
     const hasArtwork = this.entries.length > 0;
@@ -452,14 +571,21 @@ export class CharacterSprite {
 
     const relative = relativeFacingRadians(options.characterYawRadians, -toCameraX, -toCameraZ);
 
-    const requestedState = chooseAnimationState(movement, {
-      landingHoldSeconds: this.config.landingHoldSeconds,
-      idleSpeedMetresPerSecond: this.config.idleSpeedMetresPerSecond,
-      runThresholdMetresPerSecond: this.config.runThresholdMetresPerSecond,
-      runThresholdHysteresisMetresPerSecond: this.config.runThresholdHysteresisMetresPerSecond,
-      wasRunning: this.wasRunning,
-    });
+    const requestedState =
+      this.config.forcedState ??
+      chooseAnimationState(movement, {
+        landingHoldSeconds: this.config.landingHoldSeconds,
+        idleSpeedMetresPerSecond: this.config.idleSpeedMetresPerSecond,
+        runThresholdMetresPerSecond: this.config.runThresholdMetresPerSecond,
+        runThresholdHysteresisMetresPerSecond: this.config.runThresholdHysteresisMetresPerSecond,
+        wasRunning: this.wasRunning,
+        apexToleranceMetresPerSecond: this.config.apexToleranceMetresPerSecond,
+        wasAscending: this.wasAscending,
+      });
     this.wasRunning = requestedState === 'run' || requestedState === 'brake';
+    if (requestedState === 'ascend' || requestedState === 'descend') {
+      this.wasAscending = requestedState === 'ascend';
+    }
     const resolved = this.resolveState(requestedState);
 
     const entry = resolved.entry;
@@ -467,34 +593,34 @@ export class CharacterSprite {
     // where the specification asked for eight, and nothing here noticed.
     const frameCount = entry.atlas.framesPerRow;
 
-    // Cadence in frames per second, from the §6 curve, converted to cycles for
-    // the phase accumulator. The curve applies to the running states; other
-    // states keep the old cycles-per-second behaviour, which is what the
-    // developer placeholder atlas was built against.
-    const anchors = this.config.runRateAnchors;
-    const isRunState = resolved.name === 'run';
-    let framesPerSecond: number;
-    if (this.config.runFramesPerSecondOverride !== null) {
-      framesPerSecond = this.config.runFramesPerSecondOverride;
-    } else if (isRunState && anchors !== null) {
-      framesPerSecond = runFramesPerSecond(movement.speedMetresPerSecond, anchors);
-    } else {
-      framesPerSecond =
-        playbackCyclesPerSecond(
-          requestedState,
-          movement.speedMetresPerSecond,
-          movement.walkSpeedMetresPerSecond,
-          {
-            walkCyclesPerSecond: this.config.walkCyclesPerSecond,
-            runCyclesPerSecond: this.config.runCyclesPerSecond,
-            maximumCyclesPerSecond: this.config.maximumCyclesPerSecond,
-            idleCyclesPerSecond: this.config.idleCyclesPerSecond,
-          },
-        ) * frameCount;
+    // PHASE RESETS ON STATE ENTRY ONLY (M1.4-C3 §5).
+    //
+    // "Do not continuously restart the animation while Space is held." The
+    // ascent is a one-shot, so its phase must start at zero when the jump
+    // begins and then be left alone. Keying the reset to a CHANGE of drawn
+    // state is what makes that true: holding the jump key does not re-enter
+    // the state, so nothing restarts. Re-entering genuinely -- a second jump
+    // after landing -- does restart it, which is correct.
+    const stateKey = `${entry.atlas.assetId}:${resolved.name}`;
+    const entered = stateKey !== this.activeStateKey;
+    if (entered) {
+      this.activeStateKey = stateKey;
+      this.phase = 0;
     }
+
+    const framesPerSecond = this.playbackRate(resolved.name, entry.atlas, frameCount, movement);
     const cyclesPerSecond = frameCount <= 0 ? 0 : framesPerSecond / frameCount;
+    const loops = entry.atlas.loops !== false;
     if (!this.config.animationPaused) {
-      this.phase = advancePhase(this.phase, cyclesPerSecond, options.deltaSeconds);
+      if (loops) {
+        this.phase = advancePhase(this.phase, cyclesPerSecond, options.deltaSeconds);
+      } else {
+        // A one-shot runs the phase to 1 and STOPS there, so the final frame
+        // is held (§5: "hold frame three until physical descent begins").
+        // Clamping the phase rather than the frame index keeps the hold
+        // visible for as long as the state lasts, however long that is.
+        this.phase = Math.min(1, this.phase + cyclesPerSecond * Math.max(0, options.deltaSeconds));
+      }
     }
 
     const availableAngles = entry.atlas.directionDegrees.map(
@@ -502,10 +628,18 @@ export class CharacterSprite {
     );
     const choice = chooseDirection(relative, availableAngles);
     const override = this.config.animationFrameOverride;
-    const frame =
-      override === null
-        ? frameForPhase(this.phase, frameCount)
-        : Math.min(frameCount - 1, Math.max(0, Math.floor(override)));
+    let frame: number;
+    if (override !== null) {
+      frame = Math.min(frameCount - 1, Math.max(0, Math.floor(override)));
+    } else if (loops) {
+      frame = frameForPhase(this.phase, frameCount);
+    } else {
+      // `frameForPhase` wraps a phase of exactly 1 back to frame 0, which is
+      // right for a loop and wrong for a hold -- it would snap the held apex
+      // pose back to the launch pose. Clamped instead.
+      frame = Math.min(frameCount - 1, Math.floor(this.phase * frameCount));
+    }
+    this.oneShotComplete = !loops && this.phase >= 1;
 
     for (const candidate of this.entries) {
       candidate.mesh.visible = candidate === entry;
@@ -513,11 +647,27 @@ export class CharacterSprite {
     const row = resolved.stateIndex * availableAngles.length + choice.index;
     // Row 0 is the TOP row of the image, so the V offset counts down from 1.
     entry.material.map?.offset.set(frame / entry.atlas.framesPerRow, 1 - (row + 1) / entry.rows);
+    this.updateAura(requestedState, options.deltaSeconds, relative);
 
     const shadowAt = options.contactShadow;
     this.shadow.visible = shadowAt !== null;
     if (shadowAt !== null) {
       this.shadow.position.set(shadowAt.x, shadowAt.y, shadowAt.z);
+      // §13: altitude-dependent opacity. Linear fade to a floor, so the cue
+      // weakens through a jump and is gone in sustained flight. The shadow's
+      // POSITION is untouched -- it stays on the surface sample the caller
+      // supplied, so nothing here can move where the character lands.
+      const fade = Math.max(0.001, this.config.contactShadowAltitudeFadeMetres);
+      const floor = Math.min(1, Math.max(0, this.config.contactShadowMinimumOpacityFraction));
+      const altitude = Math.max(0, options.altitudeMetres);
+      const factor = altitude >= fade ? 0 : Math.max(floor, 1 - altitude / fade);
+      const material = this.shadow.material;
+      if (material instanceof MeshBasicMaterial) {
+        material.opacity = this.config.contactShadowOpacity * factor;
+      }
+      // Fully faded means fully hidden, so a zero-opacity quad is not still
+      // being submitted every frame.
+      this.shadow.visible = factor > 0;
     }
 
     const errorDegrees = (choice.errorRadians * 180) / Math.PI;
@@ -536,6 +686,16 @@ export class CharacterSprite {
       framesPerSecond,
       frameCount,
       paused: this.config.animationPaused,
+      loops,
+      holdingFinalFrame: this.oneShotComplete,
+      auraVisible: this.auraEntry?.mesh.visible === true,
+      auraInstalled: this.auraEntry !== null,
+      // The composited A07 already contains the ki field, so drawing the
+      // independent aura on top of it would show two. `updateAura` hides the
+      // aura whenever the composite is selected, and this reports whether that
+      // actually held.
+      drawsDuplicateAura:
+        this.auraEntry?.mesh.visible === true && entry.atlas.variant === 'composited',
     };
   }
 
@@ -547,13 +707,118 @@ export class CharacterSprite {
    * character that vanished because the art agent had not drawn a flight pose
    * yet would be a worse answer than a running character in mid-air.
    */
+  /**
+   * Frames per second for the state being drawn.
+   *
+   * Three sources, in precedence order:
+   *
+   * 1. the developer override, if set;
+   * 2. the run cadence curve, for the run state only (ADR-0026) — speed is
+   *    the whole point there;
+   * 3. the atlas's own declared rate from the manifest (M1.4-C3 §4), which is
+   *    how A04's 8.3, A06's 7 and A07's 10 reach the engine.
+   *
+   * Only if a file declares no rate does this fall back to the pre-M1.4-C2
+   * cycles-per-second model, which still governs the developer placeholder
+   * atlas. Flight and the airborne poses are deliberately independent of
+   * horizontal speed (§5: "remain independent of horizontal running speed").
+   */
+  private playbackRate(
+    drawnState: CharacterAnimationState,
+    atlas: CharacterAtlas,
+    frameCount: number,
+    movement: MovementSnapshot,
+  ): number {
+    const override = this.config.runFramesPerSecondOverride;
+    if (override !== null) {
+      return override;
+    }
+    const anchors = this.config.runRateAnchors;
+    if (drawnState === 'run' && anchors !== null) {
+      return runFramesPerSecond(movement.speedMetresPerSecond, anchors);
+    }
+    const declared = atlas.framesPerSecond;
+    if (declared !== undefined && declared > 0) {
+      return declared;
+    }
+    return (
+      playbackCyclesPerSecond(
+        drawnState,
+        movement.speedMetresPerSecond,
+        movement.walkSpeedMetresPerSecond,
+        {
+          walkCyclesPerSecond: this.config.walkCyclesPerSecond,
+          runCyclesPerSecond: this.config.runCyclesPerSecond,
+          maximumCyclesPerSecond: this.config.maximumCyclesPerSecond,
+          idleCyclesPerSecond: this.config.idleCyclesPerSecond,
+        },
+      ) * frameCount
+    );
+  }
+
+  /**
+   * Draws the independent ki field behind the character (M1.4-C3 §8).
+   *
+   * Shown only for the state the aura atlas names, and only when the
+   * independent approach is selected. It advances on its own phase, which is
+   * what "allow independent animation timing" means: the aura's 10 FPS and the
+   * body's 7 FPS are deliberately different, so they must not share a counter.
+   *
+   * The aura never participates in state resolution, so it cannot be chosen as
+   * a body — that is enforced in the manifest validator too, because an aura
+   * drawn as a character would be a second Goku.
+   */
+  private updateAura(
+    requestedState: CharacterAnimationState,
+    deltaSeconds: number,
+    relative: number,
+  ): void {
+    const aura = this.auraEntry;
+    if (aura === null) {
+      return;
+    }
+    // Keyed on the REQUESTED state, not the drawn one. In the independent
+    // approach the body resolves to `flight` (A06) while the state is still
+    // `flight-accelerated`, so matching on the drawn state would never show
+    // the aura at all.
+    const wanted = aura.atlas.auraForState;
+    const active = wanted !== undefined && wanted === requestedState && !this.config.compositedAura;
+    aura.mesh.visible = active;
+    if (!active) {
+      return;
+    }
+    const frames = aura.atlas.framesPerRow;
+    const rate = this.config.auraFramesPerSecondOverride ?? aura.atlas.framesPerSecond ?? 10;
+    if (!this.config.animationPaused && frames > 0) {
+      this.auraPhase = advancePhase(this.auraPhase, rate / frames, Math.max(0, deltaSeconds));
+    }
+    const override = this.config.animationFrameOverride;
+    const frame =
+      override === null
+        ? frameForPhase(this.auraPhase, frames)
+        : Math.min(frames - 1, Math.max(0, Math.floor(override)));
+    const angles = aura.atlas.directionDegrees.map((degrees) => (degrees * Math.PI) / 180);
+    const choice = chooseDirection(relative, angles);
+    const row = choice.index;
+    aura.material.map?.offset.set(frame / frames, 1 - (row + 1) / aura.rows);
+  }
+
   private resolveState(requested: CharacterAnimationState): {
     readonly entry: AtlasEntry;
     readonly stateIndex: number;
-    readonly name: string;
+    readonly name: CharacterAnimationState;
   } {
+    const allowComposited = this.config.compositedAura;
     for (const candidate of STATE_FALLBACKS[requested]) {
       for (const entry of this.entries) {
+        // A composited variant is only a candidate when the composited
+        // approach is selected. Otherwise `flight-accelerated` falls through
+        // to `flight` -- the A06 body -- and the independent aura supplies the
+        // ki field. Without this skip the composite would always win its own
+        // state and the aura would be drawn over an already-auraed Goku.
+        if (entry.atlas.variant === 'composited' && !allowComposited) {
+          continue;
+        }
         const index = entry.atlas.states.indexOf(candidate);
         if (index >= 0) {
           return { entry, stateIndex: index, name: candidate };
@@ -564,7 +829,40 @@ export class CharacterSprite {
     if (first === undefined) {
       throw new Error('resolveState called with no atlases');
     }
-    return { entry: first, stateIndex: 0, name: first.atlas.states[0] ?? 'unknown' };
+    // Last resort: the first atlas's first state. Narrowed deliberately rather
+    // than cast -- a manifest state name that is not a known animation state
+    // would otherwise flow in as if it were one, and `playbackRate` switches
+    // on it.
+    const firstState = first.atlas.states[0];
+    const known = KNOWN_STATES.find((state) => state === firstState) ?? 'idle';
+    return { entry: first, stateIndex: 0, name: known };
+  }
+
+  /**
+   * The contact shadow's drawn opacity, visibility and position.
+   *
+   * Reported from the live material and mesh rather than recomputed, so a test
+   * of the §13 altitude fade is checking what is actually drawn. The position
+   * accessor exists specifically to prove the fade touches opacity ALONE —
+   * §13 requires the shadow stay rendering-only and never influence landing.
+   */
+  get shadowOpacity(): number {
+    const material = this.shadow.material;
+    return material instanceof MeshBasicMaterial ? material.opacity : 0;
+  }
+
+  get shadowVisible(): boolean {
+    return this.shadow.visible;
+  }
+
+  get shadowPosition(): { readonly x: number; readonly y: number; readonly z: number } {
+    return { x: this.shadow.position.x, y: this.shadow.position.y, z: this.shadow.position.z };
+  }
+
+  /** The asset id of the atlas currently drawn, or the empty string. */
+  get activeAtlasId(): string {
+    const entry = this.entries.find((candidate) => candidate.mesh.visible);
+    return entry?.atlas.assetId ?? '';
   }
 
   /** The active frame's UV offset, for the anchoring and selection tests. */
@@ -586,6 +884,16 @@ export class CharacterSprite {
       entry.material.dispose();
     }
     this.entries = [];
+    // The aura is held outside `entries` so it can never be resolved as a
+    // character atlas, which means it has to be disposed explicitly too --
+    // otherwise every `setConfig` would leak one quad and one material.
+    const aura = this.auraEntry;
+    if (aura !== null) {
+      this.root.remove(aura.mesh);
+      aura.mesh.geometry.dispose();
+      aura.material.dispose();
+      this.auraEntry = null;
+    }
   }
 
   /**

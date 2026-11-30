@@ -70,6 +70,7 @@ not silently change the design to make the code easier.
 |           | M1.4-C1 static Goku artwork (A02)    | development complete, human validation pending |
 |           | M1.4-C1-V camera visual evaluation   | evaluation complete, owner decision pending    |
 |           | M1.4-C2 running animation (A03)      | development complete, browser suite run PARTIAL |
+|           | M1.4-C3 airborne animation (A04–A07) | development complete, human validation pending |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |
@@ -269,6 +270,7 @@ npm run report:jumps        # measured jump capability
 npm run report:collision    # high-speed collision probe
 npm run report:performance  # sustained simulation profile
 npm run report:visual       # M1.4-A road/cloud/texture cost and UV precision
+npm run report:pivots       # M1.4-C3 character pivot and scale table, A02-A07
 ```
 
 Browser tests build with `VITE_ENABLE_DEVTOOLS=true`, because they assert

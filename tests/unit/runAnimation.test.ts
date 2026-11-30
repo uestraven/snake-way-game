@@ -213,7 +213,7 @@ describe('A03 as delivered (§2, §3, §12)', () => {
 });
 
 describe('the manifest entry for A03 (§4, §12)', () => {
-  it('declares six frames and is integrated but not approved', async () => {
+  it('declares six frames, and is integrated and now approved', async () => {
     const asset = findAsset(await manifest(), ASSET_ID);
     if (asset === null) {
       throw new Error('the manifest no longer declares A03');
@@ -228,8 +228,11 @@ describe('the manifest entry for A03 (§4, §12)', () => {
     expect(asset.animation?.states).toEqual(['run']);
     expect(asset.animation?.directionDegrees).toEqual([0]);
     expect(asset.integrationStatus).toBe('integrated');
-    // §15: technical integration is not artistic approval.
-    expect(asset.approvalStatus).toBe('awaiting-approval');
+    // APPROVED as of M1.4-C3 §1, after the owner playtested it. M1.4-C2
+    // asserted `awaiting-approval` here and that was correct at the time --
+    // integration never implied approval, and the approval came separately,
+    // from a human, which is the only way this field may change.
+    expect(asset.approvalStatus).toBe('approved');
     expect(asset.haloBaked).toBe(true);
     expect(isLoadableArtwork(asset)).toBe(true);
   });
@@ -324,6 +327,10 @@ describe('idle and running transitions (§7)', () => {
       braking: false,
       secondsSinceLanding: 10,
       walkSpeedMetresPerSecond: 8,
+      // M1.4-C3 added these to MovementSnapshot. Grounded and not flying, so
+      // both are inert here -- the fixture is still about the run cycle.
+      verticalSpeedMetresPerSecond: 0,
+      flightAccelerated: false,
     };
     const config = {
       landingHoldSeconds: sprite.landingHoldSeconds,
@@ -331,6 +338,10 @@ describe('idle and running transitions (§7)', () => {
       runThresholdMetresPerSecond: sprite.runThresholdMetresPerSecond,
       runThresholdHysteresisMetresPerSecond: sprite.runThresholdHysteresisMetresPerSecond,
       wasRunning: false,
+      // M1.4-C3's apex dead band. This fixture is grounded throughout, so
+      // neither field changes any answer here.
+      apexToleranceMetresPerSecond: sprite.apexToleranceMetresPerSecond,
+      wasAscending: false,
     };
     expect(chooseAnimationState(base, config)).toBe('idle');
     expect(chooseAnimationState({ ...base, speedMetresPerSecond: 100 }, config)).toBe('run');
@@ -408,10 +419,13 @@ function drive(sprite: CharacterSprite, speed: number, deltaSeconds = 1 / 60): v
       braking: false,
       secondsSinceLanding: 10,
       walkSpeedMetresPerSecond: 8,
+      verticalSpeedMetresPerSecond: 0,
+      flightAccelerated: false,
     },
     deltaSeconds,
     camera: CAMERA,
     contactShadow: null,
+    altitudeMetres: 0,
   });
 }
 
@@ -589,11 +603,14 @@ describe('rendering the six-frame cycle (§4, §5, §12)', () => {
           braking: false,
           secondsSinceLanding: 10,
           walkSpeedMetresPerSecond: 8,
+          verticalSpeedMetresPerSecond: 0,
+          flightAccelerated: false,
           ...movement,
         },
         deltaSeconds: 1 / 60,
         camera: CAMERA,
         contactShadow: null,
+        altitudeMetres: 0,
       });
       expect(sprite.lastDiagnostics.drawnState).toBe('run');
       expect(sprite.lastDiagnostics.stateSubstituted).toBe(true);

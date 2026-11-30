@@ -32,7 +32,11 @@ import {
   type LineSegments,
   type Texture,
 } from 'three';
-import type { GameConfig } from '../config/GameConfig.js';
+import {
+  LIGHTING_CONFIGURATIONS,
+  type GameConfig,
+  type LightingConfigurationName,
+} from '../config/GameConfig.js';
 import type { Simulation } from '../core/Simulation.js';
 import { lateralDirection, type Vector3Like } from '../world/Frames.js';
 import { AssetLoader } from './AssetLoader.js';
@@ -119,6 +123,28 @@ export class Renderer {
   private config: GameConfig;
   private roadMaterials: RoadMaterials;
   private roadTextures: Texture[] = [];
+  private roadAnisotropy = { requested: 1, supported: 1, applied: 1 };
+  private readonly hemisphere: HemisphereLight;
+  private readonly sun: DirectionalLight;
+  private warmLighting = { sky: 0xffffff, ground: 0xffffff, sun: 0xffffff };
+  private lightingName: LightingConfigurationName = 'production';
+  /**
+   * The production road textures that are installed, kept so a material
+   * rebuild can put them back.
+   *
+   * `setConfig` rebuilds the road materials whenever ANY road config value
+   * changes, and the rebuild starts from the procedural technical textures.
+   * Without this the M1.4-D1 §7 and §10 repeat-distance controls -- which
+   * change `visual.road` by definition -- would silently replace the
+   * delivered artwork with the placeholder, and the owner would be comparing
+   * brick sizes on a generated texture. The same defect class as the dropped
+   * character aura in M1.4-C3.
+   */
+  private installedRoadTextures: {
+    surface: Texture | null;
+    side: Texture | null;
+    underside: Texture | null;
+  } = { surface: null, side: null, underside: null };
   private readonly centrelineMaterial = createCentrelineMaterial();
   private readonly collisionMaterial = createCollisionMaterial();
   /** Keyed "section:chunk", because a world may have several sections. */
@@ -185,13 +211,21 @@ export class Renderer {
     // light to give the road's side walls a different value from its surface.
     // Section 4 rules out photorealism; the way to avoid it in a lit scene is
     // to keep the lighting ratio shallow.
-    this.scene.add(
-      new HemisphereLight(presentation.skyColour, config.visual.clouds.shadowColour, 1.7),
+    this.hemisphere = new HemisphereLight(
+      presentation.skyColour,
+      config.visual.clouds.shadowColour,
+      1.7,
     );
+    this.scene.add(this.hemisphere);
     this.scene.add(new AmbientLight(0xffffff, 0.3));
-    const sun = new DirectionalLight(0xfff3d6, 1.5);
-    sun.position.set(220, 400, -160);
-    this.scene.add(sun);
+    this.sun = new DirectionalLight(0xfff3d6, 1.5);
+    this.sun.position.set(220, 400, -160);
+    this.scene.add(this.sun);
+    this.warmLighting = {
+      sky: this.hemisphere.color.getHex(),
+      ground: this.hemisphere.groundColor.getHex(),
+      sun: this.sun.color.getHex(),
+    };
 
     this.cloudInteriorColour = new Color(config.visual.clouds.highlightColour);
     this.cloudFogColour = new Color(presentation.skyColour);
@@ -281,22 +315,156 @@ export class Renderer {
     readonly side?: Texture | null;
     readonly underside?: Texture | null;
   }): void {
-    const road = this.config.visual.road;
+    // REPEAT STAYS (1,1) FOR EVERY ROAD TEXTURE (M1.4-D1 §6).
+    //
+    // The mesh UVs already carry the physical density: `longitudinalV` is
+    // `localStation / tileLengthMetres`, so V counts tiles, and `lateralU`
+    // already multiplies by `surfaceWidthRepeats`. A sampler repeat on top of
+    // that applies the density twice -- "do not apply a second texture repeat
+    // multiplier if the density is already established by the mesh UVs".
+    //
+    // This previously read `repeat.set(road.surfaceWidthRepeats, 1)`, which is
+    // the double application. It was invisible only because the value is 1;
+    // setting it to 2 would have given 4 repeats across the road.
     if (textures.surface !== undefined && textures.surface !== null) {
-      const repeats = road.surfaceWidthRepeats;
-      textures.surface.repeat.set(repeats, 1);
+      textures.surface.repeat.set(1, 1);
       this.roadMaterials.surface.map = textures.surface;
       this.roadMaterials.surface.needsUpdate = true;
+      this.installedRoadTextures.surface = textures.surface;
     }
     if (textures.side !== undefined && textures.side !== null) {
       this.roadMaterials.side.map = textures.side;
       this.roadMaterials.side.needsUpdate = true;
+      this.installedRoadTextures.side = textures.side;
     }
     if (textures.underside !== undefined && textures.underside !== null) {
       this.roadMaterials.underside.map = textures.underside;
       this.roadMaterials.underside.needsUpdate = true;
+      this.installedRoadTextures.underside = textures.underside;
     }
+    this.applyRoadTextureFiltering();
     this.invalidateChunks();
+  }
+
+  /**
+   * Applies anisotropic filtering to whichever road textures are installed.
+   *
+   * Here rather than in the loader because the hardware limit is only known
+   * to the renderer: `capabilities.getMaxAnisotropy()` is a property of the
+   * live WebGL context. The configured value is a REQUEST and is clamped, and
+   * `appliedRoadAnisotropy` reports what was actually set, so §12's
+   * "evaluate anisotropic filtering levels supported by the available
+   * hardware" can be answered with a measurement instead of a config value.
+   */
+  private applyRoadTextureFiltering(): void {
+    const requested = Math.max(1, this.config.graphics.textureAnisotropy);
+    const supported = this.renderer.capabilities.getMaxAnisotropy();
+    const applied = Math.min(requested, supported);
+    this.roadAnisotropy = { requested, supported, applied };
+    for (const material of this.roadMaterials.all) {
+      const map = material.map;
+      if (map === null) {
+        continue;
+      }
+      if (map.anisotropy !== applied) {
+        map.anisotropy = applied;
+        map.needsUpdate = true;
+      }
+    }
+  }
+
+  /** Re-applies whatever production road textures are installed. */
+  private reinstallRoadTextures(): void {
+    const installed = this.installedRoadTextures;
+    // §18 enable/disable. A disabled slot keeps its MATERIAL and drops only
+    // the map, so the geometry, the vertex-colour rim and the lighting are
+    // untouched and the comparison isolates the texture.
+    const road = this.config.visual.road;
+    if (!road.surfaceTextureEnabled) {
+      this.roadMaterials.surface.map = null;
+      this.roadMaterials.surface.needsUpdate = true;
+    }
+    if (!road.sideTextureEnabled) {
+      this.roadMaterials.side.map = null;
+      this.roadMaterials.side.needsUpdate = true;
+    }
+    if (installed.surface !== null && road.surfaceTextureEnabled) {
+      installed.surface.repeat.set(1, 1);
+      this.roadMaterials.surface.map = installed.surface;
+      this.roadMaterials.surface.needsUpdate = true;
+    }
+    if (installed.side !== null && road.sideTextureEnabled) {
+      this.roadMaterials.side.map = installed.side;
+      this.roadMaterials.side.needsUpdate = true;
+    }
+    if (installed.underside !== null) {
+      this.roadMaterials.underside.map = installed.underside;
+      this.roadMaterials.underside.needsUpdate = true;
+    }
+    this.applyRoadTextureFiltering();
+  }
+
+  /** Which road slots are drawing DELIVERED artwork rather than a placeholder. */
+  get roadTextureSources(): {
+    readonly surface: 'production' | 'placeholder';
+    readonly side: 'production' | 'placeholder';
+    readonly underside: 'production' | 'placeholder';
+  } {
+    const material = this.roadMaterials;
+    const installed = this.installedRoadTextures;
+    const describe = (
+      map: Texture | null,
+      production: Texture | null,
+    ): 'production' | 'placeholder' =>
+      production !== null && map === production ? 'production' : 'placeholder';
+    return {
+      surface: describe(material.surface.map, installed.surface),
+      side: describe(material.side.map, installed.side),
+      underside: describe(material.underside.map, installed.underside),
+    };
+  }
+
+  /**
+   * Swaps the scene's tinted lights for white ones (M1.4-D1 §18).
+   *
+   * "Neutral lighting/material inspection", and it answers a measured
+   * question rather than being a convenience. Snake Way is lit by a
+   * hemisphere light whose GROUND colour is the warm cloud shadow
+   * (0xd5a35d) and a cream directional light (0xfff3d6). The side wall's
+   * normals point horizontally, so they receive roughly the midpoint of sky
+   * and ground -- and the delivered blue-gray E02, whose own red-minus-blue
+   * is -24, renders at +4. The cool identity the owner explicitly chose does
+   * not survive the lighting.
+   *
+   * This does NOT change the production lighting. It exists so the owner can
+   * see the artwork's own colour beside the lit version and decide, because
+   * retuning scene lights affects the road, the character and the clouds
+   * together and is an art-direction call rather than a material one.
+   */
+  setLighting(name: LightingConfigurationName): void {
+    const configuration = LIGHTING_CONFIGURATIONS[name];
+    this.lightingName = name;
+    // Null means "whatever production uses", which is itself derived from the
+    // presentation palette -- so `production` restores exactly, rather than
+    // restoring a copy of the numbers.
+    this.hemisphere.color.set(configuration.hemisphereSky ?? this.warmLighting.sky);
+    this.hemisphere.groundColor.set(configuration.hemisphereGround ?? this.warmLighting.ground);
+    this.sun.color.set(configuration.sun);
+    this.hemisphere.intensity = configuration.hemisphereIntensity;
+    this.sun.intensity = configuration.sunIntensity;
+  }
+
+  get lightingConfiguration(): LightingConfigurationName {
+    return this.lightingName;
+  }
+
+  /** What anisotropy was requested, what the hardware allows, what was set. */
+  get appliedRoadAnisotropy(): {
+    readonly requested: number;
+    readonly supported: number;
+    readonly applied: number;
+  } {
+    return this.roadAnisotropy;
   }
 
   /** Installs the art agent's painted horizon band, or removes it with null. */
@@ -410,6 +578,18 @@ export class Renderer {
     readonly bodyHeightMetres: number;
   } | null {
     return this.characterSprite.quadMetrics;
+  }
+
+  /**
+   * Which atlas file the character is currently drawn from.
+   *
+   * Exposed so the §8 aura comparison can be told apart by evidence rather
+   * than by eye: the independent approach draws from A06, the composited one
+   * from A07, and they look similar enough that a screenshot alone would not
+   * prove which was active.
+   */
+  get activeCharacterAtlasId(): string {
+    return this.characterSprite.activeAtlasId;
   }
 
   get characterSpriteDiagnostics(): CharacterSpriteDiagnostics {
@@ -536,7 +716,15 @@ export class Renderer {
       validateRoadUvConfig(config.visual.road, config.route.chunkLengthMetres);
       this.roadMaterials.dispose();
       this.roadMaterials = this.buildRoadMaterials();
+      // Put the delivered artwork back. The rebuild above starts from the
+      // procedural technical textures, so without this a road config change
+      // would uninstall E01 and E02.
+      this.reinstallRoadTextures();
       this.invalidateChunks();
+    }
+
+    if (previous.graphics.textureAnisotropy !== config.graphics.textureAnisotropy) {
+      this.applyRoadTextureFiltering();
     }
 
     if (
@@ -965,6 +1153,25 @@ export class Renderer {
           braking: this.simulation.currentIntent.wantsBrake,
           secondsSinceLanding: this.secondsSinceLanding,
           walkSpeedMetresPerSecond: this.config.movement.walkSpeedMetresPerSecond,
+          // The AUTHORITATIVE vertical velocity, read straight from the
+          // simulation (M1.4-C3 §10 forbids altering simulation velocity to
+          // simplify animation selection, and a renderer-side estimate would
+          // be a second source of truth).
+          //
+          // Two fields hold it, depending on the airborne integrator: the
+          // Cartesian airborne mode tracks `airVelocityY`, everything else
+          // uses `verticalSpeedMetresPerSecond`. The same expression is used
+          // by the collision probe, so the animation and the probe cannot
+          // disagree about which way the character is moving.
+          verticalSpeedMetresPerSecond: playerState.airborneCartesian
+            ? playerState.airVelocityY
+            : playerState.verticalSpeedMetresPerSecond,
+          // §9: no authoritative accelerated-flight state exists; that
+          // mechanic is deferred to M2. In ordinary gameplay this is always
+          // false, so A07 is never shown while the player is not accelerating
+          // -- which §9 explicitly requires. Only the developer preview can
+          // select it, via `forcedState`.
+          flightAccelerated: false,
         },
         deltaSeconds: simulatedDeltaSeconds,
         camera,
@@ -972,6 +1179,9 @@ export class Renderer {
           this.config.visual.effects.contactShadowEnabled && onRoad
             ? { x: shadowX, y: shadowY, z: shadowZ }
             : null,
+        // `heightMetres` is height above the ROAD SURFACE, zero when
+        // grounded -- which is exactly the quantity the shadow fade wants.
+        altitudeMetres: playerState.heightMetres,
       });
     }
     if (this.spriteExperiment !== null && spriteActive) {

@@ -168,6 +168,22 @@ declare global {
         frame?: number | null;
         runThresholdMetresPerSecond?: number;
         runThresholdHysteresisMetresPerSecond?: number;
+        // M1.4-C3.
+        state?:
+          | 'idle'
+          | 'walk'
+          | 'run'
+          | 'brake'
+          | 'ascend'
+          | 'descend'
+          | 'airborne'
+          | 'flight'
+          | 'flight-accelerated'
+          | null;
+        compositedAura?: boolean;
+        auraFramesPerSecond?: number | null;
+        apexToleranceMetresPerSecond?: number;
+        contactShadowAltitudeFadeMetres?: number;
       }) => void;
       animation: () => {
         drawnState: string;
@@ -179,6 +195,17 @@ declare global {
         paused: boolean;
         atlasCount: number;
         speedMetresPerSecond: number;
+        // M1.4-C3.
+        loops: boolean;
+        holdingFinalFrame: boolean;
+        auraVisible: boolean;
+        auraInstalled: boolean;
+        drawsDuplicateAura: boolean;
+        compositedAura: boolean;
+        forcedState: string | null;
+        verticalSpeedMetresPerSecond: number;
+        altitudeMetres: number;
+        atlasId: string;
       };
       setSpriteTuning: (options: {
         quadHeightScale?: number;
@@ -202,6 +229,40 @@ declare global {
       setCameraResponse: (
         preset: 'shipping' | 'speed-aware' | 'responsive' | 'responsive-30',
       ) => void;
+      setRoadMaterials: (options: {
+        surfaceTileLengthMetres?: number;
+        sideTileLengthMetres?: number;
+        sideHeightRepeats?: number | null;
+        sideTextureFlipped?: boolean;
+        surfaceTextureEnabled?: boolean;
+        sideTextureEnabled?: boolean;
+        sideWallTopShade?: number;
+        sideWallBaseShade?: number;
+        anisotropy?: number;
+      }) => void;
+      setLighting: (name: 'production' | 'neutral' | 'balanced') => void;
+      roadMaterials: () => {
+        surfaceTileLengthMetres: number;
+        sideTileLengthMetres: number;
+        sideTextureFlipped: boolean;
+        surfaceSource: string;
+        sideSource: string;
+        undersideSource: string;
+        anisotropyRequested: number;
+        anisotropySupported: number;
+        anisotropyApplied: number;
+        surfaceDividesChunk: boolean;
+        sideDividesChunk: boolean;
+        chunkLengthMetres: number;
+        lighting: string;
+      };
+      cameraLook: () => {
+        pitchDegrees: number;
+        lookAheadBlend: number;
+        targetY: number;
+        grounded: boolean;
+        verticalSpeedMetresPerSecond: number;
+      };
       cameraTrial: () => {
         active: boolean;
         measuredDepressionDegrees: number;
@@ -217,6 +278,12 @@ declare global {
       getConfig: () => {
         character: { heightMetres: number; radiusMetres: number };
         route: { roadWidthMetres: number };
+        // M1.4-C3 §17 freezes gravity and jump height. Exposed here so a test
+        // can assert they are untouched rather than take it on trust.
+        movement: {
+          gravityMetresPerSecondSquared: number;
+          jumpImpulseMetresPerSecond: number;
+        };
       };
     };
   }

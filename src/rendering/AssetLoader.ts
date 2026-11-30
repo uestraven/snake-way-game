@@ -27,6 +27,7 @@
 import {
   ClampToEdgeWrapping,
   LinearFilter,
+  LinearMipmapLinearFilter,
   LinearSRGBColorSpace,
   RepeatWrapping,
   SRGBColorSpace,
@@ -247,7 +248,18 @@ export class AssetLoader {
     // boundaries, so a distant sprite bleeds the neighbouring direction's
     // artwork into its own.
     texture.generateMipmaps = !isAtlas;
-    texture.minFilter = LinearFilter;
+    // MIPMAPPED minification for a tiling texture (M1.4-D1 §11).
+    //
+    // `LinearFilter` as the MIN filter generates mipmaps and then never
+    // samples them: the GPU takes one bilinear tap from level 0 however small
+    // the texel footprint is. For a road seen at a shallow angle and run
+    // along at up to 300 m/s that is the worst case there is -- it is the
+    // cause of brick-seam crawl and scale shimmer rather than a cure for it.
+    //
+    // Atlases keep plain linear deliberately: their mipmaps are off, because
+    // coarse levels average across frame boundaries and would bleed one
+    // sprite direction into the next.
+    texture.minFilter = isAtlas ? LinearFilter : LinearMipmapLinearFilter;
     // Linear here, for every kind. The LOADER does not get to decide a style
     // question: `CharacterSprite` sets magnification from
     // `visual.characterSprite.pixelated`, and M1.4-A had the loader forcing

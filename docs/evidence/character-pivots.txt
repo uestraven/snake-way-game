@@ -1,0 +1,118 @@
+M1.4-C3 §12 — CHARACTER PIVOT AND SCALE TABLE
+==============================================================================
+
+Measured from the delivered PNGs in public/assets/art/.
+All rows are frame-LOCAL. "body" is hair tip to lowest occupied pixel,
+excluding the baked halo. Rows count from the TOP of the frame.
+
+A02 idle  —  character-idle-directions.png
+  256 x 1024, 4 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        24   241   218  111.5    86   169   127.5
+  1        23   241   219  113.0    90   165   127.5
+  2        24   241   218  113.5    91   165   128.0
+  3        24   241   218  119.5    85   171   128.0
+  mean body 218.25 px  <-- THE SCALE REFERENCE
+
+A03 run  —  character-run-rear.png
+  1536 x 256, 6 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        25   238   214  103.5    83   172   127.5
+  1        30   241   212  110.0    85   171   128.0
+  2        23   237   215   94.5    84   172   128.0
+  3        26   238   213  102.5    80   176   128.0
+  4        30   241   212   95.5    82   174   128.0
+  5        25   237   213  101.5    85   172   128.5
+  mean body 213.17 px  =  97.7% of A02
+
+A04 ascent  —  character-jump-ascent-rear.png
+  768 x 256, 3 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        26   243   218   99.5    68   178   123.0
+  1        32   231   200   96.5    68   182   125.0
+  2        38   179   142   78.0    71   179   125.0
+  mean body 186.67 px  =  85.5% of A02
+
+A05 descent  —  character-jump-descent-rear.png
+  256 x 256, 1 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        34   232   199  107.0    50   205   127.5
+  mean body 199.00 px  =  91.2% of A02
+
+A06 flight  —  character-flight-rear.png
+  1024 x 256, 4 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        35   224   190   96.0    70   184   127.0
+  1        35   224   190   96.0    70   184   127.0
+  2        35   224   190   96.0    70   184   127.0
+  3        35   224   190   96.0    70   184   127.0
+  mean body 190.00 px  =  87.1% of A02
+
+A07 accel  —  character-flight-accelerated-rear.png
+  1024 x 256, 4 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        35   247   213   96.0    16   235   125.5
+  1        35   246   212   96.0    14   241   127.5
+  2        35   248   214   96.0    15   235   125.0
+  3        35   247   213   96.0    21   245   133.0
+  mean body 213.00 px  =  97.6% of A02
+
+A07-FX aura  —  character-flight-accelerated-aura.png
+  1024 x 256, 4 cells of 256 x 256
+  manifest anchor: feetU 0.5, feetV 0.943359 (row 241.5), heightFraction 0.8525
+  cell   hair   low  body   belt  left right  centre
+  0        -1   247     0      -    16   235   125.5
+  1        -1   246     0      -    14   241   127.5
+  2        -1   248     0      -    15   235   125.0
+  3        -1   247     0      -    21   245   133.0
+  mean body n/a (no hair found: this atlas contains no character)
+
+------------------------------------------------------------------------------
+WHAT THE ENGINE ACTUALLY DOES WITH THESE
+------------------------------------------------------------------------------
+
+ONE shared anchor, for every atlas: feetU 0.5, feetV 0.943359.
+That is A02 row 241.5 of 256, and every package above declares it.
+
+The consequence, which is the point of §12: because the anchor and the
+frame size are identical across atlases, the QUAD is identical across
+atlases. Switching animation state changes the UV offset and nothing
+else, so the character cannot jump position or change size when the
+state changes -- which is what §11 forbids. It is satisfied by
+construction rather than by correction.
+
+A04's report proposed a belt-centred pivot at local (128, 109), noting
+it sits 132 px above A02 ground anchor row 241. 109 + 132 = 241, so the
+belt proposal and the shared feet anchor are the SAME convention stated
+two ways. No second pivot system was needed, and §12 "do not add a
+second jump displacement" is satisfied by adding nothing.
+
+A caveat on that proposal, from the table above: A04's own sash measures
+99.5 on the launch frame, not 109 -- about 10 px higher than proposed.
+The art agent said as much ("source belt locations estimated visually,
+not rig-derived"), and it costs nothing here because the engine anchors
+on the FEET. It would matter if a future package were ever aligned by
+its belt instead, so the proposal should be treated as approximate.
+
+MEASURED A02 belt row: 114.4 (mean of 4 views).
+  Against the proposed 109: a difference of 5.4 px.
+  A02 is a STANDING pose and A04 a launching one, so the belts are at
+  different heights in the body. The anchor is the feet, not the belt,
+  which is why this difference costs nothing.
+
+The body heights differ by POSE and are deliberately not normalised:
+§12 forbids forcing every frame to the same occupied height. A runner
+crouches, a flyer tucks, a jumper extends. Normalising would make Goku
+change size whenever he changed what he was doing.
+
+A05 (descent) arrived twice: first as 1254 x 1254 source artwork the
+engine could not load, then as the 256 x 256 sprite in the table above.
+Scaled from a 1095 px source body, it measures 199 px -- inside the
+195-215 px range the asset request specified, and between A06 flight
+(190) and A03 run (213). It is the only single-frame character atlas.

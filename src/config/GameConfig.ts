@@ -567,6 +567,26 @@ export interface CameraConfig {
    * from the character it is supposed to be following.
    */
   readonly airborneLookTargetHeightMetres: number;
+  /**
+   * Half-life, in seconds, for easing the look target between its grounded
+   * and airborne forms.
+   *
+   * Fixes a measured defect. Both the look-ahead blend and the look-target
+   * rise used to switch INSTANTLY on `grounded`, and the look target is
+   * deliberately not smoothed — so the moment the player pressed jump, the
+   * camera's aim snapped. MEASURED in-engine: **17.03° of pitch in a single
+   * frame** from a standing jump, 8.74° from a 60 m/s run, and 7.83° back the
+   * other way on landing. A 17° step is about 31% of the vertical field of
+   * view, applied in one 16 ms frame — far too fast to see as motion, which
+   * is exactly why it was reported as the camera "bouncing".
+   *
+   * 0.08 s. Short enough that a real fall is aiming at the character within
+   * about a third of a second — well inside the 1.15 s measured rise, so the
+   * airborne behaviour this blend exists to protect is unaffected — and long
+   * enough that the change spreads over five or six frames and reads as a
+   * quick pan rather than a cut.
+   */
+  readonly lookTargetTransitionHalfLifeSeconds: number;
   /** Exponential smoothing half-life for camera position, in seconds. */
   readonly positionSmoothingHalfLifeSeconds: number;
   readonly nearPlaneMetres: number;
@@ -691,6 +711,23 @@ export interface WorldPresentationConfig {
    * travelled. Both of those were things the owner could only judge from the
    * HUD before.
    */
+  /**
+   * Achromatic shade applied to the side wall at the road lip, and the extra
+   * factor at the base of the slab (M1.4-D1 §11).
+   *
+   * ACHROMATIC on purpose. These used to be a hue-carrying ratio derived from
+   * the warm road palette, which recoloured the blue-gray E02 artwork to warm
+   * grey -- see the long note in `buildRoadGeometry`. Keeping them as scalars
+   * makes it structurally impossible for the road's palette to tint a side
+   * texture again, whatever colour a future delivery is.
+   *
+   * 1.0 and 0.68: the lip is unshaded so the painted artwork reads at its own
+   * value, and the base is 32% darker, which is a plausible ambient occlusion
+   * where the wall meets the underside and is gentle enough not to crush the
+   * scale detail into black.
+   */
+  readonly sideWallTopShade: number;
+  readonly sideWallBaseShade: number;
   readonly roadStripeColour: number;
   readonly roadStripeHalfWidthMetres: number;
   readonly fogNearMetres: number;
@@ -724,6 +761,56 @@ export interface RenderConfig {
  * eventual approved palette is a single edit. They are subject to visual
  * approval and are NOT yet an approved art decision.
  */
+/**
+ * The three lighting configurations M1.4-D1 §2 asks to be evaluated.
+ *
+ * `production` is what ships and stays the default until the owner approves a
+ * change. `neutral` is white light, for inspecting an artwork's own colour.
+ * `balanced` is §2's configuration C: cool enough to keep E02's blue-gray
+ * identity, warm enough to keep the celestial character.
+ *
+ * The problem being solved, measured: the production hemisphere light takes
+ * its GROUND colour from the warm cloud shadow (#d5a35d), and a side wall's
+ * normals point horizontally, so they receive roughly the midpoint of sky and
+ * ground. The delivered E02 has a red-minus-blue of -24; under production
+ * lighting it renders +3, which is to say the blue the owner explicitly chose
+ * is gone. §1 of the continuation requires that be fixed in the LIGHTING, not
+ * in the artwork.
+ *
+ * The ground colour is the single change that matters. §2's "do not require
+ * all environmental materials to inherit the cloud shadow colour" is exactly
+ * the point: the cloud palette stays golden, and the lights stop imposing it
+ * on everything with a horizontal normal.
+ */
+export const LIGHTING_CONFIGURATIONS = {
+  production: {
+    hemisphereSky: null,
+    hemisphereGround: null,
+    sun: 0xfff3d6,
+    hemisphereIntensity: 1.7,
+    sunIntensity: 1.5,
+    ambientIntensity: 0.3,
+  },
+  neutral: {
+    hemisphereSky: 0xffffff,
+    hemisphereGround: 0xffffff,
+    sun: 0xffffff,
+    hemisphereIntensity: 1.7,
+    sunIntensity: 1.5,
+    ambientIntensity: 0.3,
+  },
+  balanced: {
+    hemisphereSky: 0xe0d9f0,
+    hemisphereGround: 0xd9d3c6,
+    sun: 0xfff3dc,
+    hemisphereIntensity: 1.7,
+    sunIntensity: 1.5,
+    ambientIntensity: 0.3,
+  },
+} as const;
+
+export type LightingConfigurationName = keyof typeof LIGHTING_CONFIGURATIONS;
+
 export const WORKING_PALETTE = {
   celestialLavender: 0xa88bc0,
   distantSky: 0xd9a7bf,
@@ -748,7 +835,33 @@ export interface RoadMaterialConfig {
   readonly surfaceTileLengthMetres: number;
   readonly surfaceWidthRepeats: number;
   readonly sideTileLengthMetres: number;
-  readonly sideHeightRepeats: number;
+  /**
+   * Side texture repeats up the wall, or null to derive square texels.
+   *
+   * Null is the M1.4-D1 §3 approved provisional default; see the long note in
+   * `RoadUv.ts`. A number forces the old fixed mapping, for comparison.
+   */
+  readonly sideHeightRepeats: number | null;
+  /**
+   * Flip the side texture vertically (M1.4-D1 §9).
+   *
+   * Developer-only comparison. The delivered E02 has its scale tips toward
+   * the raster bottom, and the engine's decode path (`imageOrientation:
+   * 'flipY'`, so raster row 0 lands at V = 0) combined with the wall's V
+   * convention (0 at the lip, 1 at the base) should put the tips pointing
+   * DOWN the wall. That chain is three conventions deep and the last time a
+   * flipY assumption was reasoned about rather than looked at, Goku shipped
+   * upside down with his directional rows mirrored (M1.4-C2 D-34).
+   *
+   * So the alternative is reachable and the choice is evidenced by a
+   * screenshot. §9 forbids modifying the source texture to compensate for a
+   * UV error, and this does not: it changes the V the mesh asks for.
+   */
+  readonly sideTextureFlipped: boolean;
+  /** Draw the surface texture at all. Developer-only (§18). */
+  readonly surfaceTextureEnabled: boolean;
+  /** Draw the side texture at all. Developer-only (§18). */
+  readonly sideTextureEnabled: boolean;
   readonly undersideTileLengthMetres: number;
   readonly undersideWidthRepeats: number;
   /** Multiplies the road's own thickness for the underside's visual depth. */
@@ -849,6 +962,34 @@ export const RUN_ANIMATION_RATE_ANCHORS: readonly AnimationRateAnchor[] = [
   { speedMetresPerSecond: 300, framesPerSecond: 16 },
 ];
 
+/**
+ * The animation states the character sprite can be asked for.
+ *
+ * M1.4-C3 split `airborne` into `ascend` and `descend`, because A04 and A05
+ * are different poses chosen by the sign of the vertical velocity, and added
+ * `flight-accelerated` for A07.
+ *
+ * `airborne` is retained as a state NAME an atlas may declare, so an atlas
+ * supplying one undirected airborne pose still resolves. Nothing selects it
+ * directly any more.
+ *
+ * Declared here rather than in `src/rendering/SpriteDirection.ts` because
+ * `CharacterSpriteConfig.forcedState` is typed by it and config must not
+ * import from rendering. `SpriteDirection` re-exports it, so every existing
+ * import site is unchanged.
+ */
+export type CharacterAnimationState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'brake'
+  | 'ascend'
+  | 'descend'
+  | 'airborne'
+  | 'flight'
+  | 'flight-accelerated'
+  | 'land';
+
 export interface CharacterSpriteConfig {
   /**
    * Drawn body height as a multiple of the character's PHYSICAL height.
@@ -913,6 +1054,60 @@ export interface CharacterSpriteConfig {
    */
   readonly runThresholdMetresPerSecond: number;
   readonly runThresholdHysteresisMetresPerSecond: number;
+  /**
+   * Dead band around zero vertical velocity, m/s (M1.4-C3 §10).
+   *
+   * Rendering-only. Inside the band the previous ascend/descend answer is
+   * held, which both stops the apex flickering and produces §5's required
+   * behaviour of holding the ascent's final tucked frame through the apex.
+   *
+   * 0.5 m/s. At the jump's peak the vertical velocity passes through zero at
+   * roughly the gravity rate, so this band is crossed in about 0.05 s — long
+   * enough to absorb the integrator's dithering, short enough that the switch
+   * to the descent pose still reads as happening at the top of the arc.
+   */
+  readonly apexToleranceMetresPerSecond: number;
+  /**
+   * Developer-only: force one animation state regardless of movement.
+   *
+   * §14 asks for a control that selects any approved animation for
+   * inspection, which matters most for A07 — it has no authoritative
+   * gameplay state at all (§9) and is otherwise unreachable.
+   */
+  readonly forcedState: CharacterAnimationState | null;
+  /**
+   * Draw the composited A07 atlas instead of A06 plus the independent aura.
+   *
+   * §8 asks for both approaches to be implemented and compared, and prefers
+   * the independent one — so this defaults to false. The composite remains as
+   * the fallback the brief asks to retain.
+   */
+  readonly compositedAura: boolean;
+  /** Developer override for the aura's own frame rate. Null uses its metadata. */
+  readonly auraFramesPerSecondOverride: number | null;
+  /**
+   * Altitude over which the contact shadow fades out, metres (M1.4-C3 §13).
+   *
+   * A contact shadow is a proximity cue: at the top of a jump it should be
+   * faint, and in high flight it should be gone, or it reads as a decal
+   * painted on the road rather than a shadow cast by a character above it.
+   *
+   * 40 m, derived from the jump the game actually has rather than guessed.
+   * MEASURED in-engine: a jump peaks at 8.5 m from a 100 m/s run and 12.7 m
+   * from standing. A first attempt at 12 m was wrong — it erased the shadow
+   * at the apex of a standing jump, which is precisely when the player needs
+   * it, because the contact shadow is the only cue for where they will land.
+   *
+   * At 40 m a 12.7 m apex still draws the shadow at 0.68 of full strength, so
+   * the landing cue survives the whole arc, and only sustained powered flight
+   * climbs far enough to lose it — which is the distinction worth drawing.
+   *
+   * Rendering-only, and the shadow's POSITION is still the surface sample the
+   * simulation supplies, so this cannot affect landing or collision.
+   */
+  readonly contactShadowAltitudeFadeMetres: number;
+  /** Opacity floor as a fraction of the base, so the cue never vanishes mid-jump. */
+  readonly contactShadowMinimumOpacityFraction: number;
   /**
    * Nearest-neighbour magnification instead of linear.
    *
@@ -1023,6 +1218,25 @@ export interface GraphicsConfig {
   readonly antialias: boolean;
   readonly skyDomeEnabled: boolean;
   readonly effectsEnabled: boolean;
+  /**
+   * Requested anisotropic filtering for the tiling road textures (M1.4-D1
+   * §11, §12).
+   *
+   * Clamped to what the hardware reports, so this is a request and not a
+   * promise -- `Renderer` reports the figure actually applied.
+   *
+   * It matters more here than in most games. Snake Way is seen at a shallow
+   * depression and run along at up to 300 m/s, which is the exact case
+   * isotropic filtering handles worst: a texel footprint that is long in one
+   * axis and narrow in the other gets a square filter, so the surface either
+   * aliases or blurs. §12 asks for crawling and shimmer to be evaluated
+   * rather than hidden, and this is the one setting that genuinely reduces
+   * both without removing detail.
+   *
+   * A texture quality setting is exactly what §16 permits to differ between
+   * presets, so it does: 1 (off), 4, 8.
+   */
+  readonly textureAnisotropy: number;
 }
 
 export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfig>> = {
@@ -1039,6 +1253,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     antialias: false,
     skyDomeEnabled: false,
     effectsEnabled: false,
+    textureAnisotropy: 1,
   },
   medium: {
     preset: 'medium',
@@ -1053,6 +1268,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     antialias: true,
     skyDomeEnabled: true,
     effectsEnabled: true,
+    textureAnisotropy: 4,
   },
   high: {
     preset: 'high',
@@ -1067,6 +1283,7 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     antialias: true,
     skyDomeEnabled: true,
     effectsEnabled: true,
+    textureAnisotropy: 8,
   },
 };
 
@@ -1081,7 +1298,12 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     // individual scales roughly a metre, which reads as scales rather than as
     // noise at the camera's distance.
     sideTileLengthMetres: 4,
-    sideHeightRepeats: 1,
+    // Null: derived per chunk so the scale texels are square (§3). The old
+    // value of 1 stretched them 3.33x horizontally.
+    sideHeightRepeats: null,
+    sideTextureFlipped: false,
+    surfaceTextureEnabled: true,
+    sideTextureEnabled: true,
     undersideTileLengthMetres: 16,
     undersideWidthRepeats: 1,
     thicknessScale: 1,
@@ -1150,6 +1372,12 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     // character does not keep running after visibly stopping.
     runThresholdMetresPerSecond: 8,
     runThresholdHysteresisMetresPerSecond: 2,
+    apexToleranceMetresPerSecond: 0.5,
+    forcedState: null,
+    compositedAura: false,
+    auraFramesPerSecondOverride: null,
+    contactShadowAltitudeFadeMetres: 40,
+    contactShadowMinimumOpacityFraction: 0.15,
     pixelated: false,
     alphaTest: 0.02,
     renderOrder: 20,
@@ -1275,6 +1503,7 @@ export const DEFAULT_CONFIG: GameConfig = {
     lookTargetMaxRiseMetres: 3,
     lookTargetMinRiseMetres: -4,
     airborneLookTargetHeightMetres: 1,
+    lookTargetTransitionHalfLifeSeconds: 0.08,
     positionSmoothingHalfLifeSeconds: 0.12,
     nearPlaneMetres: 0.2,
     farPlaneMetres: 4000,
@@ -1319,6 +1548,8 @@ export const DEFAULT_CONFIG: GameConfig = {
     roadRimWidthMetres: 0.9,
     roadBandLengthMetres: 8,
     roadBandContrast: 0.8,
+    sideWallTopShade: 1,
+    sideWallBaseShade: 0.68,
     roadStripeColour: 0xf0d8b0,
     roadStripeHalfWidthMetres: 0.35,
     fogNearMetres: 400,

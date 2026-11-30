@@ -43,6 +43,8 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0025](decisions/ADR-0025-multi-atlas-character-sprite.md) — the character sprite accepts several partial atlases
 - [ADR-0026](decisions/ADR-0026-animation-cadence-from-simulated-time.md) — animation is paced by an anchored FPS curve and driven from simulated time, with the frame count read from atlas metadata
 - [ADR-0027](decisions/ADR-0027-halo-is-baked-into-character-artwork.md) — Goku's halo is baked into the artwork and the engine draws none
+- [ADR-0028](decisions/ADR-0028-airborne-state-from-vertical-velocity.md) — airborne poses are chosen by the sign of the simulation's vertical velocity, with a dead band at the apex
+- [ADR-0029](decisions/ADR-0029-independent-aura-over-composited.md) — the accelerated-flight ki field is a separate quad behind the character
 
 Visual rendering, the asset pipeline and the isolation guarantees that keep
 graphics settings away from physics are in **`VISUAL_RENDERING.md`**.

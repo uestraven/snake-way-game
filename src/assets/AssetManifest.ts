@@ -60,6 +60,28 @@ export interface AnimationMetadata {
   readonly cycleSeconds: number;
   /** Frames laid out left-to-right within a row. */
   readonly framesPerRow: number;
+  /**
+   * Whether the sequence repeats.
+   *
+   * `false` means play once and hold the final frame, which is what a jump
+   * ascent needs (M1.4-C3 §5: "do not loop the ascent sequence", "hold frame
+   * three until physical descent begins"). Absent means `true`, because every
+   * atlas before A04 was a loop and absence should not change their meaning.
+   *
+   * This is metadata rather than code because the engine must not decide that
+   * a three-frame sequence is "probably" a one-shot. A04 is a one-shot and A06
+   * is a loop; they differ only in the delivery's intent.
+   */
+  readonly loops?: boolean;
+  /**
+   * The delivered playback rate, frames per second.
+   *
+   * Recorded per asset because each package arrived with its own intended
+   * cadence (M1.4-C3 §5 ~8.3, §7 7, §8 10) and §4 requires the actual rates to
+   * be recorded rather than assumed. The run cycle ignores this and uses the
+   * speed curve instead (ADR-0026); every other state uses it.
+   */
+  readonly framesPerSecond?: number;
   /** Which animation states the atlas contains, in row order. */
   readonly states: readonly string[];
   /**
@@ -111,6 +133,28 @@ export interface AssetRequirement {
    * effects config says.
    */
   readonly haloBaked?: boolean;
+  /**
+   * This atlas is an effect drawn BEHIND the character while in this state,
+   * not a character atlas.
+   *
+   * A07 shipped twice: once composited onto Goku, and once as the ki field
+   * alone. M1.4-C3 §8 prefers the independent aura, so the aura atlas declares
+   * which state it belongs to and the engine draws it behind the A06 body with
+   * its own timing. Declaring it here rather than inferring it from the
+   * filename is what stops the aura being mistaken for a character atlas and
+   * drawn as a second Goku.
+   */
+  readonly auraForState?: string;
+  /**
+   * A composited alternative that replaces a body-plus-aura pair.
+   *
+   * A07 shipped twice: composited onto Goku, and as the ki field alone.
+   * M1.4-C3 §8 prefers the independent aura and asks that the composite be
+   * retained as a comparison and fallback. Marking it here is what lets the
+   * engine keep exactly one of the two approaches live at a time instead of
+   * drawing the ki field twice.
+   */
+  readonly variant?: 'composited';
   readonly integrationStatus: IntegrationStatus;
   readonly approvalStatus: ApprovalStatus;
   /** Why the asset exists, for the art agent. */
@@ -218,9 +262,37 @@ export function validateManifest(manifest: ProductionAssetManifest): readonly Ma
             );
           }
         }
+        // M1.4-C3 §4: the playback rate is metadata, so a nonsensical rate is
+        // a load error rather than a silently strobing or frozen animation.
+        const rate = animation.framesPerSecond;
+        if (rate !== undefined && (!Number.isFinite(rate) || rate <= 0 || rate > 60)) {
+          report(`frames per second ${rate} must be finite and within (0, 60]`);
+        }
+        // A one-shot needs more than one frame to be a sequence at all, and a
+        // single-frame LOOP is just a static pose -- both are legitimate, but
+        // a single frame declared as a one-shot is a contradiction worth
+        // catching, because it would hold frame 0 forever and look identical
+        // to a broken animation.
+        if (animation.loops === false && animation.framesPerRow < 2) {
+          report('a non-looping sequence needs at least two frames');
+        }
       }
-      if (asset.anchor === undefined) {
+      if (asset.anchor === undefined && asset.auraForState === undefined) {
         report('a sprite atlas must carry a feet anchor');
+      }
+    }
+    // An aura declares the state it decorates. It must not also claim to be a
+    // character atlas for that state, or the engine would have two candidates
+    // and could draw the ki field as the body.
+    if (asset.auraForState !== undefined) {
+      if (asset.auraForState.length === 0) {
+        report('auraForState must name a state');
+      }
+      if (asset.animation?.states.includes(asset.auraForState) === true) {
+        report(
+          `an aura must not also declare "${asset.auraForState}" as one of its own states, ` +
+            'or it could be selected as the character atlas',
+        );
       }
     }
     const anchor = asset.anchor;
@@ -232,8 +304,31 @@ export function validateManifest(manifest: ProductionAssetManifest): readonly Ma
         report(`character height fraction ${anchor.characterHeightFraction} must be in (0, 1]`);
       }
     }
-    if (asset.integrationStatus === 'missing' && asset.approvalStatus === 'approved') {
-      report('an asset cannot be approved and missing at the same time');
+    // APPROVED AND MISSING IS LEGITIMATE, as of M1.4-C3.
+    //
+    // This used to be reported as a contradiction, on the reasoning that
+    // nobody can approve a file that does not exist. A05 disproved it: the
+    // owner approved the descent pose, and directed its simplification from
+    // three frames to one, from source artwork — and then the engine-ready
+    // 256x256 sprite was not delivered. The artwork is genuinely approved and
+    // genuinely unloadable, and the whole point of two independent axes
+    // (see docs/art/PRODUCTION_ASSET_MANIFEST.md §1) is to be able to say so.
+    //
+    // Forcing a single status here would mean lying on one axis or the other:
+    // calling approved artwork unapproved, or calling an absent file present.
+    // The second is worse than cosmetic — `isLoadableArtwork` would return
+    // true, the loader would fetch a 404, and a healthy build would report an
+    // asset failure. That is the defect M1.4-C2 logged as D-28.
+    //
+    // What IS contradictory is artwork wired into the game that was never
+    // submitted for approval, or that was actively rejected. Those are
+    // checked instead, and they catch a worse mistake than the old rule did:
+    // shipping art the owner turned down.
+    if (asset.integrationStatus === 'integrated' && asset.approvalStatus === 'rejected') {
+      report('rejected artwork must not be integrated');
+    }
+    if (asset.integrationStatus === 'integrated' && asset.approvalStatus === 'not-submitted') {
+      report('integrated artwork cannot be unsubmitted; it is in the game and must be reviewable');
     }
     if (asset.acceptanceCriteria.length === 0) {
       report('every asset needs at least one acceptance criterion');

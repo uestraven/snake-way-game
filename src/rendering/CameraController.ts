@@ -89,6 +89,13 @@ export class CameraController {
   private trial: CameraTrial | null = null;
   /** Line-of-sight depression measured from the last frame, degrees. */
   private measuredDepression = 0;
+  /** The look-ahead blend actually used last frame, for diagnosis. */
+  private lastBlend = 0;
+  /**
+   * Eased 1-is-grounded, 0-is-airborne. Interpolates the look target between
+   * its grounded and airborne forms so neither can change in a single frame.
+   */
+  private groundedFactor = 1;
   private readonly smoothedPosition = new Vector3();
   private readonly smoothedTarget = new Vector3();
   private initialised = false;
@@ -296,6 +303,34 @@ export class CameraController {
     return this.measuredDepression;
   }
 
+  /**
+   * The point the camera is aiming at, and the pitch of that aim.
+   *
+   * Exposed for diagnosis. The look target is deliberately NOT smoothed (see
+   * `update`), which makes any discontinuity in it a one-frame jump in where
+   * the view points -- invisible to a screenshot and hard to see by eye,
+   * because it happens and is over inside about 16 ms.
+   */
+  get lookDiagnostics(): {
+    readonly targetX: number;
+    readonly targetY: number;
+    readonly targetZ: number;
+    readonly pitchDegrees: number;
+    readonly lookAheadBlend: number;
+  } {
+    const dx = this.smoothedTarget.x - this.camera.position.x;
+    const dy = this.smoothedTarget.y - this.camera.position.y;
+    const dz = this.smoothedTarget.z - this.camera.position.z;
+    const horizontal = Math.hypot(dx, dz);
+    return {
+      targetX: this.smoothedTarget.x,
+      targetY: this.smoothedTarget.y,
+      targetZ: this.smoothedTarget.z,
+      pitchDegrees: horizontal < 1e-9 ? -90 : (Math.atan2(dy, horizontal) * 180) / Math.PI,
+      lookAheadBlend: this.lastBlend,
+    };
+  }
+
   update(
     pose: RenderPose,
     lookAheadPoint: Vector3Like,
@@ -375,16 +410,42 @@ export class CameraController {
     // drift) well off to one side, so aiming at it swings the camera away from
     // the character entirely. Falling therefore aims straight at the
     // character.
-    const blend = pose.grounded ? Math.min(1, Math.max(0, this.config.lookAheadBlend)) : 0;
+    // GROUNDEDNESS IS EASED, NOT SWITCHED.
+    //
+    // This is the fix for a measured camera snap on jump. Both the look-ahead
+    // blend and the look-target rise used to change the instant `grounded`
+    // flipped, and the look target is deliberately unsmoothed (see below), so
+    // the aim moved in a single frame: MEASURED 17.03 degrees of pitch from a
+    // standing jump, 8.74 from a 60 m/s run, and 7.83 back on landing. A 17
+    // degree step is roughly 31% of the vertical field of view inside one
+    // 16 ms frame -- too fast to read as motion, which is why it was reported
+    // as a bounce rather than as a pan.
+    //
+    // Easing a single scalar handles BOTH discontinuities at once, and keeps
+    // the two endpoints exactly as they were: 1 is fully grounded, 0 fully
+    // airborne.
+    const groundedTarget = pose.grounded ? 1 : 0;
+    if (!this.initialised) {
+      this.groundedFactor = groundedTarget;
+    } else {
+      const transitionHalfLife = Math.max(1e-4, this.config.lookTargetTransitionHalfLifeSeconds);
+      const ease = 1 - Math.pow(2, -deltaSeconds / transitionHalfLife);
+      this.groundedFactor += (groundedTarget - this.groundedFactor) * ease;
+    }
+    const blend = Math.min(1, Math.max(0, this.config.lookAheadBlend)) * this.groundedFactor;
+    this.lastBlend = blend;
     const targetX = pose.x + (lookAheadPoint.x - pose.x) * blend;
     const targetZ = pose.z + (lookAheadPoint.z - pose.z) * blend;
 
     // The vertical offset of the look target is bounded relative to the
     // character, so that a steep road grade tilts the view without throwing
     // the character out of frame.
-    const rawRise = pose.grounded
-      ? (lookAheadPoint.y - pose.y) * blend + settings.lookTargetHeightMetres
-      : this.config.airborneLookTargetHeightMetres;
+    // Eased between the two forms by the same factor, so the rise cannot step
+    // either. At factor 1 this is exactly the old grounded expression and at
+    // factor 0 exactly the old airborne constant.
+    const groundedRise = (lookAheadPoint.y - pose.y) * blend + settings.lookTargetHeightMetres;
+    const airborneRise = this.config.airborneLookTargetHeightMetres;
+    const rawRise = airborneRise + (groundedRise - airborneRise) * this.groundedFactor;
     const rise = Math.min(
       settings.lookTargetMaxRiseMetres,
       Math.max(settings.lookTargetMinRiseMetres, rawRise),

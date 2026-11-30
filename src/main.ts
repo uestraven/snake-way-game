@@ -182,6 +182,29 @@ export interface SnakeWayDebugBridge {
     readonly frame?: number | null;
     readonly runThresholdMetresPerSecond?: number;
     readonly runThresholdHysteresisMetresPerSecond?: number;
+    /**
+     * M1.4-C3 §14: force one animation state for inspection.
+     *
+     * The only way to see A07 at all -- §9 defers the accelerated-flight
+     * mechanic to M2, so no authoritative state selects it.
+     */
+    readonly state?:
+      | 'idle'
+      | 'walk'
+      | 'run'
+      | 'brake'
+      | 'ascend'
+      | 'descend'
+      | 'airborne'
+      | 'flight'
+      | 'flight-accelerated'
+      | null;
+    /** Swap the independent aura for the composited A07 atlas (§8). */
+    readonly compositedAura?: boolean;
+    /** Override the aura's own frame rate; null restores its metadata rate. */
+    readonly auraFramesPerSecond?: number | null;
+    readonly apexToleranceMetresPerSecond?: number;
+    readonly contactShadowAltitudeFadeMetres?: number;
   }): void;
   animation(): {
     readonly drawnState: string;
@@ -193,6 +216,20 @@ export interface SnakeWayDebugBridge {
     readonly paused: boolean;
     readonly atlasCount: number;
     readonly speedMetresPerSecond: number;
+    /** Whether the active sequence loops, from its metadata (§5). */
+    readonly loops: boolean;
+    /** A one-shot has reached and is holding its final frame (§5). */
+    readonly holdingFinalFrame: boolean;
+    readonly auraVisible: boolean;
+    readonly auraInstalled: boolean;
+    /** Must stay false: the ki field drawn twice (§8, §11). */
+    readonly drawsDuplicateAura: boolean;
+    readonly compositedAura: boolean;
+    readonly forcedState: string | null;
+    readonly verticalSpeedMetresPerSecond: number;
+    readonly altitudeMetres: number;
+    /** The active atlas, so the aura comparison can be told apart on sight. */
+    readonly atlasId: string;
   };
   setSpriteTuning(options: {
     readonly quadHeightScale?: number;
@@ -258,6 +295,56 @@ export interface SnakeWayDebugBridge {
    * Developer-only, never persisted, and it suspends saving.
    */
   setCameraResponse(preset: 'shipping' | 'speed-aware' | 'responsive' | 'responsive-30'): void;
+  /**
+   * M1.4-D1 §18 — road material inspection. Rendering-only.
+   *
+   * Changing a tile length changes the MESH UVs, which is the architecturally
+   * correct place: `longitudinalV` is `localStation / tileLengthMetres`, so
+   * the density lives in the geometry and no sampler repeat is applied on top.
+   */
+  setRoadMaterials(options: {
+    readonly surfaceTileLengthMetres?: number;
+    readonly sideTileLengthMetres?: number;
+    readonly sideHeightRepeats?: number | null;
+    readonly sideTextureFlipped?: boolean;
+    readonly surfaceTextureEnabled?: boolean;
+    readonly sideTextureEnabled?: boolean;
+    readonly sideWallTopShade?: number;
+    readonly sideWallBaseShade?: number;
+    readonly anisotropy?: number;
+  }): void;
+  /**
+   * §2: select one of the three lighting configurations for evaluation.
+   *
+   * `production` is what ships. `neutral` is white, for seeing an artwork's
+   * own colour. `balanced` keeps E02's cool blue-gray while retaining warm
+   * celestial illumination.
+   */
+  setLighting(name: 'production' | 'neutral' | 'balanced'): void;
+  roadMaterials(): {
+    readonly surfaceTileLengthMetres: number;
+    readonly sideTileLengthMetres: number;
+    readonly sideTextureFlipped: boolean;
+    readonly surfaceSource: string;
+    readonly sideSource: string;
+    readonly undersideSource: string;
+    readonly anisotropyRequested: number;
+    readonly anisotropySupported: number;
+    readonly anisotropyApplied: number;
+    /** Whether the tile lengths divide the chunk, so the seam rule holds. */
+    readonly surfaceDividesChunk: boolean;
+    readonly sideDividesChunk: boolean;
+    readonly chunkLengthMetres: number;
+    readonly lighting: string;
+  };
+  /** Camera aim diagnostics, for the jump-bounce investigation. */
+  cameraLook(): {
+    readonly pitchDegrees: number;
+    readonly lookAheadBlend: number;
+    readonly targetY: number;
+    readonly grounded: boolean;
+    readonly verticalSpeedMetresPerSecond: number;
+  };
   cameraTrial(): {
     readonly active: boolean;
     readonly measuredDepressionDegrees: number;
@@ -1270,6 +1357,65 @@ function boot(): void {
                 };
         applyConfig({ ...config, camera });
       },
+      setRoadMaterials: (options) => {
+        // Rendering-only: `visual.road` is read by src/rendering/ alone, and
+        // the structural test in visualIsolation.test.ts fails if core, world
+        // or player ever reads it.
+        const next = {
+          ...config,
+          visual: {
+            ...config.visual,
+            road: { ...config.visual.road, ...options },
+          },
+          graphics:
+            options.anisotropy === undefined
+              ? config.graphics
+              : { ...config.graphics, textureAnisotropy: options.anisotropy },
+        };
+        applyConfig(next);
+      },
+      setLighting: (name) => {
+        manager.suspendForDeveloperUse('lighting configuration inspection');
+        renderer.setLighting(name);
+      },
+      roadMaterials: () => {
+        const road = config.visual.road;
+        const chunk = config.route.chunkLengthMetres;
+        const divides = (tile: number): boolean => {
+          const repeats = chunk / tile;
+          return Math.abs(repeats - Math.round(repeats)) < 1e-9;
+        };
+        const sources = renderer.roadTextureSources;
+        const anisotropy = renderer.appliedRoadAnisotropy;
+        return {
+          surfaceTileLengthMetres: road.surfaceTileLengthMetres,
+          sideTileLengthMetres: road.sideTileLengthMetres,
+          sideTextureFlipped: road.sideTextureFlipped,
+          surfaceSource: sources.surface,
+          sideSource: sources.side,
+          undersideSource: sources.underside,
+          anisotropyRequested: anisotropy.requested,
+          anisotropySupported: anisotropy.supported,
+          anisotropyApplied: anisotropy.applied,
+          surfaceDividesChunk: divides(road.surfaceTileLengthMetres),
+          sideDividesChunk: divides(road.sideTileLengthMetres),
+          chunkLengthMetres: chunk,
+          lighting: renderer.lightingConfiguration,
+        };
+      },
+      cameraLook: () => {
+        const look = renderer.cameraController.lookDiagnostics;
+        const player = simulation.state.player;
+        return {
+          pitchDegrees: look.pitchDegrees,
+          lookAheadBlend: look.lookAheadBlend,
+          targetY: look.targetY,
+          grounded: player.grounded,
+          verticalSpeedMetresPerSecond: player.airborneCartesian
+            ? player.airVelocityY
+            : player.verticalSpeedMetresPerSecond,
+        };
+      },
       cameraTrial: () => {
         const settings = renderer.cameraSettings;
         return {
@@ -1362,12 +1508,28 @@ function boot(): void {
                     runThresholdHysteresisMetresPerSecond:
                       options.runThresholdHysteresisMetresPerSecond,
                   }),
+              ...(options.state === undefined ? {} : { forcedState: options.state }),
+              ...(options.compositedAura === undefined
+                ? {}
+                : { compositedAura: options.compositedAura }),
+              ...(options.auraFramesPerSecond === undefined
+                ? {}
+                : { auraFramesPerSecondOverride: options.auraFramesPerSecond }),
+              ...(options.apexToleranceMetresPerSecond === undefined
+                ? {}
+                : { apexToleranceMetresPerSecond: options.apexToleranceMetresPerSecond }),
+              ...(options.contactShadowAltitudeFadeMetres === undefined
+                ? {}
+                : {
+                    contactShadowAltitudeFadeMetres: options.contactShadowAltitudeFadeMetres,
+                  }),
             },
           },
         });
       },
       animation: () => {
         const sprite = renderer.characterSpriteDiagnostics;
+        const player = simulation.state.player;
         return {
           drawnState: sprite.drawnState,
           requestedState: sprite.requestedState,
@@ -1377,7 +1539,21 @@ function boot(): void {
           framesPerSecond: sprite.framesPerSecond,
           paused: sprite.paused,
           atlasCount: sprite.atlasCount,
-          speedMetresPerSecond: simulation.state.player.speedMetresPerSecond,
+          speedMetresPerSecond: player.speedMetresPerSecond,
+          loops: sprite.loops,
+          holdingFinalFrame: sprite.holdingFinalFrame,
+          auraVisible: sprite.auraVisible,
+          auraInstalled: sprite.auraInstalled,
+          drawsDuplicateAura: sprite.drawsDuplicateAura,
+          compositedAura: config.visual.characterSprite.compositedAura,
+          forcedState: config.visual.characterSprite.forcedState,
+          // The same expression the sprite and the collision probe use, so
+          // the readout cannot disagree with the state that was selected.
+          verticalSpeedMetresPerSecond: player.airborneCartesian
+            ? player.airVelocityY
+            : player.verticalSpeedMetresPerSecond,
+          altitudeMetres: player.heightMetres,
+          atlasId: renderer.activeCharacterAtlasId,
         };
       },
       setSpriteTuning: (options) => {

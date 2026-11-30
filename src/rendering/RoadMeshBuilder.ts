@@ -153,9 +153,63 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
 
   const surface = new Color(1, 1, 1);
   const rimColour = ratioTo(presentation.roadRimColour);
-  const edge = ratioTo(presentation.roadEdgeColour);
+  // `roadEdgeColour` no longer modulates anything: it used to drive the side
+  // wall, and the wall is now achromatic. It stays in the config because the
+  // ENVIRONMENT specification still names it, and removing a configured
+  // colour is a wider change than this milestone's §23 scope allows.
   const stripe = ratioTo(presentation.roadStripeColour);
-  const wallBase = edge.clone().multiplyScalar(0.55);
+
+  // ---- THE SIDE WALL'S MODULATION IS ACHROMATIC (M1.4-D1 §11) ------------
+  //
+  // It used to be `edge` -- a ratio of the warm road-detailing colour to the
+  // warm ivory surface colour -- and `edge * 0.55` at the base. That is a
+  // sensible modulation for a warm texture and a RECOLOURING of anything
+  // else, because the ratio carries hue: MEASURED channel spread 1.243, with
+  // blue multiplied 0.804x relative to red.
+  //
+  // E02 is blue-gray by explicit owner decision (§2, §29: "do not recolor the
+  // serpent scales"). Through the old modulation the delivered #9FAAB6
+  // rendered as #797D7E at the lip and #5B5E5F at the base -- warm
+  // desaturated grey, with the blue identity gone. The placeholder hid this
+  // completely, because its scale texture is GENERATED from that same warm
+  // colour, so the tint was invisible for as long as there was no artwork.
+  //
+  // So the wall keeps a vertical shade and loses the hue -- and it does NOT
+  // keep the old brightness either.
+  //
+  // A first attempt preserved the old value's luminance, on the reasoning
+  // that a hue fix should not also be a brightness change. MEASURED, that
+  // luminance is 0.512: it darkened the delivered #9EAAB6 to about #50575D
+  // before the scene lights touched it, and the wall rendered #4F4A4C. The
+  // old factor was never a property of the wall -- it was a darkening chosen
+  // to make a WARM PLACEHOLDER read as a shadowed side, and applying it to
+  // painted artwork is "baking additional lighting into the supplied
+  // artwork", which §11 forbids in those words.
+  //
+  // So the lip is unmodulated and the artwork renders at its own value.
+  // ---- EQUAL TEXEL DENSITY ON THE WALL (M1.4-D1 §3) ----------------------
+  //
+  // `verticalRepeat = wallHeight / physicalRepeat`, so one square texture
+  // tile covers the same number of metres up the wall as it does along the
+  // road, and the scales keep the proportions they were painted with.
+  //
+  // Derived from `thicknessMetres`, the thickness this chunk is ACTUALLY
+  // built with, rather than from a config constant: the rendered slab is
+  // `max(minimumThickness, roadThickness * scale, halfWidth * 0.18)`, so a
+  // wider stretch of road has a taller wall and needs a larger vertical
+  // repeat to keep its texels square.
+  //
+  // MEASURED before the change: 4 m along by 1.2 m up for one square tile is
+  // a 3.33x horizontal stretch, and the serpent scales rendered as broad flat
+  // arcs rather than scales.
+  const sideHeightRepeats =
+    uvConfig.sideHeightRepeats ??
+    Math.max(1e-4, thickness / Math.max(1e-6, uvConfig.sideTileLengthMetres));
+
+  const wallTopShade = presentation.sideWallTopShade;
+  const wallTop = new Color(wallTopShade, wallTopShade, wallTopShade);
+  const baseShade = wallTopShade * presentation.sideWallBaseShade;
+  const wallBase = new Color(baseShade, baseShade, baseShade);
 
   const bandContrast = presentation.roadBandContrast;
   const surfaceBanded = surface.clone().multiplyScalar(bandContrast);
@@ -286,32 +340,38 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
     // V runs 0 at the top to `sideHeightRepeats` at the bottom, so the scale
     // texture's shadowed band lands on the bottom of the slab where the light
     // does not reach, rather than on the lip the player is looking at.
-    const leftTop = pushVertex(cx - lx * hw, cy, cz - lz * hw, -lx, 0, -lz, edge, sideV, 0);
-    pushVertex(
+    // §9: the wall's V runs 0 at the lip and `sideHeightRepeats` at the base,
+    // or the reverse when the developer comparison is flipped. Flipping the V
+    // the MESH asks for, rather than the texture, is what keeps §9's "do not
+    // modify the source texture to compensate" true.
+    const wallTopV = uvConfig.sideTextureFlipped ? sideHeightRepeats : 0;
+    const wallBaseV = uvConfig.sideTextureFlipped ? 0 : sideHeightRepeats;
+    const leftTop = pushVertex(
       cx - lx * hw,
-      cy - thickness,
+      cy,
       cz - lz * hw,
       -lx,
       0,
       -lz,
-      wallBase,
+      wallTop,
       sideV,
-      uvConfig.sideHeightRepeats,
+      wallTopV,
     );
+    pushVertex(cx - lx * hw, cy - thickness, cz - lz * hw, -lx, 0, -lz, wallBase, sideV, wallBaseV);
     leftWallRows.push(leftTop);
 
-    const rightTop = pushVertex(cx + lx * hw, cy, cz + lz * hw, lx, 0, lz, edge, sideV, 0);
-    pushVertex(
+    const rightTop = pushVertex(
       cx + lx * hw,
-      cy - thickness,
+      cy,
       cz + lz * hw,
       lx,
       0,
       lz,
-      wallBase,
+      wallTop,
       sideV,
-      uvConfig.sideHeightRepeats,
+      wallTopV,
     );
+    pushVertex(cx + lx * hw, cy - thickness, cz + lz * hw, lx, 0, lz, wallBase, sideV, wallBaseV);
     rightWallRows.push(rightTop);
 
     // ---- underside ---------------------------------------------------------

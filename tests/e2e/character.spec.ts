@@ -36,15 +36,17 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
     const state = await visuals(page);
 
     expect(state.hasCharacterArtwork).toBe(true);
-    // TWO since M1.4-C2: A02's four idle views and A03's six-frame run cycle.
-    // This figure is the count of atlases the sprite holds, and it rises with
-    // each delivered package -- see ADR-0025.
-    expect(state.characterAtlasCount).toBe(2);
+    // SIX since M1.4-C3: A02 idle, A03 run, A04 ascent, A05 descent, A06
+    // flight and the composited A07. This figure is the count of atlases the
+    // sprite holds, and it rises with each delivered package (ADR-0025). The
+    // A07 aura is installed too but held outside this list, so it can never be
+    // resolved as a character atlas (ADR-0029).
+    expect(state.characterAtlasCount).toBe(6);
     // Still four, because DIRECTIONS come from A02. A03 supplies one.
     expect(state.characterDirectionCount).toBe(4);
-    // Two assets integrated, and the other eleven still honestly reported as
+    // Seven assets integrated, and the other nine still honestly reported as
     // missing or placeholder.
-    expect(state.assetStatus).toContain('2 integrated');
+    expect(state.assetStatus).toContain('7 integrated');
     expect(state.assetStatus).toContain('0 approved');
     expect(state.assetFailures).toBe(0);
     expect(state.assetStatus).not.toContain('REFUSED');
@@ -182,7 +184,7 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
     }
     // The artwork is still installed and still drawing after the origin moved.
     expect(afterRebase.visuals.hasCharacterArtwork).toBe(true);
-    expect(afterRebase.visuals.characterAtlasCount).toBe(2);
+    expect(afterRebase.visuals.characterAtlasCount).toBe(6);
     expect(settled.hasCharacterArtwork).toBe(true);
     // And the character is still on the road rather than left behind at the
     // old origin — which is what a rebase bug would look like.
@@ -204,13 +206,13 @@ test.describe('M1.4-C1 developer comparison and inspection (§4, §9)', () => {
       expect(inspection?.source).toBe(source);
       if (source === 'placeholder') {
         // The labelled developer atlas has two files and four idle directions.
-        expect(inspection?.atlasCount).toBe(2);
+        expect(inspection?.atlasCount).toBe(6);
         // And it does NOT bake a halo, so the comparison is honest about that
         // difference too.
         expect(inspection?.haloBaked).toBe(false);
       }
       if (source === 'production') {
-        expect(inspection?.atlasCount).toBe(2);
+        expect(inspection?.atlasCount).toBe(6);
         expect(inspection?.haloBaked).toBe(true);
         expect(inspection?.drawnBodyHeightMetres ?? 0).toBeCloseTo(1.75, 6);
       }

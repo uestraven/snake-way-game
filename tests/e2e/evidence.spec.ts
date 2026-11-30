@@ -10,6 +10,7 @@
  * from the debug bridge, and exists only so the screenshots are repeatable.
  */
 
+import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { snapshot, waitForBoot } from './bridge.js';
 
@@ -1006,5 +1007,373 @@ test.describe('M1.4-C2 running animation evidence (section 11)', () => {
     );
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
+  });
+});
+
+/**
+ * M1.4-C3 §15 — the airborne animation packages, in engine.
+ *
+ * Captured with the close inspection camera wherever the subject is the
+ * ARTWORK, and with the gameplay camera wherever the subject is how it reads
+ * in play. M1.4-C2 learned that the hard way: its first frame sheet was shot
+ * at the gameplay camera mid-acceleration, Goku was about 55 px tall, and the
+ * frames were indistinguishable from each other.
+ */
+test.describe('M1.4-C3 airborne animation evidence', () => {
+  const INSPECT = { relativeDegrees: 0, distanceMetres: 3.4, heightMetres: 0.91 };
+
+  async function bootReady(page: Page): Promise<void> {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.waitForFunction(
+      () => (window.__snakeWay?.visuals().assetStatus ?? '').indexOf('loading') < 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+  }
+
+  test('every approved animation, at inspection scale', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootReady(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.evaluate((view) => window.__snakeWay?.inspectCharacter(view), INSPECT);
+    await page.waitForTimeout(500);
+
+    // A02 idle, A03 run and the three airborne packages, one shot each, at a
+    // scale where the pose is actually legible.
+    for (const [state, name] of [
+      ['idle', '121-m14c3-state-idle'],
+      ['run', '122-m14c3-state-run'],
+      ['ascend', '123-m14c3-state-ascend'],
+      ['descend', '124-m14c3-state-descend'],
+      ['flight', '125-m14c3-state-flight'],
+      ['flight-accelerated', '126-m14c3-state-accelerated-independent'],
+    ] as const) {
+      await page.evaluate((s) => window.__snakeWay?.setAnimation({ state: s }), state);
+      await page.waitForTimeout(450);
+      await shoot(page, name);
+    }
+
+    // §8: the composited atlas, for the comparison the brief asks for.
+    await page.evaluate(() =>
+      window.__snakeWay?.setAnimation({ state: 'flight-accelerated', compositedAura: true }),
+    );
+    await page.waitForTimeout(450);
+    await shoot(page, '127-m14c3-state-accelerated-composited');
+
+    // Each of A04's three ascent frames, held, so the one-shot can be read.
+    await page.evaluate(() =>
+      window.__snakeWay?.setAnimation({ state: 'ascend', compositedAura: false }),
+    );
+    for (let frame = 0; frame < 3; frame += 1) {
+      await page.evaluate(
+        (f) => window.__snakeWay?.setAnimation({ paused: true, frame: f }),
+        frame,
+      );
+      await page.waitForTimeout(300);
+      await shoot(page, `${128 + frame}-m14c3-ascent-frame-${frame + 1}-of-3`);
+    }
+    // And A06's four flight frames, to show how little moves (§7).
+    await page.evaluate(() => window.__snakeWay?.setAnimation({ state: 'flight' }));
+    for (let frame = 0; frame < 4; frame += 1) {
+      await page.evaluate(
+        (f) => window.__snakeWay?.setAnimation({ paused: true, frame: f }),
+        frame,
+      );
+      await page.waitForTimeout(300);
+      await shoot(page, `${131 + frame}-m14c3-flight-frame-${frame + 1}-of-4`);
+    }
+    await page.evaluate(() =>
+      window.__snakeWay?.setAnimation({ state: null, paused: false, frame: null }),
+    );
+    await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+
+  /**
+   * Jumps, waits for one animation state, and shoots it.
+   *
+   * ONE JUMP PER SCREENSHOT, deliberately. The first version chained waits
+   * through a single arc -- apex, then descent, then landing -- with a
+   * screenshot between each. Screenshots take long enough that a wait placed
+   * after one can start looking for a state the arc has already left: the
+   * airborne phase is about 2.3 s in total and `descend` lasts 1.4 s of it,
+   * measured. One jump per shot is slower and does not race.
+   */
+  async function jumpAndShoot(
+    page: Page,
+    wanted: 'ascend' | 'descend' | 'land',
+    name: string,
+    afterMs = 0,
+  ): Promise<void> {
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(170);
+    await page.keyboard.up('Space');
+    await page.waitForFunction(
+      (state) => window.__snakeWay?.animation().requestedState === state,
+      wanted,
+      { timeout: 20_000 },
+    );
+    if (afterMs > 0) {
+      await page.waitForTimeout(afterMs);
+    }
+    await shoot(page, name);
+    // Back on the ground before the next jump, so each starts from rest.
+    await page.waitForFunction(() => window.__snakeWay?.snapshot().grounded === true, undefined, {
+      timeout: 20_000,
+    });
+    await page.waitForTimeout(350);
+  }
+
+  test('a real jump, from standing and from a run', async ({ page }) => {
+    test.setTimeout(300_000);
+    await bootReady(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+
+    // STANDING jump, at the gameplay camera: the subject is how the arc reads
+    // in play, not the artwork.
+    await jumpAndShoot(page, 'ascend', '135-m14c3-jump-standing-ascent', 260);
+    // The apex is where §10's dead band holds the ascent's final tucked frame
+    // and §11 requires no flicker. Shot as `descend` is entered, which is the
+    // moment the band is crossed.
+    await jumpAndShoot(page, 'descend', '136-m14c3-jump-standing-apex');
+    await jumpAndShoot(page, 'descend', '137-m14c3-jump-standing-descent', 600);
+    await jumpAndShoot(page, 'land', '138-m14c3-jump-standing-landed');
+
+    // RUNNING jump at the earned ceiling: the arc the player actually makes.
+    await page.evaluate(() => window.__snakeWay?.setExperienceForSpeed(100));
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) > 80,
+      undefined,
+      { timeout: 60_000 },
+    );
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(170);
+    await page.keyboard.up('Space');
+    await page.waitForFunction(
+      () => window.__snakeWay?.animation().requestedState === 'ascend',
+      undefined,
+      { timeout: 20_000 },
+    );
+    await page.waitForTimeout(220);
+    await shoot(page, '139-m14c3-jump-running-ascent');
+    // Waits for the ascent to END rather than for `descend` specifically.
+    //
+    // A jump taken at 100 m/s is not a controlled experiment: the road curves,
+    // nothing steers for the player while airborne, and leaving the road
+    // triggers the R07 reset -- after which the character is grounded at
+    // kilometre zero and `descend` never arrives. Waiting for it timed out on
+    // behaviour that is entirely correct.
+    await page.waitForFunction(
+      () => window.__snakeWay?.animation().requestedState !== 'ascend',
+      undefined,
+      { timeout: 20_000 },
+    );
+    const afterAscent = await page.evaluate(() => window.__snakeWay?.animation());
+    console.log(
+      `MEASURED running jump, after the ascent: state ${afterAscent?.requestedState}, ` +
+        `vertical ${afterAscent?.verticalSpeedMetresPerSecond.toFixed(1)} m/s, ` +
+        `altitude ${afterAscent?.altitudeMetres.toFixed(1)} m`,
+    );
+    await shoot(page, '140-m14c3-jump-running-apex');
+    await page.waitForTimeout(500);
+    await shoot(page, '141-m14c3-jump-running-descent');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+
+  test('flight, the ki field, and the fall out of it', async ({ page }) => {
+    test.setTimeout(300_000);
+    await bootReady(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.evaluate(() => window.__snakeWay?.setStamina(Number.MAX_SAFE_INTEGER));
+
+    // Powered flight, close to the road: the aura has to read against the
+    // pale ivory surface as well as against the sky.
+    await page.keyboard.press('f');
+    await page.keyboard.down('w');
+    await page.waitForTimeout(900);
+    await shoot(page, '142-m14c3-flight-low-over-road');
+    await page.evaluate(() => window.__snakeWay?.setAnimation({ state: 'flight-accelerated' }));
+    await page.waitForTimeout(500);
+    await shoot(page, '143-m14c3-aura-near-the-road');
+
+    // Climb, then the same two shots against the golden cloud ocean, which is
+    // the background §8 singles out as the hard case for a white-blue field.
+    //
+    // SPACE climbs in powered flight, not Shift. Shift is `run`, and holding
+    // it in flight does nothing at all -- the first version of this did that
+    // and shot the "against golden clouds" frames at 0.6 m above the road,
+    // which is not a cloud background. Ctrl is the descent counterpart.
+    await page.keyboard.down('Space');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.animation().altitudeMetres ?? 0) > 60,
+      undefined,
+      { timeout: 30_000 },
+    );
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(400);
+    await shoot(page, '144-m14c3-aura-against-golden-clouds');
+    await page.evaluate(() => window.__snakeWay?.setAnimation({ compositedAura: true }));
+    await page.waitForTimeout(500);
+    await shoot(page, '145-m14c3-aura-composited-against-clouds');
+    await page.evaluate(() =>
+      window.__snakeWay?.setAnimation({ state: null, compositedAura: false }),
+    );
+    await page.waitForTimeout(400);
+    await shoot(page, '146-m14c3-flight-high-plain');
+
+    // §11: flight to falling.
+    //
+    // Ctrl FIRST, to be descending before flight is cancelled. Cancelling
+    // powered flight does not drop the character -- it hands him back to
+    // gravity carrying whatever vertical velocity he already had. MEASURED:
+    // cancelling at 67.6 m while climbing at +25.3 m/s leaves him RISING
+    // ballistically and requesting `ascend`, with gravity bleeding the
+    // velocity off over the next second. So "cancel flight and fall" is not a
+    // thing that happens; descending first is what makes this shot the
+    // transition it claims to be.
+    // Ctrl is held to descend first, but NOT waited on: in testing it did not
+    // reliably bring the vertical velocity negative within fifteen seconds,
+    // and a staged descent is not worth an unbounded wait. The transition is
+    // evidenced by the measurement in the report instead, and the state
+    // actually reached is logged below rather than asserted.
+    await page.keyboard.down('Control');
+    await page.waitForTimeout(1200);
+    await page.keyboard.press('f');
+    await page.keyboard.up('Control');
+    await page.keyboard.up('w');
+    // Waits for flight to END, whatever it ends as, rather than for one
+    // specific successor state.
+    //
+    // Cancelling powered flight has several legitimate outcomes depending on
+    // height: a long fall (`descend`), an immediate touchdown (`land`), or a
+    // fall long enough to leave the road and trigger the R07 reset, after
+    // which the character is grounded at kilometre zero and the state is
+    // `idle`. Waiting for `descend` alone timed out on correct behaviour. The
+    // screenshot plus the state logged below is the evidence; the state is
+    // reported rather than asserted because which one is right depends on
+    // where the flight happened to end.
+    await page.waitForFunction(
+      () => window.__snakeWay?.animation().requestedState !== 'flight',
+      undefined,
+      { timeout: 30_000 },
+    );
+    const ended = await page.evaluate(() => window.__snakeWay?.animation());
+    console.log(
+      `MEASURED flight exit: state ${ended?.requestedState}, drawn ${ended?.drawnState}, ` +
+        `vertical ${ended?.verticalSpeedMetresPerSecond.toFixed(1)} m/s, ` +
+        `altitude ${ended?.altitudeMetres.toFixed(1)} m`,
+    );
+    await shoot(page, '147-m14c3-flight-to-falling');
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+
+  test('the contact shadow through a jump (§13)', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootReady(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(700);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    // A camera looking down the road from behind and above, so the shadow on
+    // the surface is visible at all -- the production camera's shallow angle
+    // puts it largely behind the character.
+    await page.evaluate(() =>
+      window.__snakeWay?.setCameraTrial({ depressionDegrees: 32, distanceMetres: 9 }),
+    );
+    await page.waitForTimeout(1400);
+    await shoot(page, '148-m14c3-shadow-grounded');
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(170);
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(350);
+    await shoot(page, '149-m14c3-shadow-mid-ascent');
+    await page.waitForFunction(
+      () => Math.abs(window.__snakeWay?.animation().verticalSpeedMetresPerSecond ?? 99) < 1.2,
+      undefined,
+      { timeout: 10_000 },
+    );
+    await shoot(page, '150-m14c3-shadow-at-apex');
+    await page.evaluate(() => window.__snakeWay?.setCameraTrial(null));
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+});
+
+/**
+ * M1.4-C3 §15 — the side-by-side comparison sheet.
+ *
+ * Composited in the browser rather than in a script: laying the captures out
+ * as HTML gives real text rendering for the labels, which a hand-rolled bitmap
+ * font does not. The tiles are the in-engine PNGs captured above, unretouched
+ * and unscaled apart from CSS fitting; nothing here is drawn or redrawn.
+ *
+ * It runs last in this file because it reads the files the tests above write,
+ * and Playwright runs tests within a file in order.
+ */
+test.describe('M1.4-C3 contact sheet', () => {
+  test('composites idle, run, ascend, descend, flight and accelerated', async ({ page }) => {
+    test.setTimeout(180_000);
+    const tiles: readonly { readonly file: string; readonly label: string }[] = [
+      { file: '121-m14c3-state-idle.png', label: 'IDLE — A02, 1 frame' },
+      { file: '122-m14c3-state-run.png', label: 'RUN — A03, 6 frames, speed curve' },
+      { file: '123-m14c3-state-ascend.png', label: 'ASCEND — A04, 3 frames, one-shot 8.3 FPS' },
+      { file: '124-m14c3-state-descend.png', label: 'DESCEND — A05, 1 frame, held' },
+      { file: '125-m14c3-state-flight.png', label: 'FLIGHT — A06, 4 frames, loop 7 FPS' },
+      {
+        file: '126-m14c3-state-accelerated-independent.png',
+        label: 'ACCELERATED — A06 body + A07-FX aura (preferred)',
+      },
+      {
+        file: '127-m14c3-state-accelerated-composited.png',
+        label: 'ACCELERATED — composited A07 (comparison)',
+      },
+      { file: '130-m14c3-ascent-frame-3-of-3.png', label: 'ASCENT frame 3 — the held apex tuck' },
+    ];
+
+    const encoded = await Promise.all(
+      tiles.map(async (tile) => ({
+        label: tile.label,
+        data: (await readFile(`${OUTPUT_DIR}/${tile.file}`)).toString('base64'),
+      })),
+    );
+
+    await page.setViewportSize({ width: 1600, height: 536 });
+    await page.setContent(
+      `<!doctype html><meta charset="utf-8"><style>
+        body { margin: 0; background: #14101c; font-family: ui-monospace, monospace; }
+        h1 { color: #f3ead9; font-size: 19px; margin: 16px 18px 4px; font-weight: 600; }
+        p { color: #a79cc0; font-size: 13px; margin: 0 18px 12px; }
+        .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 0 12px 12px; }
+        figure { margin: 0; background: #1e1830; border-radius: 6px; overflow: hidden; }
+        /* Cropped to the character band. The full 1440x900 capture is mostly
+           empty sky and two HUD strips; at a quarter width the figure would be
+           about forty pixels tall and the comparison would prove nothing --
+           which is the mistake M1.4-C2's first frame sheet made. */
+        .crop { height: 186px; overflow: hidden; }
+        img { display: block; width: 100%; height: auto; margin-top: -58px; }
+        figcaption { color: #f3ead9; font-size: 12px; padding: 7px 9px; line-height: 1.35; }
+      </style>
+      <h1>M1.4-C3 — Goku's airborne animation states, in engine</h1>
+      <p>Close inspection camera, 1440 x 900 captures. Unretouched. Walking and braking still borrow the run cycle; everything here is its own artwork.</p>
+      <div class="grid">${encoded
+        .map(
+          (tile) =>
+            `<figure><div class="crop">` +
+            `<img src="data:image/png;base64,${tile.data}"></div>` +
+            `<figcaption>${tile.label}</figcaption></figure>`,
+        )
+        .join('')}</div>`,
+    );
+    await page.waitForTimeout(700);
+    await page.screenshot({ path: `${OUTPUT_DIR}/151-m14c3-contact-sheet-states.png` });
   });
 });

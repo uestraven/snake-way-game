@@ -368,22 +368,22 @@ test.describe('M1.4-A character pipeline', () => {
     // The counts must come from a manifest that actually loaded. An earlier
     // version matched /missing|placeholder|manifest/, which a FAILED manifest
     // fetch also satisfies — its error message contains the word "manifest".
-    expect(state.assetStatus).toContain('13 declared');
-    expect(state.assetStatus).toContain('7 missing');
+    expect(state.assetStatus).toContain('16 declared');
+    expect(state.assetStatus).toContain('5 missing');
     expect(state.assetStatus).toContain('4 placeholder');
-    expect(state.assetStatus).toContain('2 integrated');
-    // Nothing is approved, and only the owner may change that. TWO packages
-    // are now integrated and unapproved, which is the state section 15
-    // describes and not a bookkeeping lapse.
-    expect(state.assetStatus).toContain('0 approved');
+    expect(state.assetStatus).toContain('7 integrated');
+    // SIX are approved now (A03-A07 plus the aura), which M1.4-C3 §1 records
+    // as the owner's explicit decision. A02 is deliberately NOT among them:
+    // §1 listed A03 onward and approval is the owner's alone to give.
+    expect(state.assetStatus).toContain('6 approved');
     expect(state.assetStatus).not.toContain('REFUSED');
-    // Zero GENUINE failures: seven assets do not exist and four are technical
+    // Zero GENUINE failures: five assets do not exist and four are technical
     // placeholders, and none of those is a failure. This assertion caught the
     // reverse -- a healthy build reporting ten refusals.
     expect(state.assetFailures).toBe(0);
-    // And both delivered assets are installed rather than merely counted.
+    // And every delivered atlas is installed rather than merely counted.
     expect(state.hasCharacterArtwork).toBe(true);
-    expect(state.characterAtlasCount).toBe(2);
+    expect(state.characterAtlasCount).toBe(6);
   });
 
   test('runs the production sprite path with the labelled sample atlas', async ({ page }) => {

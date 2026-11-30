@@ -87,7 +87,7 @@
         "characterHeightFraction": 0.8525
       },
       "integrationStatus": "integrated",
-      "approvalStatus": "awaiting-approval",
+      "approvalStatus": "approved",
       "purpose": "Art package A03, delivered and integrated. The rear-facing running cycle, six frames. The single most-seen artwork in the game: the player looks at this view for the whole journey. Preliminary technical integration only; artistic approval pending in-game evaluation.",
       "acceptanceCriteria": [
         "VERIFIED 1536x256 RGBA PNG with an embedded sRGB profile (iCCP).",
@@ -98,7 +98,7 @@
         "MEASURED feet bottom 237-241 px: the feet leave the ground during the cycle, which is the run and not a misalignment. The common ground reference is A02's, so contact frames land on the road and lifted frames sit up to 3.6 cm above it.",
         "MEASURED body height 212-215 px, mean 213.17, against A02's 218.25. Scaled by A02's reference so the character does not change size between standing and running.",
         "MEASURED head bob 7 px (5.6 cm), within the 4%-of-frame guidance.",
-        "PENDING the owner in-game visual approval of the cadence and the cycle."
+        "APPROVED artistically by the project owner after in-game playtesting (M1.4-C3 section 1). In-game integration approval of the wider character presentation remains pending."
       ],
       "haloBaked": true
     },
@@ -137,68 +137,202 @@
       ]
     },
     {
-      "id": "character-airborne",
-      "filename": "art/goku-airborne.png",
+      "id": "character-jump-ascent-rear",
+      "filename": "art/character-jump-ascent-rear.png",
       "kind": "sprite-atlas",
       "format": "png",
-      "widthPixels": 1024,
-      "heightPixels": 1024,
+      "widthPixels": 768,
+      "heightPixels": 256,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "Jump rise, apex and fall, plus the landing pose.",
+      "usage": "Jump ascent, rear-facing. Plays ONCE and holds the final tucked frame until the simulation's vertical velocity turns downward. Also the documented temporary fallback for descent, because A05 has not been delivered as an engine-ready sprite.",
       "tiling": "clamp",
       "animation": {
-        "frameCount": 4,
-        "cycleSeconds": 0.8,
-        "framesPerRow": 4,
-        "states": ["airborne", "land"],
-        "directionDegrees": [0, 180]
+        "frameCount": 3,
+        "framesPerRow": 3,
+        "cycleSeconds": 0.36,
+        "loops": false,
+        "framesPerSecond": 8.3,
+        "states": ["ascend"],
+        "directionDegrees": [0]
       },
       "anchor": {
         "feetU": 0.5,
-        "feetV": 0.94,
-        "characterHeightFraction": 0.72
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
       },
-      "integrationStatus": "missing",
-      "approvalStatus": "not-submitted",
-      "purpose": "Make jump height and landing legible, which the primitive placeholder currently does with a projected shadow alone.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "approved",
+      "purpose": "Art package A04, delivered and integrated in M1.4-C3. Three poses: upward extension, rising with bent knees, compact tuck at the apex. Artistic approval given by the project owner; in-game integration approval pending.",
       "acceptanceCriteria": [
-        "Rise, apex, fall and land as four distinct poses, not an interpolation.",
-        "The land pose settles to standing height so it cuts cleanly to idle.",
-        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
-      ]
+        "VERIFIED 768x256 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED three distinct 256x256 frames, left to right, by per-frame SHA-256.",
+        "VERIFIED no occupied pixel touches a frame edge; horizontal centres 123.0, 125.0, 125.0.",
+        "VERIFIED halo baked in; the engine draws none.",
+        "MEASURED hair-to-lowest 218, 200, 142 px against A02's 218.25. The launch frame matches A02 scale to within 0.25 px, which is the evidence the package was drawn at the right size; the reduction across frames is the tuck, not a scale change.",
+        "MEASURED lowest occupied row 243, 231, 179. The launch frame reaches 2 px BELOW A02's ground anchor at 241, which is correct for a foot still in contact at launch.",
+        "MEASURED the art agent's recommended belt pivot (128,109) is 132 px above A02's ground anchor at row 241, so 109+132=241 -- the belt recommendation and the shared feet anchor are the SAME convention, which is why no new pivot machinery was needed.",
+        "PENDING the owner in-game visual approval."
+      ],
+      "haloBaked": true
     },
     {
-      "id": "character-flight",
-      "filename": "art/goku-flight.png",
+      "id": "character-jump-descent-rear",
+      "filename": "art/character-jump-descent-rear.png",
       "kind": "sprite-atlas",
       "format": "png",
-      "widthPixels": 1024,
-      "heightPixels": 512,
+      "widthPixels": 256,
+      "heightPixels": 256,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "Powered flight, the M1.2 movement state.",
+      "usage": "The single controlled falling pose, held while descending under gravity with powered flight inactive. Delivered as an engine-ready sprite and integrated in M1.4-C3 after an initial delivery of source artwork only.",
       "tiling": "clamp",
       "animation": {
-        "frameCount": 4,
-        "cycleSeconds": 1.2,
-        "framesPerRow": 4,
-        "states": ["flight"],
-        "directionDegrees": [0, 180]
+        "frameCount": 1,
+        "framesPerRow": 1,
+        "cycleSeconds": 1,
+        "framesPerSecond": 1,
+        "states": ["descend"],
+        "directionDegrees": [0]
       },
       "anchor": {
         "feetU": 0.5,
-        "feetV": 0.94,
-        "characterHeightFraction": 0.72
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
       },
-      "integrationStatus": "missing",
-      "approvalStatus": "not-submitted",
-      "purpose": "Flight currently reuses the airborne pose. A distinct flight silhouette is how the player can tell at a glance that stamina is draining.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "approved",
+      "purpose": "Art package A05, delivered and integrated in M1.4-C3. Artistically approved by the project owner and simplified from three frames to one by human direction. The first delivery was 1254x1254 source artwork, which the engine could not load; the production sprite was then supplied. In-game integration approval pending.",
       "acceptanceCriteria": [
-        "A level flight pose, unmistakably different in silhouette from a jump.",
-        "Same feet anchor as every other atlas, even though the feet are not on the ground: the anchor is the character's reference point, not a contact point.",
-        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
-      ]
+        "VERIFIED 256x256 RGBA PNG with an embedded sRGB profile (iCCP), 29,547 bytes.",
+        "VERIFIED a single frame. Not interpolated and not padded to a cycle: the owner directed the simplification from three frames to one, and \u00a76 forbids inventing the others.",
+        "VERIFIED no occupied pixel touches a frame edge: 22 px clear above, 23 below, 50 each side.",
+        "VERIFIED horizontal centre 127.5, within 0.5 px of the frame centre.",
+        "VERIFIED halo baked in, with gold above the hair tip; the engine draws none.",
+        "VERIFIED no baked ground shadow; the engine draws its own contact shadow, which \u00a713 fades with altitude so it is faint while falling.",
+        "MEASURED body 199 px hair-tip to lowest foot, 91.2% of A02's 218.25. Inside the 195-215 px range the asset request specified. The reduction is the raised knee and the fall posture, not a scale change, and \u00a712 forbids normalising it away.",
+        "MEASURED occupied rows 22-232, columns 50-205. The feet are NOT at the grounded anchor row 241, which is correct: he is falling, and \u00a712 forbids forcing airborne feet to the ground.",
+        "MEASURED 10.2% of occupied pixels semi-transparent, down from 12.0% in the source. Some edge fringe remains; it is far less visible at 256 px than it was at 1254.",
+        "PENDING the owner in-game visual approval. This is the pose seen at the moment of failure (R07), so it is worth judging in play rather than as a still."
+      ],
+      "haloBaked": true
+    },
+    {
+      "id": "character-flight-rear",
+      "filename": "art/character-flight-rear.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 256,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Powered flight, looping. Also the body used underneath the A07 accelerated-flight aura, so the two states share one character atlas and cannot disagree about where Goku is.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "framesPerRow": 4,
+        "cycleSeconds": 0.571,
+        "loops": true,
+        "framesPerSecond": 7,
+        "states": ["flight"],
+        "directionDegrees": [0]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
+      },
+      "integrationStatus": "integrated",
+      "approvalStatus": "approved",
+      "purpose": "Art package A06, delivered and integrated in M1.4-C3. The project owner specifically rejected excessive body movement in flight, so this is a deliberately still loop: fixed torso, fixed limbs, subtle hair only. Artistic approval given; in-game approval pending.",
+      "acceptanceCriteria": [
+        "VERIFIED 1024x256 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED four distinct 256x256 frames by per-frame SHA-256.",
+        "VERIFIED the stillness the owner asked for, measured: all four frames share an identical occupied bounding box (rows 23-224, cols 70-184) and an identical hair-top row of 35. Only interior pixels differ, which is the hair.",
+        "VERIFIED halo baked in; the engine draws none.",
+        "MEASURED hair-to-lowest 190 px on every frame, 87% of A02's 218.25. This is the flight pose, not a scale change, and no frame is normalised.",
+        "PENDING the owner in-game visual approval."
+      ],
+      "haloBaked": true
+    },
+    {
+      "id": "character-flight-accelerated-rear",
+      "filename": "art/character-flight-accelerated-rear.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 256,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Accelerated flight, composited: the A06 body with the ki field already painted on. Retained as the comparison option and fallback that M1.4-C3 section 8 asks for. The engine prefers the independent aura.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "framesPerRow": 4,
+        "cycleSeconds": 0.4,
+        "loops": true,
+        "framesPerSecond": 10,
+        "states": ["flight-accelerated"],
+        "directionDegrees": [0]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
+      },
+      "integrationStatus": "integrated",
+      "approvalStatus": "approved",
+      "purpose": "Art package A07, composited variant. Delivered and integrated in M1.4-C3 as the fallback and visual comparison for the independent-aura approach. Not reachable in ordinary gameplay: no authoritative accelerated-flight state exists, and section 9 defers that mechanic to M2.",
+      "acceptanceCriteria": [
+        "VERIFIED 1024x256 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED four distinct 256x256 frames by per-frame SHA-256.",
+        "MEASURED its character region is the A06 body: sampling only where A06 is strongly opaque, 98% of pixels are within 16/255 and the mean channel delta is 2.8. The residual is the ki field tinting Goku's edges. This is the evidence that reusing A06 under the independent aura introduces no positional or scale shift.",
+        "MEASURED hair-top row 35 on every frame, identical to A06.",
+        "VERIFIED halo baked in; the engine draws none.",
+        "PENDING the owner in-game visual approval, and a decision between this and the independent aura.",
+        "VERIFIED marked variant 'composited', so it is skipped during state resolution unless the composited approach is explicitly selected. This is what keeps the two section 8 approaches mutually exclusive: without it the composite would win its own state and the independent aura would be drawn over an already-auraed Goku."
+      ],
+      "haloBaked": true,
+      "variant": "composited"
+    },
+    {
+      "id": "character-flight-accelerated-aura",
+      "filename": "art/character-flight-accelerated-aura.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 256,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "The accelerated-flight ki field alone, drawn BEHIND the A06 body on its own quad with its own timing. This is the preferred approach of M1.4-C3 section 8.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "framesPerRow": 4,
+        "cycleSeconds": 0.4,
+        "loops": true,
+        "framesPerSecond": 10,
+        "states": [],
+        "directionDegrees": [0]
+      },
+      "auraForState": "flight-accelerated",
+      "integrationStatus": "integrated",
+      "approvalStatus": "approved",
+      "purpose": "Art package A07-FX, delivered and integrated in M1.4-C3. The independent ki field, which the brief prefers because it allows separate timing and avoids a second composited character.",
+      "acceptanceCriteria": [
+        "VERIFIED 1024x256 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED four distinct 256x256 frames by per-frame SHA-256.",
+        "VERIFIED it contains NO character: zero pixels match Goku's orange gi, against 5,950 in the composited A07 frame 0. This is what makes it safe to draw over A06 without producing two Gokus.",
+        "VERIFIED it declares no animation state of its own, so it can never be selected as a character atlas.",
+        "VERIFIED it declares the same anchor as A06 (0.5, 0.943359, 0.8525), so the aura quad is built to identical dimensions and cannot drift from the body it sits behind.",
+        "MEASURED its occupied extent equals the composite's on every frame, because the ki field encloses the character silhouette.",
+        "PENDING the owner in-game visual approval against bright golden clouds."
+      ],
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
+      }
     },
     {
       "id": "character-brake",
@@ -241,17 +375,21 @@
       "heightPixels": 1024,
       "colourSpace": "srgb",
       "transparency": false,
-      "usage": "Tiled across the road's walking surface. One repeat is 8 m along the road and the full road width across.",
+      "usage": "The navigable top surface of Snake Way. Mapped by physical route arc length: V = localStation / surfaceTileLengthMetres, so the mesh UVs already carry the repeat and texture.repeat stays (1,1).",
       "tiling": "repeat-both",
-      "integrationStatus": "technical-placeholder",
-      "approvalStatus": "not-submitted",
-      "purpose": "The pale ivory Snake Way surface. The engine currently generates a flat ivory with imperceptible grain; this replaces it with painted stone.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
+      "purpose": "Environment package E01, delivered and integrated in M1.4-D1. Warm ivory staggered brick, hand-painted weathering. Replaces the procedural technical placeholder. In-game approval pending; the 8 m repeat is provisional.",
       "acceptanceCriteria": [
-        "Seamless in BOTH axes: the top edge must meet the bottom and the left the right.",
-        "Pale ivory overall. The road must still read as near-white against a lavender sky at 3 km.",
-        "No lane markings, no centre line, no directional features: the engine draws the centre stripe and the edge rims as geometry, and a painted stripe would double them.",
-        "No strong repeating landmark. One repeat is 8 m and the player will see 125,000 of them.",
-        "Variation concentrated at high frequency; large-scale blotches become visible tiling at distance."
+        "VERIFIED 1024x1024 8-bit RGB PNG with an embedded sRGB profile (iCCP), 1,013,234 bytes.",
+        "VERIFIED power-of-two in both dimensions, which RepeatWrapping needs for mipmaps.",
+        "VERIFIED no alpha channel (colour type 2), as declared.",
+        "VERIFIED seamless: opposing edges are pixel-IDENTICAL, max channel delta 0 on both axes. The delivery's zero-difference claim is exactly true.",
+        "MEASURED average colour #EDDAB4 against the declared #EEDAB5 -- within one unit per channel.",
+        "MEASURED 128.0 texels per metre at the 8 m default repeat (1024 / 8), as declared.",
+        "VERIFIED 8 m divides the 2000 m chunk exactly, 250 repeats, so V returns to an integer at every chunk boundary and the surface is continuous across them.",
+        "PENDING the owner's choice of physical repeat. 4, 5, 8 and 10 m are offered as developer comparisons; the brief also asked for 6 and 12 m, which do NOT divide the chunk and seam.",
+        "PENDING the owner in-game visual approval."
       ]
     },
     {
@@ -263,16 +401,23 @@
       "heightPixels": 512,
       "colourSpace": "srgb",
       "transparency": false,
-      "usage": "Tiled along both side walls of the road slab. One repeat is 4 m along the road and the full slab height.",
+      "usage": "The exterior side walls of Snake Way, both sides. U is longitudinal (localStation / sideTileLengthMetres); V runs 0 at the road lip to sideHeightRepeats at the base of the slab. Never applied to the top surface or the underside.",
       "tiling": "repeat-both",
-      "integrationStatus": "technical-placeholder",
-      "approvalStatus": "not-submitted",
-      "purpose": "Snake Way is a serpent. The side walls are where that reads, and they are what the player sees across a gap or during a fall.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
+      "purpose": "Environment package E02, delivered and integrated in M1.4-D1. Broad overlapping BLUE-GRAY serpent scales. The cool palette is an explicit project owner decision and supersedes the earlier warm golden-beige specification. In-game approval pending; the 4 m repeat is provisional.",
       "acceptanceCriteria": [
-        "Seamless horizontally; vertically the top edge is the road's lip and the bottom is in shadow, so the two edges differ by design.",
-        "Overlapping scales in rows offset by half a scale. At 4 m per repeat and roughly 1 m per scale, four scales across one repeat.",
-        "Darker toward the bottom. The lip must stay the lightest part, because the lip is the edge the player has to see.",
-        "No eyes, no face, no seams implying a joint: this is the body, mid-serpent."
+        "VERIFIED 512x512 8-bit RGB PNG with an embedded sRGB profile (iCCP), 342,733 bytes.",
+        "VERIFIED power-of-two in both dimensions.",
+        "VERIFIED no alpha channel (colour type 2), as declared.",
+        "VERIFIED seamless: opposing edges are pixel-IDENTICAL, max channel delta 0 on both axes.",
+        "MEASURED average colour #9EAAB6 against the declared #9FAAB6 -- within one unit per channel. This is the owner's blue-gray direction and must not be recoloured.",
+        "MEASURED 128.0 texels per metre at the 4 m default repeat (512 / 4), as declared.",
+        "VERIFIED 4 m divides the 2000 m chunk exactly, 500 repeats.",
+        "VERIFIED scale tips point toward the raster bottom as declared, and the engine's decode orientation plus the wall V convention put them pointing DOWN the wall in world space.",
+        "FIXED on integration: the side wall's vertex-colour modulation was a hue ratio derived from the WARM road palette (channel spread 1.243, blue multiplied 0.804x against red), which rendered this artwork as #797D7E warm grey instead of #9FAAB6. Now achromatic, so the wall still shades top to bottom without recolouring the delivery.",
+        "PENDING the owner's choice of physical repeat. 2, 2.5, 4 and 5 m are offered; the brief also asked for 3 and 6 m, which do NOT divide the chunk and seam.",
+        "PENDING the owner in-game visual approval."
       ]
     },
     {

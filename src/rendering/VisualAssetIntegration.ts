@@ -35,13 +35,26 @@ export const SKY_BAND_ASSET = 'sky-horizon-band';
  * fallback chain across whatever is present, and listing the specific atlases
  * before the general ones means a delivered brake pose wins over the run pose
  * it would otherwise fall back to.
+ *
+ * THIS LIST MUST NAME EVERY CHARACTER ATLAS IN THE MANIFEST. It is explicit
+ * rather than derived so the priority order is visible, and that made it a
+ * silent single point of failure: in M1.4-C3 all four delivered airborne
+ * atlases loaded correctly, validated correctly, and were never installed,
+ * because nothing here had been told they existed. The engine reported a
+ * clean, healthy, two-atlas build.
+ *
+ * `visualFoundation.test.ts` now asserts this list against the manifest, so a
+ * future delivery cannot be dropped the same way.
  */
 export const CHARACTER_ATLAS_ASSETS: readonly string[] = [
   'character-idle-directions',
   'character-run-rear',
   'character-run-directions',
-  'character-airborne',
-  'character-flight',
+  'character-jump-ascent-rear',
+  'character-jump-descent-rear',
+  'character-flight-rear',
+  'character-flight-accelerated-rear',
+  'character-flight-accelerated-aura',
   'character-brake',
 ];
 
@@ -132,6 +145,18 @@ export async function integrateVisualAssets(
       directionDegrees: animation.directionDegrees,
       framesPerRow: animation.framesPerRow,
       frameCount: animation.frameCount,
+      // M1.4-C3 §4: metadata-driven animation definitions. The loop mode, the
+      // delivered rate, the aura binding and the composited-variant marker
+      // are all properties of the DELIVERY, so they travel with the file
+      // rather than being decided in code. Spread conditionally so an atlas
+      // that declares none of them is byte-for-byte the shape it was before
+      // this milestone.
+      ...(animation.loops === undefined ? {} : { loops: animation.loops }),
+      ...(animation.framesPerSecond === undefined
+        ? {}
+        : { framesPerSecond: animation.framesPerSecond }),
+      ...(asset.auraForState === undefined ? {} : { auraForState: asset.auraForState }),
+      ...(asset.variant === undefined ? {} : { variant: asset.variant }),
       anchor,
       haloBaked: asset.haloBaked === true,
     });

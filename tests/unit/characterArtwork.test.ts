@@ -363,12 +363,15 @@ describe('rendering the A02 atlas (§4, §6, §8, §12)', () => {
           grounded: true,
           flying: false,
           braking: false,
+          verticalSpeedMetresPerSecond: 0,
+          flightAccelerated: false,
           secondsSinceLanding: 10,
           walkSpeedMetresPerSecond: 8,
         },
         deltaSeconds: 1 / 60,
         camera,
         contactShadow: null,
+        altitudeMetres: 0,
       });
       expect(sprite.lastDiagnostics.directionIndex).toBe(row.index);
       // Row 0 is the TOP of the image, so its V offset is the highest band.

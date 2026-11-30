@@ -96,6 +96,17 @@ const FORBIDDEN = [
   // fails on a clean build. The bridge is an object literal, so its own key
   // is followed by a colon and `setAnimationLoop` never is.
   'setAnimation:',
+  // M1.4-C3 developer-only airborne animation preview.
+  'dev-anim-',
+  'follow movement',
+  'composited A07',
+  'Ki field:',
+  // Camera aim diagnostics, added for the jump-snap investigation.
+  'cameraLook:',
+  // M1.4-D1 developer-only road material inspection.
+  'setRoadMaterials:',
+  'setLighting:',
+  'lighting configuration inspection',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */
