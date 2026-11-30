@@ -28,7 +28,6 @@ import {
   ClampToEdgeWrapping,
   LinearFilter,
   LinearSRGBColorSpace,
-  NearestFilter,
   RepeatWrapping,
   SRGBColorSpace,
   Texture,
@@ -82,7 +81,27 @@ export const browserImageDecoder: ImageDecoder = async (url: string) => {
     throw new Error(`HTTP ${response.status}`);
   }
   const blob = await response.blob();
-  const bitmap = await createImageBitmap(blob);
+  // `imageOrientation: 'flipY'` is NOT optional (D-34).
+  //
+  // Three.js expects texture data in bottom-up order and normally arranges it
+  // with `texture.flipY`, which works for an HTMLImageElement or a canvas. It
+  // does NOT work for an ImageBitmap: the flag is ignored for that source
+  // type, so a bitmap decoded in natural top-down order uploads vertically
+  // mirrored.
+  //
+  // The consequences were not subtle and were not symmetrical, which is why
+  // this is worth a comment rather than a one-liner: the delivered Goku
+  // rendered UPSIDE DOWN, and because the atlas rows are selected by a V
+  // offset, the four directional rows were mirrored too -- row 0 would have
+  // sampled the front view and row 3 the rear. The developer placeholder
+  // looked perfect throughout, because it is a CanvasTexture and `flipY`
+  // applies to canvases.
+  //
+  // Flipping at decode rather than setting `texture.flipY = false` keeps ONE
+  // orientation convention across both paths, so the atlas UV arithmetic in
+  // `CharacterSprite` is the same for a delivered file and for the
+  // procedural placeholder.
+  const bitmap = await createImageBitmap(blob, { imageOrientation: 'flipY' });
   return { width: bitmap.width, height: bitmap.height, source: bitmap };
 };
 
@@ -224,12 +243,17 @@ export class AssetLoader {
     // neighbouring frames into each other at distance. Tiling environment
     // textures need mipmaps for exactly the opposite reason.
     const isAtlas = asset.kind === 'sprite-atlas';
+    // Mipmaps off for an atlas: coarse levels average across frame
+    // boundaries, so a distant sprite bleeds the neighbouring direction's
+    // artwork into its own.
     texture.generateMipmaps = !isAtlas;
     texture.minFilter = LinearFilter;
-    // Nearest magnification for an atlas: hand-drawn cel artwork magnified
-    // bilinearly loses the crisp ink line that makes it read as anime, and
-    // bleeds the neighbouring frame in across the frame boundary.
-    texture.magFilter = isAtlas ? NearestFilter : LinearFilter;
+    // Linear here, for every kind. The LOADER does not get to decide a style
+    // question: `CharacterSprite` sets magnification from
+    // `visual.characterSprite.pixelated`, and M1.4-A had the loader forcing
+    // nearest regardless, so the config knob did nothing for the one asset
+    // type it existed for.
+    texture.magFilter = LinearFilter;
     texture.needsUpdate = true;
 
     return {

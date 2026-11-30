@@ -583,3 +583,149 @@ test.describe('M1.4-A visual evidence (section 18)', () => {
     await shoot(page, '59-m14a-hud-hidden');
   });
 });
+
+test.describe('M1.4-C1 character evidence (section 10)', () => {
+  /** Boots and waits for the A02 atlas to be loaded and installed. */
+  async function bootWithGoku(page: Page): Promise<void> {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.waitForFunction(
+      () => (window.__snakeWay?.visuals().assetStatus ?? '').indexOf('loading') < 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+  }
+
+  /**
+   * Frames the character at the artwork's own camera depression.
+   *
+   * The A02 specification asks for frames drawn at 15° looking down, so a
+   * close inspection shot uses the same angle: height / distance = tan 15°.
+   * The gameplay camera is far steeper (6.5 m up at 8 m back, about 39°),
+   * which is a finding in its own right and is recorded in the report rather
+   * than fixed by moving the production camera (§6 forbids that).
+   */
+  async function inspectAt(page: Page, degrees: number, distance = 3.4): Promise<void> {
+    await page.evaluate(
+      ([relativeDegrees, distanceMetres]) => {
+        window.__snakeWay?.inspectCharacter({
+          relativeDegrees: relativeDegrees ?? 0,
+          distanceMetres: distanceMetres ?? 3.4,
+          heightMetres: (distanceMetres ?? 3.4) * Math.tan((15 * Math.PI) / 180),
+        });
+      },
+      [degrees, distance],
+    );
+    await page.waitForTimeout(400);
+  }
+
+  test('captures Goku on the road, and the four directional views', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootWithGoku(page);
+
+    // 60. Standing on a straight section, from the ordinary gameplay camera.
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(900);
+    await shoot(page, '60-m14c1-goku-straightaway-gameplay-camera');
+
+    // 61. Scale against the road: the same shot with the HUD out of the way,
+    //     so the 1.75 m character can be judged against the 11 m road.
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.waitForTimeout(300);
+    await shoot(page, '61-m14c1-goku-scale-against-road-width');
+
+    // 62-65. The four supplied directions, at the artwork's own depression
+    //        angle. These need the inspection camera: the production camera
+    //        sits behind the character's heading, so the front view is
+    //        unreachable in ordinary play.
+    await inspectAt(page, 0);
+    await shoot(page, '62-m14c1-view-rear-0deg');
+    await inspectAt(page, 45);
+    await shoot(page, '63-m14c1-view-rear-left-45deg');
+    await inspectAt(page, -45);
+    await shoot(page, '64-m14c1-view-rear-right-45deg');
+    await inspectAt(page, 180);
+    await shoot(page, '65-m14c1-view-front-180deg');
+
+    // 66. A close-up for inspecting alpha edges and costume detail.
+    await inspectAt(page, 0, 1.6);
+    await shoot(page, '66-m14c1-closeup-alpha-and-costume');
+
+    // 67. The worst angle the four-view package can be asked for: 112.5°,
+    //     which is 67.5° from the nearest view it has. This is what the
+    //     stepping costs, photographed rather than described.
+    await inspectAt(page, 112.5, 3.4);
+    await shoot(page, '67-m14c1-worst-case-direction-error');
+    await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+
+  test('captures Goku across the route and the graphics presets', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootWithGoku(page);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+
+    // 68. A winding road.
+    await page.evaluate(() => window.__snakeWay?.goToLocation('serpentine'));
+    await page.waitForTimeout(900);
+    await shoot(page, '68-m14c1-goku-winding-road');
+
+    // 69. Rolling hills.
+    await page.evaluate(() => window.__snakeWay?.goToLocation('rolling'));
+    await page.waitForTimeout(900);
+    await shoot(page, '69-m14c1-goku-rolling-hills');
+
+    // 70. Inside the cloud layer — the road dips 25 m below the cloud top
+    //     here, which is the only way to be inside it.
+    await page.evaluate(() => window.__snakeWay?.goToLocation('cloud'));
+    await page.waitForTimeout(1100);
+    await shoot(page, '70-m14c1-goku-inside-cloud-layer');
+
+    // 71-73. The three graphics presets, same place, same framing.
+    await page.evaluate(() => window.__snakeWay?.goToLocation('ridge'));
+    await page.waitForTimeout(900);
+    for (const preset of ['low', 'medium', 'high'] as const) {
+      await page.evaluate((name) => window.__snakeWay?.setGraphicsPreset(name), preset);
+      await page.waitForTimeout(1200);
+      await shoot(
+        page,
+        `7${preset === 'low' ? '1' : preset === 'medium' ? '2' : '3'}-m14c1-preset-${preset}`,
+      );
+    }
+    await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('medium'));
+
+    // 74. With the ordinary gameplay HUD.
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+    await page.waitForTimeout(400);
+    await shoot(page, '74-m14c1-goku-with-gameplay-hud');
+
+    // 75. And with it hidden.
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.waitForTimeout(400);
+    await shoot(page, '75-m14c1-goku-hud-hidden');
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+
+  test('captures the production artwork beside the previous placeholder', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootWithGoku(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(900);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+
+    // 76-78. The same camera, the same place, three character sources: §9's
+    //        comparison between the delivered artwork and what came before it.
+    for (const source of ['production', 'placeholder', 'primitive'] as const) {
+      await page.evaluate(async (name) => {
+        await window.__snakeWay?.setCharacterSource(name);
+      }, source);
+      await page.waitForTimeout(500);
+      const index = source === 'production' ? '76' : source === 'placeholder' ? '77' : '78';
+      await shoot(page, `${index}-m14c1-comparison-${source}`);
+    }
+    await page.evaluate(async () => {
+      await window.__snakeWay?.setCharacterSource('production');
+    });
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+  });
+});

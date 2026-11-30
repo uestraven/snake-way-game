@@ -101,6 +101,16 @@ export interface AssetRequirement {
   readonly tiling: TilingMode;
   readonly animation?: AnimationMetadata;
   readonly anchor?: AnchorMetadata;
+  /**
+   * The artwork already contains the character's halo.
+   *
+   * Recorded per asset because it is a property of the delivered file, and
+   * because getting it wrong draws two halos. The A02 package bakes it in, so
+   * the engine must not add one (M1.4-C1 §4). `CharacterSprite` refuses to
+   * build an engine halo for an atlas that declares this, whatever the
+   * effects config says.
+   */
+  readonly haloBaked?: boolean;
   readonly integrationStatus: IntegrationStatus;
   readonly approvalStatus: ApprovalStatus;
   /** Why the asset exists, for the art agent. */

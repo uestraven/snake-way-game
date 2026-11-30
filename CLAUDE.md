@@ -67,6 +67,7 @@ not silently change the design to make the code easier.
 | M1        | Procedural Snake Way                 | development complete, human validation pending |
 |           | M1.1–M1.3 refinements, persistence   | development complete, human validation pending |
 |           | M1.4-A visual foundation             | development complete, human validation pending |
+|           | M1.4-C1 static Goku artwork (A02)    | development complete, human validation pending |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |

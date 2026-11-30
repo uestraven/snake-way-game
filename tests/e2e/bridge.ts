@@ -103,8 +103,11 @@ export interface VisualSnapshot {
   hasCharacterArtwork: boolean;
   characterAtlasCount: number;
   characterDirectionCount: number;
+  characterDirectionIndex: number;
   characterDirectionErrorDegrees: number;
+  characterDirectionCoarse: boolean;
   characterDrawnState: string;
+  characterRequestedState: string;
   characterStateSubstituted: boolean;
   characterCyclesPerSecond: number;
   assetStatus: string;
@@ -141,8 +144,39 @@ declare global {
       setRoadTestPattern: (enabled: boolean) => void;
       setHudVisible: (visible: boolean) => void;
       installSampleAtlas: () => Promise<void>;
+      setCharacterSource: (source: 'production' | 'placeholder' | 'primitive') => Promise<void>;
+      inspectCharacter: (
+        options: {
+          relativeDegrees: number;
+          distanceMetres?: number;
+          heightMetres?: number;
+        } | null,
+      ) => void;
+      goToLocation: (id: string) => Promise<boolean>;
+      characterInspection: () => {
+        source: string;
+        inspecting: boolean;
+        haloBaked: boolean;
+        drawsDuplicateHalo: boolean;
+        quadHeightMetres: number | null;
+        drawnBodyHeightMetres: number | null;
+        atlasCount: number;
+      };
+      setSpriteTuning: (options: {
+        quadHeightScale?: number;
+        verticalOffsetMetres?: number;
+        contactShadowScale?: number;
+        contactShadowOpacity?: number;
+        pixelated?: boolean;
+        alphaTest?: number;
+      }) => void;
       /** The live simulation. Used only to reach developer navigation. */
       simulation: { devJumpToStation: (stationMetres: number) => void };
+      /** The live config, for asserting that visuals cannot change physics. */
+      getConfig: () => {
+        character: { heightMetres: number; radiusMetres: number };
+        route: { roadWidthMetres: number };
+      };
     };
   }
 }

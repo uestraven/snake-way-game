@@ -58,6 +58,12 @@ export class CameraController {
   readonly camera: PerspectiveCamera;
   private config: CameraConfig;
   private lastSettings: CameraSettings;
+  /** Developer-only orbit framing; null is the production camera. */
+  private inspection: {
+    readonly bearingRadians: number;
+    readonly distanceMetres?: number;
+    readonly heightMetres?: number;
+  } | null = null;
   private readonly smoothedPosition = new Vector3();
   private readonly smoothedTarget = new Vector3();
   private initialised = false;
@@ -195,6 +201,38 @@ export class CameraController {
    * @param lookAheadPoint  centreline point ahead of the player, anchor-local
    * @param speedMetresPerSecond  current speed; drives the speed-aware mode
    */
+  /**
+   * Developer-only inspection framing (M1.4-C1 §9).
+   *
+   * The production camera sits rigidly behind the character's heading, so the
+   * relative angle between heading and camera is ~0 in ordinary play and the
+   * front view is UNREACHABLE: turning the character turns the camera with it.
+   * That is correct for playing the game and useless for inspecting four
+   * directional views, so inspection orbits the camera to a chosen bearing
+   * while the character's heading stays put.
+   *
+   * Null restores the production camera exactly. §6 forbids altering the
+   * production camera to accommodate an artistic issue, and this does not: it
+   * is a separate mode, reached only from the developer bridge, and it leaves
+   * every production camera value untouched.
+   *
+   * Positioning is unsmoothed while inspecting, so a screenshot is
+   * reproducible rather than dependent on when it was taken.
+   */
+  setInspection(
+    inspection: {
+      readonly bearingRadians: number;
+      readonly distanceMetres?: number;
+      readonly heightMetres?: number;
+    } | null,
+  ): void {
+    this.inspection = inspection;
+  }
+
+  get inspecting(): boolean {
+    return this.inspection !== null;
+  }
+
   update(
     pose: RenderPose,
     lookAheadPoint: Vector3Like,
@@ -203,6 +241,34 @@ export class CameraController {
   ): void {
     const settings = this.settingsForSpeed(speedMetresPerSecond);
     this.lastSettings = settings;
+
+    const inspection = this.inspection;
+    if (inspection !== null) {
+      if (
+        this.camera.fov !== settings.fieldOfViewDegrees ||
+        this.camera.far !== settings.farPlaneMetres
+      ) {
+        this.camera.fov = settings.fieldOfViewDegrees;
+        this.camera.far = settings.farPlaneMetres;
+        this.camera.updateProjectionMatrix();
+      }
+      const distance = inspection.distanceMetres ?? settings.followDistanceMetres;
+      const height = inspection.heightMetres ?? settings.followHeightMetres;
+      // Behind the chosen BEARING rather than behind the character's heading.
+      const bearing = inspection.bearingRadians;
+      this.smoothedPosition.set(
+        pose.x - Math.cos(bearing) * distance,
+        pose.y + height,
+        pose.z + Math.sin(bearing) * distance,
+      );
+      // Aim at the character's middle, not at the road ahead: this mode exists
+      // to look at the character.
+      this.smoothedTarget.set(pose.x, pose.y + this.config.lookTargetHeightMetres, pose.z);
+      this.initialised = true;
+      this.camera.position.copy(this.smoothedPosition);
+      this.camera.lookAt(this.smoothedTarget);
+      return;
+    }
 
     if (
       this.camera.fov !== settings.fieldOfViewDegrees ||

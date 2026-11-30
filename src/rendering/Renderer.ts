@@ -65,6 +65,9 @@ import {
   createUvTestPatternTexture,
 } from './TexturePatterns.js';
 
+/** What the character is drawn from (M1.4-C1 §4, §9). */
+export type CharacterSource = 'production' | 'placeholder' | 'primitive';
+
 interface ChunkVisual {
   readonly group: Group;
   readonly road: Mesh;
@@ -132,6 +135,11 @@ export class Renderer {
   private showCentreline = false;
   private showCollision = false;
   private assetLoader: AssetLoader | null = null;
+  private productionAtlases: readonly CharacterAtlas[] = [];
+  private developerAtlases: readonly CharacterAtlas[] = [];
+  /** What `characterSprite` currently holds, so a switch rebuilds only once. */
+  private installedAtlases: readonly CharacterAtlas[] = [];
+  private characterSource: CharacterSource = 'production';
   /** Seconds since the character last became grounded, for the landing pose. */
   private secondsSinceLanding = Number.POSITIVE_INFINITY;
   private wasGrounded = true;
@@ -303,11 +311,78 @@ export class Renderer {
    * neither.
    */
   setCharacterAtlases(atlases: readonly CharacterAtlas[]): void {
-    this.characterSprite.setAtlases(atlases);
-    this.characterSprite.setVisible(atlases.length > 0);
+    this.productionAtlases = atlases;
+    this.applyCharacterSource();
+  }
+
+  /**
+   * Switches what the character is drawn from (M1.4-C1 §4, §9).
+   *
+   * `production` is the delivered artwork; `placeholder` is the labelled
+   * developer atlas, installed through the same production code path;
+   * `primitive` is M0's capsule and cone. §4 requires the placeholder to be
+   * retained as a comparison option rather than deleted, and the only way to
+   * judge whether real artwork is an improvement is to put the two side by
+   * side at the same camera.
+   *
+   * Switching source changes nothing but what is drawn: the character's
+   * position, collision capsule and physical dimensions are read from
+   * `character.heightMetres` and the simulation, neither of which this
+   * touches.
+   */
+  setCharacterSource(source: CharacterSource): void {
+    this.characterSource = source;
+    this.applyCharacterSource();
+  }
+
+  get characterSourceName(): CharacterSource {
+    return this.characterSource;
+  }
+
+  /** Installs the developer placeholder atlas, for the `placeholder` source. */
+  setDeveloperCharacterAtlases(atlases: readonly CharacterAtlas[]): void {
+    this.developerAtlases = atlases;
+    this.applyCharacterSource();
+  }
+
+  private applyCharacterSource(): void {
+    const wanted =
+      this.characterSource === 'placeholder' ? this.developerAtlases : this.productionAtlases;
+    // Only rebuild when the set actually changes: `setAtlases` disposes and
+    // recreates geometry, and this is reachable from a per-frame config apply.
+    if (wanted !== this.installedAtlases) {
+      this.characterSprite.setAtlases(wanted);
+      this.installedAtlases = wanted;
+    }
+    const useSprite = this.characterSource !== 'primitive' && wanted.length > 0;
+    this.characterSprite.setVisible(useSprite);
     const usingSprite = this.characterSprite.visible;
     this.player.root.visible = !usingSprite;
     this.player.groundShadow.visible = !usingSprite;
+  }
+
+  /**
+   * Whether the engine is drawing a halo on top of the artwork's own.
+   *
+   * Must be false whenever an atlas bakes one in (§4). There is no engine halo
+   * implementation at all today, so this is false by construction; it is
+   * exposed so a test can assert it and so adding one later cannot silently
+   * double up.
+   */
+  get drawsDuplicateHalo(): boolean {
+    return this.characterSprite.haloIsBaked && this.characterSprite.drawsEngineHalo;
+  }
+
+  get characterHaloIsBaked(): boolean {
+    return this.characterSprite.haloIsBaked;
+  }
+
+  /** The drawn size of the installed character artwork, or null if none. */
+  get characterQuadMetrics(): {
+    readonly quadHeightMetres: number;
+    readonly bodyHeightMetres: number;
+  } | null {
+    return this.characterSprite.quadMetrics;
   }
 
   get characterSpriteDiagnostics(): CharacterSpriteDiagnostics {
@@ -450,6 +525,14 @@ export class Renderer {
         config.graphics.cloudTexturePixels,
       );
       this.scene.add(this.clouds.root);
+    }
+
+    if (previous.visual.characterSprite !== config.visual.characterSprite) {
+      // Rebuilds the quads, the sampler and the contact shadow from the new
+      // values. The installed atlases are kept, so this is a visual rebuild
+      // and not a reload.
+      this.characterSprite.setConfig(config.visual.characterSprite);
+      this.applyCharacterSource();
     }
 
     this.sky.applyConfig(config.visual.sky);

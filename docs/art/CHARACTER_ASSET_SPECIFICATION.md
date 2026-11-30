@@ -3,8 +3,23 @@
 **Milestone:** M1.4-A §11
 **For:** the art agent (ChatGPT)
 **From:** Claude Code (engineering agent)
-**Status:** specification complete; **no artwork requested beyond the first
-package below.** Nothing has been delivered, integrated or approved.
+**Status:** A02 **delivered and integrated**, awaiting the owner's visual
+approval. A03 is specified below and **not requested** until that approval.
+
+**Amended after A02 (M1.4-C1).** Three things the first delivery taught, now
+requirements rather than assumptions:
+
+1. **State the body height explicitly, excluding the halo.** A02 was asked for
+   "character height 0.72 of frame" and delivered 228 occupied pixels of which
+   the halo is ~9. The engine now measures feet-to-hair-tip separately
+   (218.25 px, 0.8525 of the frame) because the two are different numbers and
+   only one of them is the character. Every future atlas must declare both.
+2. **Bake the halo, consistently.** The engine draws no halo of its own, so an
+   atlas without one would put a haloless Goku next to a haloed one.
+3. **The camera's line of sight to the character is 35°, not the 15° this
+   document asked for**, and a vertical billboard at that angle is
+   foreshortened by 18%. Measured, not estimated. See the note below; the
+   discrepancy is mine, not the art agent's.
 
 This is the exact technical contract for Goku's sprite artwork. Everything in
 it is enforced by the engine: a file that disagrees with this document is
@@ -17,11 +32,20 @@ recolour, pad or repaint artwork to make it fit (§16, R13).
 
 §11 limits the first request to three items, and this is the whole request:
 
-| # | Asset id | What it is |
-| --- | --- | --- |
-| 1 | `character-master-reference` | One master reference sheet. Never loaded by the engine. |
-| 2 | `character-idle-directions` | Four static directional views, standing. |
-| 3 | `character-run-rear` | One running animation, seen from behind. |
+| # | Asset id | What it is | Status |
+| --- | --- | --- | --- |
+| 1 | `character-master-reference` | One master reference sheet. Never loaded by the engine. | delivered with A02 |
+| 2 | `character-idle-directions` | Four static directional views, standing. | **delivered, integrated, awaiting approval** |
+| 3 | `character-run-rear` | One running animation, seen from behind. | **not requested yet** |
+
+**A note on how many directions are worth drawing.** M1.4-C1 measured how far
+the angle between Goku's heading and the camera actually departs from the rear
+view during play: **19.9° on the ground, 9.6° in flight, never once crossing
+the 22.5° boundary at which a different view is selected.** The production
+camera follows the character's heading, so the rear view is drawn essentially
+always and the front view cannot be reached by playing at all. Additional
+*directions* therefore buy very little; additional *animation* on the rear view
+buys everything. That is why A03 is one rear-facing cycle.
 
 **Please do not draw anything else yet.** The manifest lists four further
 atlases (`character-run-directions`, `character-airborne`,
@@ -46,7 +70,37 @@ items alone (see §6 below).
 | Alpha | **hard edge** | The engine cuts at alpha 0.5. A soft 20-pixel feather will be clipped to a hard edge anyway, and will look chewed. |
 | Baked shadow | **none** | The engine draws a separate contact shadow on the road. |
 | Format | PNG, 8-bit RGBA, sRGB | |
-| Camera depression | **15° looking down** | Matches the game camera. Frames drawn at eye level will look like the character is leaning back. |
+| Camera depression | **see the note below** | This originally said 15°, which does NOT match the game camera. |
+
+### The camera angle, measured rather than assumed
+
+This specification asked A02 for frames drawn at a **15°** depression. The
+gameplay camera's geometry, computed from its configuration and then checked
+against a screenshot:
+
+| | |
+| --- | --- |
+| Camera position, above the character | **39.1°** |
+| **Line of sight to the character's mid-height** | **35.1°** |
+| View axis depression (it aims at a look-ahead point, which flattens it) | 17.3° |
+| Vertical foreshortening of a vertical billboard at 35.1° | **cos = 0.818** |
+
+So two separate things follow, and they are easy to conflate:
+
+1. **The drawn perspective is for a shallower view than the scene has.** Goku
+   is drawn as though seen from 15° above and the scene is seen from 35°.
+2. **He is foreshortened by 18%**, because Y-axis billboarding keeps the quad
+   vertical while the camera looks down at it. Measured on screenshot 61: he is
+   **133 px** tall on a 900 px viewport where an unforeshortened object of his
+   world height at that distance would be **155 px**.
+
+Neither is resolved here, because resolving them is the owner's call between:
+change the production camera (a gameplay decision), raise `quadHeightScale` to
+about 1.2 to cancel the foreshortening (a one-line visual change), draw future
+artwork at the steeper angle (which would then not match A02), or accept it.
+
+**A03 should not be drawn until that is decided**, because a run cycle drawn at
+the wrong angle is eight frames of rework rather than one.
 
 **The feet anchor is the single most important number here.** Get it wrong and
 the character hovers above the road or sinks into it — a defect subtle enough

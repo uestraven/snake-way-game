@@ -817,20 +817,95 @@ export interface VisualEffectsConfig {
 
 /** Character sprite pipeline (sections 10 and 12). */
 export interface CharacterSpriteConfig {
-  /** Height of the sprite quad as a multiple of the character's physical height. */
+  /**
+   * Drawn body height as a multiple of the character's PHYSICAL height.
+   *
+   * 1.0 means the artwork's body is rendered exactly 1.75 m tall — the same
+   * height the collision capsule uses. M1.4-A shipped 1.25, which drew a
+   * 2.19 m character over a 1.75 m body for no stated reason; with real
+   * artwork to look at there is no reason to keep the discrepancy.
+   *
+   * This multiplies the drawn body only. It cannot affect collision, which
+   * reads `character.heightMetres` and never sees this value (M1.4-C1 §6:
+   * "these controls must not affect gameplay physics").
+   */
   readonly quadHeightScale: number;
+  /**
+   * Vertical offset applied to the sprite, metres. Positive lifts it.
+   *
+   * Zero by default and exposed for inspection (§6). A billboard standing on
+   * a sloped road can have its feet clipped by the surface it is standing on,
+   * and a centimetre or two of lift is the usual remedy. It moves the DRAWING
+   * only; the contact shadow stays on the surface.
+   */
+  readonly verticalOffsetMetres: number;
   readonly landingHoldSeconds: number;
   readonly idleSpeedMetresPerSecond: number;
   readonly walkCyclesPerSecond: number;
   readonly runCyclesPerSecond: number;
   readonly maximumCyclesPerSecond: number;
   readonly idleCyclesPerSecond: number;
-  /** Nearest-neighbour filtering, which suits hand-drawn cel artwork. */
+  /**
+   * Nearest-neighbour magnification instead of linear.
+   *
+   * False for the A02 artwork. MEASURED, because the first estimate was wrong:
+   * at the gameplay camera Goku's body is 133 px tall on a 900 px viewport, so
+   * the 256-pixel frame maps to about 156 px — the sprite is MINIFIED to
+   * roughly 0.6x, not drawn near 1:1 as first assumed. (A vertical billboard
+   * is also foreshortened 18% by a camera looking down at 35°, which is part
+   * of why.)
+   *
+   * Minification is exactly where nearest-neighbour aliases worst: it picks
+   * one source texel per screen pixel and drops the rest, so a moving sprite
+   * shimmers. Linear averages them. For a game whose camera is almost always
+   * moving and whose sprite is almost always minified, linear is the right
+   * default; nearest is available for close inspection.
+   */
   readonly pixelated: boolean;
   /**
+   * Alpha below which a fragment is discarded rather than blended.
+   *
+   * Deliberately TINY. A high alpha test (M1.4-A used 0.5) throws away the
+   * anti-aliased edge the art agent preserved, leaving hard jaggies on every
+   * silhouette — which §8 asks to be evaluated. 0.02 discards only fragments
+   * that are effectively invisible, so the soft edge survives.
+   */
+  readonly alphaTest: number;
+  /**
+   * Draw order for the character, relative to the transparent cloud sheets
+   * (which use 10 and up).
+   *
+   * Above them, deliberately. The sprite does not write depth, so a cloud
+   * sheet drawn after it would paint over it even when the sheet is further
+   * away. Drawing the character last is wrong only if the character is
+   * genuinely behind a sheet, which does not happen in ordinary play — the
+   * sheets are at and below the cloud surface and the character is on the
+   * road. The limitation is recorded rather than hidden.
+   */
+  readonly renderOrder: number;
+  /**
+   * Multiplies the contact shadow's radius, which is `radiusMetres * 1.6`.
+   *
+   * 0.625 makes the shadow radius exactly the character's COLLISION radius
+   * (0.35 m), which is the only principled size available: it is the
+   * character's actual footprint. M1.4-A's 1.0 drew a 1.12 m disc under a
+   * 1.75 m character — as wide as he is tall — which was unnoticeable under a
+   * primitive placeholder and obvious under artwork.
+   */
+  readonly contactShadowScale: number;
+  /**
+   * Contact shadow opacity.
+   *
+   * Lower than M1.4-A's 0.4: a hard-edged flat disc at 0.4 reads as a painted
+   * hole in a pale ivory road. This is a provisional value for the owner to
+   * judge, and a soft-edged shadow is an art request rather than a tuning
+   * change.
+   */
+  readonly contactShadowOpacity: number;
+  /**
    * Direction error, degrees, above which the HUD reports the sprite set as
-   * too coarse. With the four-view sample the worst case is 45°, and saying so
-   * is more useful than hiding it.
+   * too coarse. With the four-view A02 package the worst case is 67.5°, and
+   * saying so is more useful than hiding it.
    */
   readonly directionErrorWarningDegrees: number;
 }
@@ -977,7 +1052,9 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     haloEnabled: false,
   },
   characterSprite: {
-    quadHeightScale: 1.25,
+    // 1.0: the drawn body is the physical body. See the interface comment.
+    quadHeightScale: 1,
+    verticalOffsetMetres: 0,
     landingHoldSeconds: 0.18,
     idleSpeedMetresPerSecond: 0.1,
     walkCyclesPerSecond: 1.8,
@@ -987,6 +1064,10 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     maximumCyclesPerSecond: 4,
     idleCyclesPerSecond: 0.5,
     pixelated: false,
+    alphaTest: 0.02,
+    renderOrder: 20,
+    contactShadowScale: 0.625,
+    contactShadowOpacity: 0.3,
     directionErrorWarningDegrees: 24,
   },
   roadTestPattern: false,

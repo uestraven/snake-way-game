@@ -25,14 +25,14 @@
     },
     {
       "id": "character-idle-directions",
-      "filename": "art/goku-idle-directions.png",
+      "filename": "art/character-idle-directions.png",
       "kind": "sprite-atlas",
       "format": "png",
       "widthPixels": 256,
       "heightPixels": 1024,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "Standing pose, selected by the angle between the character's heading and the camera.",
+      "usage": "Standing pose, selected by the angle between the character heading and the camera. Used for EVERY movement state in M1.4-C1, because the package contains idle poses only -- movement animation is intentionally incomplete until A03.",
       "tiling": "clamp",
       "animation": {
         "frameCount": 1,
@@ -43,20 +43,25 @@
       },
       "anchor": {
         "feetU": 0.5,
-        "feetV": 0.94,
-        "characterHeightFraction": 0.72
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
       },
-      "integrationStatus": "missing",
-      "approvalStatus": "not-submitted",
-      "purpose": "The four static directional views of the first requested package. Proves the direction-selection pipeline with real artwork and shows the owner how coarse four views look before sixteen are commissioned.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
+      "purpose": "Art package A02, delivered and integrated. The four static directional views of the first requested package. Proves the direction-selection pipeline with real artwork and shows the owner how coarse four views look before sixteen are commissioned. Preliminary artistic approval given; human in-game approval pending.",
       "acceptanceCriteria": [
-        "Exactly four frames, stacked vertically, each 256x256, in the row order 0 degrees, +45, -45, 180.",
-        "0 degrees is the character seen from BEHIND; positive angles turn the character to its own LEFT.",
-        "Feet at (0.5, 0.94) of each frame; character occupies 0.72 of the frame height.",
-        "2 px of fully transparent margin inside every frame edge; no gutters between frames.",
-        "Drawn at a camera depression angle of 15 degrees, looking slightly down.",
-        "Transparent background, hard alpha edge, no drop shadow baked in."
-      ]
+        "VERIFIED 256x1024 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED four 256x256 cells, row order 0 degrees, +45, -45, 180.",
+        "VERIFIED 228 occupied pixels of height in every frame, top y=14, bottom y=241.",
+        "VERIFIED horizontal centres within 0.5 px of x=128.",
+        "VERIFIED no occupied pixels at any cell edge: 14 px of clear padding top and bottom, 85 px at the sides.",
+        "VERIFIED halo is baked into the artwork; the engine draws no second halo.",
+        "VERIFIED no baked ground shadow; the engine draws a separate contact shadow.",
+        "MEASURED body height excluding the halo, soles to hair tip: 218, 219, 218, 218 px, mean 218.25 (0.8525 of the frame), used as the scale basis. The 228 px occupied figure includes the halo, which section 6 forbids counting as body.",
+        "MEASURED direction mapping: the face sits 4.9 px screen-left in row 2 and 6.8 px screen-right in row 3, which matches the engine frame convention where +45 degrees turns the character to its own left.",
+        "PENDING the owner in-game visual approval."
+      ],
+      "haloBaked": true
     },
     {
       "id": "character-run-rear",
@@ -89,7 +94,8 @@
         "A full stride cycle: two footfalls, not one.",
         "Feet anchor identical to character-idle-directions, so the two atlases are interchangeable without the character changing height.",
         "Vertical bob kept under 4% of frame height; a larger bob reads as limping at speed.",
-        "2 px of fully transparent margin inside every frame edge; no gutters between frames."
+        "2 px of fully transparent margin inside every frame edge; no gutters between frames.",
+        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {
@@ -120,7 +126,8 @@
       "purpose": "The full-coverage run cycle. NOT requested yet: section 11 forbids commissioning hundreds of frames before the sample is integrated and approved.",
       "acceptanceCriteria": [
         "Eight directions at 45-degree spacing, in the declared row order.",
-        "Every direction loops seamlessly and all eight share one stride phase, so the direction can change mid-cycle without the feet jumping."
+        "Every direction loops seamlessly and all eight share one stride phase, so the direction can change mid-cycle without the feet jumping.",
+        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {
@@ -151,7 +158,8 @@
       "purpose": "Make jump height and landing legible, which the primitive placeholder currently does with a projected shadow alone.",
       "acceptanceCriteria": [
         "Rise, apex, fall and land as four distinct poses, not an interpolation.",
-        "The land pose settles to standing height so it cuts cleanly to idle."
+        "The land pose settles to standing height so it cuts cleanly to idle.",
+        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {
@@ -182,7 +190,8 @@
       "purpose": "Flight currently reuses the airborne pose. A distinct flight silhouette is how the player can tell at a glance that stamina is draining.",
       "acceptanceCriteria": [
         "A level flight pose, unmistakably different in silhouette from a jump.",
-        "Same feet anchor as every other atlas, even though the feet are not on the ground: the anchor is the character's reference point, not a contact point."
+        "Same feet anchor as every other atlas, even though the feet are not on the ground: the anchor is the character's reference point, not a contact point.",
+        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {
@@ -213,7 +222,8 @@
       "purpose": "The owner's M1.2 feedback was that deceleration was hard to judge. A braced, leaning-back pose is the visual half of that answer.",
       "acceptanceCriteria": [
         "Weight visibly back, heels leading. Readable as deceleration in a single frame.",
-        "Loops without a snap, since braking can last several seconds from 300 m/s."
+        "Loops without a snap, since braking can last several seconds from 300 m/s.",
+        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {

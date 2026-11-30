@@ -74,6 +74,12 @@ const FORBIDDEN = [
   'placeholder:run-rear',
   'placeholder:idle-directions',
   'the sample atlas requires a canvas',
+  // M1.4-C1: the character inspection locations and camera are developer-only.
+  'INSPECTION_LOCATIONS',
+  'Nearby serpentine formation',
+  'Cloud-covered road',
+  'inspection jump to',
+  'character inspection camera',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */

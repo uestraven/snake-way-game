@@ -341,7 +341,7 @@ test.describe('M1.4-A graphics presets', () => {
 });
 
 test.describe('M1.4-A character pipeline', () => {
-  test('starts with the placeholder and no production artwork', async ({ page }) => {
+  test('reports the asset pipeline honestly, with nothing approved', async ({ page }) => {
     await page.goto('/');
     await waitForBoot(page);
     await page.waitForFunction(
@@ -350,26 +350,33 @@ test.describe('M1.4-A character pipeline', () => {
       { timeout: 20_000 },
     );
     const state = await visuals(page);
-    // Section 15: nothing silently substitutes for missing artwork. No atlas
-    // has been delivered, so the sprite must report exactly that.
-    expect(state.hasCharacterArtwork).toBe(false);
-    expect(state.characterAtlasCount).toBe(0);
-    // The manifest must have actually LOADED, and must say the artwork is
-    // missing rather than claiming anything is integrated.
+
+    // THIS TEST'S PREMISE CHANGED IN M1.4-C1, deliberately.
     //
-    // The first version of this assertion matched /missing|placeholder|manifest/,
-    // which a FAILED manifest fetch also satisfies -- its message contains the
-    // word "manifest". Asserting the declared count instead means the test can
-    // only pass if the file was fetched, parsed and validated.
+    // It used to assert that NO production artwork existed, which was true
+    // when M1.4-A wrote it and is no longer: art package A02 delivered Goku's
+    // four standing views. The assertion was correct and its premise expired,
+    // so what it checks has been updated rather than the test deleted — its
+    // real subject is section 15's rule that the pipeline reports what it has
+    // honestly, and that rule has not changed.
+    //
+    // The counts must come from a manifest that actually loaded. An earlier
+    // version matched /missing|placeholder|manifest/, which a FAILED manifest
+    // fetch also satisfies — its error message contains the word "manifest".
     expect(state.assetStatus).toContain('13 declared');
-    expect(state.assetStatus).toContain('9 missing');
+    expect(state.assetStatus).toContain('8 missing');
     expect(state.assetStatus).toContain('4 placeholder');
-    expect(state.assetStatus).toContain('0 integrated');
+    expect(state.assetStatus).toContain('1 integrated');
+    // Nothing is approved, and only the owner may change that.
+    expect(state.assetStatus).toContain('0 approved');
     expect(state.assetStatus).not.toContain('REFUSED');
-    // Zero GENUINE failures: nine assets do not exist and four are technical
+    // Zero GENUINE failures: eight assets do not exist and four are technical
     // placeholders, and none of those is a failure. This assertion caught the
     // reverse -- a healthy build reporting ten refusals.
     expect(state.assetFailures).toBe(0);
+    // And the one delivered asset is installed rather than merely counted.
+    expect(state.hasCharacterArtwork).toBe(true);
+    expect(state.characterAtlasCount).toBe(1);
   });
 
   test('runs the production sprite path with the labelled sample atlas', async ({ page }) => {

@@ -103,8 +103,11 @@ export interface SnakeWayDebugBridge {
     readonly hasCharacterArtwork: boolean;
     readonly characterAtlasCount: number;
     readonly characterDirectionCount: number;
+    readonly characterDirectionIndex: number;
     readonly characterDirectionErrorDegrees: number;
+    readonly characterDirectionCoarse: boolean;
     readonly characterDrawnState: string;
+    readonly characterRequestedState: string;
     readonly characterStateSubstituted: boolean;
     readonly characterCyclesPerSecond: number;
     readonly assetStatus: string;
@@ -125,6 +128,43 @@ export interface SnakeWayDebugBridge {
   setGraphicsPreset(preset: GraphicsPresetName): void;
   setRoadTestPattern(enabled: boolean): void;
   setHudVisible(visible: boolean): void;
+  /**
+   * M1.4-C1 character inspection. All developer-only, all rendering-only.
+   *
+   * `setCharacterSource` switches between the delivered artwork, the labelled
+   * developer placeholder and M0's primitive, so the three can be compared at
+   * the same camera (§4, §9). `inspectCharacter` orbits the camera to present
+   * a chosen relative view, because the production camera sits behind the
+   * character's heading and cannot show the front at all. `goToLocation`
+   * jumps to one of the six measured route locations.
+   *
+   * Every one of these is a developer operation and suspends saving.
+   */
+  setCharacterSource(source: 'production' | 'placeholder' | 'primitive'): Promise<void>;
+  inspectCharacter(
+    options: {
+      readonly relativeDegrees: number;
+      readonly distanceMetres?: number;
+      readonly heightMetres?: number;
+    } | null,
+  ): void;
+  goToLocation(id: string): Promise<boolean>;
+  characterInspection(): {
+    readonly source: string;
+    readonly inspecting: boolean;
+    readonly haloBaked: boolean;
+    readonly drawsDuplicateHalo: boolean;
+    readonly quadHeightMetres: number | null;
+    readonly drawnBodyHeightMetres: number | null;
+    readonly atlasCount: number;
+  };
+  setSpriteTuning(options: {
+    readonly quadHeightScale?: number;
+    readonly verticalOffsetMetres?: number;
+    readonly contactShadowScale?: number;
+    readonly pixelated?: boolean;
+    readonly alphaTest?: number;
+  }): void;
   /**
    * Installs the labelled placeholder atlases through the PRODUCTION path.
    *
@@ -1029,8 +1069,11 @@ function boot(): void {
           hasCharacterArtwork: renderer.hasCharacterArtwork,
           characterAtlasCount: sprite.atlasCount,
           characterDirectionCount: sprite.directionCount,
+          characterDirectionIndex: sprite.directionIndex,
           characterDirectionErrorDegrees: sprite.directionErrorDegrees,
+          characterDirectionCoarse: sprite.directionCoarse,
           characterDrawnState: sprite.drawnState,
+          characterRequestedState: sprite.requestedState,
           characterStateSubstituted: sprite.stateSubstituted,
           characterCyclesPerSecond: sprite.cyclesPerSecond,
           assetStatus,
@@ -1053,6 +1096,74 @@ function boot(): void {
         });
       },
       setHudVisible: (visible: boolean) => hud.setVisible(visible),
+      setCharacterSource: async (source) => {
+        if (source === 'placeholder') {
+          const { buildSampleAtlases } = await import('./devtools/SampleAtlas.js');
+          renderer.setDeveloperCharacterAtlases(
+            buildSampleAtlases(config.visual.characterSprite.pixelated),
+          );
+        }
+        renderer.setCharacterSource(source);
+      },
+      inspectCharacter: (options) => {
+        if (options === null) {
+          renderer.cameraController.setInspection(null);
+          return;
+        }
+        // A developer camera move, so it reports itself: the session stops
+        // saving, exactly as a teleport does.
+        manager.suspendForDeveloperUse('character inspection camera');
+        const relative = (options.relativeDegrees * Math.PI) / 180;
+        // relative = characterYaw - cameraBearing, so presenting a view means
+        // placing the camera at (yaw - relative). Derived in
+        // `CharacterInspection.yawForView`'s comment.
+        const bearing = simulation.currentPose.yawRadians - relative;
+        renderer.cameraController.setInspection({
+          bearingRadians: bearing,
+          ...(options.distanceMetres === undefined
+            ? {}
+            : { distanceMetres: options.distanceMetres }),
+          ...(options.heightMetres === undefined ? {} : { heightMetres: options.heightMetres }),
+        });
+      },
+      goToLocation: async (id: string) => {
+        // Dynamically imported: the location table is developer-only and must
+        // not reach a production bundle.
+        const { INSPECTION_LOCATIONS } = await import('./devtools/CharacterInspection.js');
+        const location = INSPECTION_LOCATIONS.find((candidate) => candidate.id === id);
+        if (location === undefined) {
+          return false;
+        }
+        manager.suspendForDeveloperUse(`inspection jump to ${id}`);
+        simulation.devJumpToStation(location.stationMetres);
+        return true;
+      },
+      characterInspection: () => {
+        // Read from what was BUILT rather than recomputed from config, so this
+        // cannot disagree with the geometry on screen.
+        const metrics = renderer.characterQuadMetrics;
+        return {
+          source: renderer.characterSourceName,
+          inspecting: renderer.cameraController.inspecting,
+          haloBaked: renderer.characterHaloIsBaked,
+          drawsDuplicateHalo: renderer.drawsDuplicateHalo,
+          quadHeightMetres: metrics?.quadHeightMetres ?? null,
+          drawnBodyHeightMetres: metrics?.bodyHeightMetres ?? null,
+          atlasCount: renderer.characterSpriteDiagnostics.atlasCount,
+        };
+      },
+      setSpriteTuning: (options) => {
+        // Visual only. `CharacterSpriteConfig` is read by `src/rendering/`
+        // alone, and the structural test in `visualIsolation.test.ts` fails if
+        // anything in core, world or player ever reads it.
+        applyConfig({
+          ...config,
+          visual: {
+            ...config.visual,
+            characterSprite: { ...config.visual.characterSprite, ...options },
+          },
+        });
+      },
       installSampleAtlas: async () => {
         const { buildSampleAtlases } = await import('./devtools/SampleAtlas.js');
         renderer.setCharacterAtlases(buildSampleAtlases(config.visual.characterSprite.pixelated));

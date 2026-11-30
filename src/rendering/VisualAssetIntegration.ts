@@ -133,6 +133,7 @@ export async function integrateVisualAssets(
       framesPerRow: animation.framesPerRow,
       frameCount: animation.frameCount,
       anchor,
+      haloBaked: asset.haloBaked === true,
     });
   }
   // Only install when something was actually found. Integration's job is to

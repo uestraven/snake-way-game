@@ -49,6 +49,7 @@
 import {
   CircleGeometry,
   Group,
+  LinearFilter,
   Mesh,
   MeshBasicMaterial,
   NearestFilter,
@@ -99,6 +100,13 @@ export interface CharacterAtlas {
   readonly framesPerRow: number;
   readonly frameCount: number;
   readonly anchor: AnchorMetadata;
+  /**
+   * The artwork already contains the halo, so the engine must not add one.
+   *
+   * Carried per atlas rather than read from the effects config, because it is
+   * a fact about the delivered file. A02 bakes it in.
+   */
+  readonly haloBaked?: boolean;
 }
 
 export interface CharacterSpriteUpdate {
@@ -134,13 +142,17 @@ interface AtlasEntry {
   readonly mesh: Mesh;
   readonly material: MeshBasicMaterial;
   readonly rows: number;
+  /** World height of the quad, metres. */
+  readonly quadHeightMetres: number;
+  /** World height of the drawn BODY, excluding any baked halo. */
+  readonly bodyHeightMetres: number;
 }
 
 export class CharacterSprite {
   readonly root = new Group();
   readonly shadow: Mesh;
 
-  private readonly config: CharacterSpriteConfig;
+  private config: CharacterSpriteConfig;
   private readonly character: CharacterConfig;
   private entries: AtlasEntry[] = [];
   private phase = 0;
@@ -153,8 +165,12 @@ export class CharacterSprite {
     this.root.visible = false;
 
     this.shadow = new Mesh(
-      new CircleGeometry(character.radiusMetres * 1.6, 20),
-      new MeshBasicMaterial({ color: 0x3a2a44, transparent: true, opacity: 0.4 }),
+      new CircleGeometry(character.radiusMetres * 1.6 * config.contactShadowScale, 20),
+      new MeshBasicMaterial({
+        color: 0x3a2a44,
+        transparent: true,
+        opacity: config.contactShadowOpacity,
+      }),
     );
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.name = 'character-contact-shadow';
@@ -175,8 +191,75 @@ export class CharacterSprite {
     };
   }
 
+  /**
+   * Applies new sprite configuration and rebuilds (M1.4-C1 §6).
+   *
+   * Needed because every value this class reads — scale, vertical offset,
+   * alpha test, filtering, shadow size — is baked into geometry, a material or
+   * a sampler at build time, so a changed config does nothing until the quads
+   * are rebuilt. §6 asks for those to be adjustable for inspection, and
+   * without this they were adjustable in the config object and inert on
+   * screen: the browser test set the scale to 2.5 and the character stayed
+   * exactly 1.75 m.
+   */
+  setConfig(config: CharacterSpriteConfig): void {
+    this.config = config;
+    const shadowMaterial = this.shadow.material;
+    if (!Array.isArray(shadowMaterial) && 'opacity' in shadowMaterial) {
+      shadowMaterial.opacity = config.contactShadowOpacity;
+    }
+    this.shadow.geometry.dispose();
+    this.shadow.geometry = new CircleGeometry(
+      this.character.radiusMetres * 1.6 * config.contactShadowScale,
+      20,
+    );
+    const atlases = this.entries.map((entry) => entry.atlas);
+    const wasVisible = this.root.visible;
+    this.setAtlases(atlases);
+    this.setVisible(wasVisible);
+  }
+
   get hasArtwork(): boolean {
     return this.entries.length > 0;
+  }
+
+  /**
+   * Whether any installed atlas bakes the halo into its artwork.
+   *
+   * The renderer reads this to keep its own halo off. There is no engine halo
+   * implementation at all today, so M1.4-C1 §4's "do not render a second halo"
+   * is satisfied by construction — but the flag and its test exist so that
+   * adding one later cannot silently double it.
+   */
+  get haloIsBaked(): boolean {
+    return this.entries.some((entry) => entry.atlas.haloBaked === true);
+  }
+
+  /** True if the engine is drawing a halo of its own. Must stay false. */
+  get drawsEngineHalo(): boolean {
+    return false;
+  }
+
+  /**
+   * The drawn size of the installed artwork, measured from what was built.
+   *
+   * Reported rather than recomputed from config, so the HUD and the inspection
+   * tools cannot disagree with the geometry. `bodyHeightMetres` is what §6
+   * calls the physical character body: it excludes the baked halo, because
+   * `characterHeightFraction` is the body's fraction of the frame.
+   */
+  get quadMetrics(): {
+    readonly quadHeightMetres: number;
+    readonly bodyHeightMetres: number;
+  } | null {
+    const entry = this.entries.find((candidate) => candidate.mesh.visible) ?? this.entries[0];
+    if (entry === undefined) {
+      return null;
+    }
+    return {
+      quadHeightMetres: entry.quadHeightMetres,
+      bodyHeightMetres: entry.bodyHeightMetres,
+    };
   }
 
   get lastDiagnostics(): CharacterSpriteDiagnostics {
@@ -200,20 +283,32 @@ export class CharacterSprite {
         continue;
       }
       const texture = atlas.texture;
-      if (this.config.pixelated) {
-        texture.magFilter = NearestFilter;
-      }
+      // The SPRITE decides filtering, not the loader. Minification stays
+      // linear either way; only magnification is a style choice.
+      texture.magFilter = this.config.pixelated ? NearestFilter : LinearFilter;
+      texture.minFilter = LinearFilter;
+      // Mipmaps are off for an atlas: at coarse levels they average across
+      // frame boundaries, so a distant character would bleed the next
+      // direction's artwork into its own. A02 has 14 px of clear padding top
+      // and bottom and 85 px at the sides, which would survive a level or
+      // two, but not the whole chain -- and the sprite is drawn near 1:1 at
+      // the default camera, so there is nothing to gain.
+      texture.generateMipmaps = false;
+      texture.needsUpdate = true;
       texture.repeat.set(1 / atlas.framesPerRow, 1 / rows);
 
       const material = new MeshBasicMaterial({
         map: texture,
         transparent: true,
+        // Depth is TESTED but not WRITTEN: the road still occludes the
+        // character correctly, and the character's own soft edge blends with
+        // whatever is behind it instead of punching a hole in it.
         depthWrite: false,
-        // Cuts the fully transparent border of a frame so the quad does not
-        // sort against the road as a rectangle. 0.5 rather than a hair above
-        // zero, because cel artwork has a hard alpha edge and a low threshold
-        // keeps a fringe of semi-transparent pixels.
-        alphaTest: 0.5,
+        // A tiny alpha test, not a high one. M1.4-A used 0.5, which was
+        // correct for a procedural placeholder with a hard edge and wrong for
+        // hand-drawn artwork: it discards the anti-aliased silhouette the art
+        // agent deliberately preserved and leaves jaggies on every outline.
+        alphaTest: this.config.alphaTest,
       });
       material.name = `character-sprite:${atlas.assetId}`;
 
@@ -225,6 +320,11 @@ export class CharacterSprite {
         (this.character.heightMetres * this.config.quadHeightScale) /
         Math.max(0.05, atlas.anchor.characterHeightFraction);
       const quadWidth = quadHeight * this.frameAspect(atlas, rows);
+      // `characterHeightFraction` is the fraction of the frame the BODY
+      // occupies, so this comes out at exactly
+      // `heightMetres * quadHeightScale` of drawn body regardless of how much
+      // empty space or halo the artwork carries above it. For A02:
+      // 220.75/256 of a 2.030 m quad = 1.750 m of Goku.
 
       const geometry = new PlaneGeometry(quadWidth, quadHeight);
       // Move the pivot to the declared feet anchor. feetV is measured from the
@@ -238,8 +338,16 @@ export class CharacterSprite {
       const mesh = new Mesh(geometry, material);
       mesh.name = `character-sprite-quad:${atlas.assetId}`;
       mesh.visible = false;
+      mesh.renderOrder = this.config.renderOrder;
       this.root.add(mesh);
-      this.entries.push({ atlas, mesh, material, rows });
+      this.entries.push({
+        atlas,
+        mesh,
+        material,
+        rows,
+        quadHeightMetres: quadHeight,
+        bodyHeightMetres: quadHeight * atlas.anchor.characterHeightFraction,
+      });
     }
 
     const hasArtwork = this.entries.length > 0;
@@ -284,7 +392,9 @@ export class CharacterSprite {
       return;
     }
     const { position, camera, movement } = options;
-    this.root.position.set(position.x, position.y, position.z);
+    // The visual offset lifts the DRAWING only. The contact shadow is placed
+    // from the surface sample the caller supplies, so it stays on the road.
+    this.root.position.set(position.x, position.y + this.config.verticalOffsetMetres, position.z);
 
     // Y-axis-only billboarding. Full billboarding would make the character
     // appear to roll when the camera rises over a crest.
