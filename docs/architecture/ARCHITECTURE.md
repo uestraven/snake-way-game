@@ -41,6 +41,8 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0023](decisions/ADR-0023-layered-cloud-sheets.md) — the cloud ocean is layered alpha-cut sheets, not a volumetric field
 - [ADR-0024](decisions/ADR-0024-gradient-sky-with-painted-band.md) — a gradient sky shader with a painted horizon band over it
 - [ADR-0025](decisions/ADR-0025-multi-atlas-character-sprite.md) — the character sprite accepts several partial atlases
+- [ADR-0026](decisions/ADR-0026-animation-cadence-from-simulated-time.md) — animation is paced by an anchored FPS curve and driven from simulated time, with the frame count read from atlas metadata
+- [ADR-0027](decisions/ADR-0027-halo-is-baked-into-character-artwork.md) — Goku's halo is baked into the artwork and the engine draws none
 
 Visual rendering, the asset pipeline and the isolation guarantees that keep
 graphics settings away from physics are in **`VISUAL_RENDERING.md`**.

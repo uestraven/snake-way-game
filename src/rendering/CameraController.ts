@@ -40,6 +40,27 @@ import type { Frame, Vector3Like } from '../world/Frames.js';
 import { transformPoint } from '../world/Frames.js';
 
 /** Everything the camera derives from the current speed. */
+/**
+ * Reference height on the character that a depression angle is measured to.
+ *
+ * Mid-body, 0.875 m for a 1.75 m character. Stated as a constant because
+ * "the angle to the character" is ambiguous otherwise — to his feet, his
+ * middle and his head differ by several degrees at this distance, and the
+ * M1.4-C1 report had to distinguish three of them.
+ */
+export const DEFAULT_AIM_HEIGHT_METRES = 0.875;
+
+/** A developer-only camera geometry trial (M1.4-C1-V). */
+export interface CameraTrial {
+  /** Line-of-sight depression toward the character, degrees. */
+  readonly depressionDegrees: number;
+  /** Horizontal follow distance, metres. */
+  readonly distanceMetres: number;
+  readonly fieldOfViewDegrees?: number;
+  /** Height on the character the angle is measured to. */
+  readonly targetHeightMetres: number;
+}
+
 export interface CameraSettings {
   readonly followDistanceMetres: number;
   readonly followHeightMetres: number;
@@ -64,6 +85,10 @@ export class CameraController {
     readonly distanceMetres?: number;
     readonly heightMetres?: number;
   } | null = null;
+  /** Developer-only follow-camera trial; null is the production camera. */
+  private trial: CameraTrial | null = null;
+  /** Line-of-sight depression measured from the last frame, degrees. */
+  private measuredDepression = 0;
   private readonly smoothedPosition = new Vector3();
   private readonly smoothedTarget = new Vector3();
   private initialised = false;
@@ -233,13 +258,65 @@ export class CameraController {
     return this.inspection !== null;
   }
 
+  /**
+   * Developer-only camera trial (M1.4-C1-V §1, §3).
+   *
+   * Unlike `setInspection`, this keeps the PRODUCTION camera's behaviour —
+   * following behind the character's heading, blending the look target toward
+   * the look-ahead point, smoothing the position — and changes only its
+   * geometry. That is what makes it usable for judging comfort and road
+   * visibility while running, which an orbiting, unsmoothed inspection camera
+   * cannot answer.
+   *
+   * `depressionDegrees` is the LINE OF SIGHT to the character, not the
+   * camera's elevation: the height is derived from the distance so the angle
+   * comes out as asked. Those two differ by about 4° at the shipping geometry,
+   * which is exactly the kind of confusion that produced the mismatch this
+   * evaluation exists to resolve.
+   *
+   * Null restores the production camera exactly. Nothing here is persisted and
+   * nothing here reaches the simulation.
+   */
+  setTrial(trial: CameraTrial | null): void {
+    this.trial = trial;
+  }
+
+  get trialActive(): boolean {
+    return this.trial !== null;
+  }
+
+  /**
+   * The line-of-sight depression actually achieved last frame, degrees.
+   *
+   * Measured from the camera's real position rather than echoed back from the
+   * request, because smoothing, the look-target blend and the road's own grade
+   * all move it. A commanded 15° on a 6% descent is not 15°.
+   */
+  get measuredDepressionDegrees(): number {
+    return this.measuredDepression;
+  }
+
   update(
     pose: RenderPose,
     lookAheadPoint: Vector3Like,
     deltaSeconds: number,
     speedMetresPerSecond: number,
   ): void {
-    const settings = this.settingsForSpeed(speedMetresPerSecond);
+    const base = this.settingsForSpeed(speedMetresPerSecond);
+    const trial = this.trial;
+    const settings: CameraSettings =
+      trial === null
+        ? base
+        : {
+            ...base,
+            followDistanceMetres: trial.distanceMetres,
+            // height = aim height + distance * tan(depression), so the LINE OF
+            // SIGHT to the character's reference point is the requested angle.
+            followHeightMetres:
+              trial.targetHeightMetres +
+              trial.distanceMetres * Math.tan((trial.depressionDegrees * Math.PI) / 180),
+            fieldOfViewDegrees: trial.fieldOfViewDegrees ?? base.fieldOfViewDegrees,
+          };
     this.lastSettings = settings;
 
     const inspection = this.inspection;
@@ -337,5 +414,12 @@ export class CameraController {
 
     this.camera.position.copy(this.smoothedPosition);
     this.camera.lookAt(this.smoothedTarget);
+
+    // Measure what was actually achieved, toward the character's mid-height.
+    const aimHeight = this.trial?.targetHeightMetres ?? DEFAULT_AIM_HEIGHT_METRES;
+    const horizontal = Math.hypot(this.camera.position.x - pose.x, this.camera.position.z - pose.z);
+    const lineOfSightRise = this.camera.position.y - (pose.y + aimHeight);
+    this.measuredDepression =
+      horizontal < 1e-6 ? 90 : (Math.atan2(lineOfSightRise, horizontal) * 180) / Math.PI;
   }
 }

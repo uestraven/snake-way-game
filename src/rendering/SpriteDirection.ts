@@ -122,6 +122,11 @@ export interface AnimationStateConfig {
   readonly landingHoldSeconds: number;
   /** Speed below which the character reads as standing still, m/s. */
   readonly idleSpeedMetresPerSecond: number;
+  /** Speed at or above which the character is running (M1.4-C2 §7). */
+  readonly runThresholdMetresPerSecond: number;
+  readonly runThresholdHysteresisMetresPerSecond: number;
+  /** The previous frame's answer, for the hysteresis band. */
+  readonly wasRunning: boolean;
 }
 
 /**
@@ -153,10 +158,80 @@ export function chooseAnimationState(
   if (speed <= config.idleSpeedMetresPerSecond) {
     return 'idle';
   }
-  if (speed > movement.walkSpeedMetresPerSecond * 1.05) {
+  // Hysteresis, so braking does not flicker between walk and run as it crosses
+  // the threshold (M1.4-C2 §7).
+  if (
+    isRunning(
+      speed,
+      config.wasRunning,
+      config.runThresholdMetresPerSecond,
+      config.runThresholdHysteresisMetresPerSecond,
+    )
+  ) {
     return 'run';
   }
   return 'walk';
+}
+
+/**
+ * Frames per second for the run cycle at a given speed (M1.4-C2 §6).
+ *
+ * Linear interpolation between the anchors, clamped at both ends. Clamped
+ * rather than extrapolated: below the first anchor the character is walking
+ * and the cadence should not keep falling toward zero, and above the last one
+ * there is no faster running in the game.
+ */
+export function runFramesPerSecond(
+  speedMetresPerSecond: number,
+  anchors: readonly { readonly speedMetresPerSecond: number; readonly framesPerSecond: number }[],
+): number {
+  if (anchors.length === 0) {
+    return 0;
+  }
+  const speed = Math.abs(speedMetresPerSecond);
+  const first = anchors[0];
+  const last = anchors[anchors.length - 1];
+  if (first === undefined || last === undefined) {
+    return 0;
+  }
+  if (speed <= first.speedMetresPerSecond) {
+    return first.framesPerSecond;
+  }
+  if (speed >= last.speedMetresPerSecond) {
+    return last.framesPerSecond;
+  }
+  for (let index = 1; index < anchors.length; index += 1) {
+    const previous = anchors[index - 1];
+    const current = anchors[index];
+    if (previous === undefined || current === undefined) {
+      continue;
+    }
+    if (speed <= current.speedMetresPerSecond) {
+      const span = current.speedMetresPerSecond - previous.speedMetresPerSecond;
+      const t = span <= 0 ? 0 : (speed - previous.speedMetresPerSecond) / span;
+      return previous.framesPerSecond + (current.framesPerSecond - previous.framesPerSecond) * t;
+    }
+  }
+  return last.framesPerSecond;
+}
+
+/**
+ * Whether the character counts as RUNNING, with hysteresis (M1.4-C2 §7).
+ *
+ * `wasRunning` is the previous answer. Braking crosses every speed on the way
+ * down, so a bare threshold dithers at exactly the moment the player is most
+ * likely to be looking at the character; the band makes the transition
+ * one-way-at-a-time.
+ */
+export function isRunning(
+  speedMetresPerSecond: number,
+  wasRunning: boolean,
+  thresholdMetresPerSecond: number,
+  hysteresisMetresPerSecond: number,
+): boolean {
+  const speed = Math.abs(speedMetresPerSecond);
+  const lower = Math.max(0, thresholdMetresPerSecond - Math.max(0, hysteresisMetresPerSecond));
+  return wasRunning ? speed > lower : speed >= thresholdMetresPerSecond;
 }
 
 export interface PlaybackRateConfig {

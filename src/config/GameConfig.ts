@@ -816,6 +816,39 @@ export interface VisualEffectsConfig {
 }
 
 /** Character sprite pipeline (sections 10 and 12). */
+/**
+ * Animation cadence against movement speed (M1.4-C2 §6).
+ *
+ * FPS rather than cycles-per-second, because that is how the art agent
+ * specified the delivery (80 ms per frame = 12.5 FPS) and how an animator
+ * thinks. Cycles per second depends on the frame count, which changed from
+ * eight to six mid-milestone — expressing the curve in FPS meant the curve did
+ * not have to change with it.
+ *
+ * Anchored and interpolated rather than a formula. §6 forbids linear scaling
+ * with speed ("visually chaotic limb movement" across a 10x speed range) and
+ * supplies these points; a curve through given points is also something the
+ * owner can read and amend, which a square root is not.
+ *
+ * The shape is deliberately flat: a 10x change in speed buys a 1.6x change in
+ * cadence. Goku covers more ground per stride at speed rather than cycling his
+ * legs ten times faster, which is both what the source material looks like and
+ * the only option that stays watchable.
+ */
+export interface AnimationRateAnchor {
+  readonly speedMetresPerSecond: number;
+  readonly framesPerSecond: number;
+}
+
+export const RUN_ANIMATION_RATE_ANCHORS: readonly AnimationRateAnchor[] = [
+  { speedMetresPerSecond: 30, framesPerSecond: 10 },
+  { speedMetresPerSecond: 60, framesPerSecond: 12 },
+  { speedMetresPerSecond: 100, framesPerSecond: 13 },
+  { speedMetresPerSecond: 150, framesPerSecond: 14 },
+  { speedMetresPerSecond: 200, framesPerSecond: 15 },
+  { speedMetresPerSecond: 300, framesPerSecond: 16 },
+];
+
 export interface CharacterSpriteConfig {
   /**
    * Drawn body height as a multiple of the character's PHYSICAL height.
@@ -845,6 +878,41 @@ export interface CharacterSpriteConfig {
   readonly runCyclesPerSecond: number;
   readonly maximumCyclesPerSecond: number;
   readonly idleCyclesPerSecond: number;
+  /**
+   * The §6 cadence curve. Null falls back to the pre-A03 cycles-per-second
+   * scaling, which is kept only so the developer placeholder atlas still
+   * animates the way M1.4-A described.
+   */
+  readonly runRateAnchors: readonly AnimationRateAnchor[] | null;
+  /**
+   * Developer override, frames per second. Null uses the curve.
+   *
+   * §5 asks for playback comparisons at 6, 9, 12.5, 15 and 18 FPS, which is
+   * what this is for.
+   */
+  readonly runFramesPerSecondOverride: number | null;
+  /** Freezes the animation on whatever frame it is showing (§5). */
+  readonly animationPaused: boolean;
+  /**
+   * Forces a specific frame index, or null for normal playback (§5).
+   *
+   * Paired with `animationPaused` this is the step-one-frame control: pause,
+   * then set the index.
+   */
+  readonly animationFrameOverride: number | null;
+  /**
+   * Speed at or above which the character is RUNNING, m/s, and the width of
+   * the hysteresis band below it.
+   *
+   * §7 requires that transitions near the threshold are stable and that
+   * braking does not flicker between idle and running. A single threshold
+   * flickers whenever speed dithers across it, which braking does by
+   * definition — it crosses every speed on the way down. The band means the
+   * state only falls back to idle once the speed has dropped clearly below
+   * where it started running.
+   */
+  readonly runThresholdMetresPerSecond: number;
+  readonly runThresholdHysteresisMetresPerSecond: number;
   /**
    * Nearest-neighbour magnification instead of linear.
    *
@@ -902,6 +970,15 @@ export interface CharacterSpriteConfig {
    * change.
    */
   readonly contactShadowOpacity: number;
+  /**
+   * Contact shadow edge softness, 0..1 (M1.4-C1-V §3).
+   *
+   * 0 is the hard-edged disc M1.4-C1 shipped; 1 fades to nothing from the
+   * centre. Implemented as a procedurally generated radial-gradient alpha
+   * texture, which is a technical material rather than artwork — a genuinely
+   * painted shadow is still an art request.
+   */
+  readonly contactShadowSoftness: number;
   /**
    * Direction error, degrees, above which the HUD reports the sprite set as
    * too coarse. With the four-view A02 package the worst case is 67.5°, and
@@ -1063,11 +1140,24 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     // beyond it the legs stop reading as legs.
     maximumCyclesPerSecond: 4,
     idleCyclesPerSecond: 0.5,
+    runRateAnchors: RUN_ANIMATION_RATE_ANCHORS,
+    runFramesPerSecondOverride: null,
+    animationPaused: false,
+    animationFrameOverride: null,
+    // The walk speed, so "running" in the animation sense matches "running" in
+    // the movement sense. 2 m/s of hysteresis is a quarter of the walk speed:
+    // wide enough that braking cannot dither across it, narrow enough that the
+    // character does not keep running after visibly stopping.
+    runThresholdMetresPerSecond: 8,
+    runThresholdHysteresisMetresPerSecond: 2,
     pixelated: false,
     alphaTest: 0.02,
     renderOrder: 20,
     contactShadowScale: 0.625,
     contactShadowOpacity: 0.3,
+    // Provisional. A soft edge reads better than a hard disc on a pale ivory
+    // road, and the owner is being asked to judge it.
+    contactShadowSoftness: 0.55,
     directionErrorWarningDegrees: 24,
   },
   roadTestPattern: false,

@@ -729,3 +729,282 @@ test.describe('M1.4-C1 character evidence (section 10)', () => {
     await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
   });
 });
+
+test.describe('M1.4-C1-V camera evaluation evidence', () => {
+  /** Identical start conditions for every camera comparison. */
+  async function bootForCamera(page: Page, location = 'straightaway'): Promise<void> {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.waitForFunction(
+      () => (window.__snakeWay?.visuals().assetStatus ?? '').indexOf('loading') < 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+    // Medium preset explicitly, so graphics settings are identical across
+    // every shot in this set (§5).
+    await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('medium'));
+    await page.evaluate((id) => window.__snakeWay?.goToLocation(id), location);
+    await page.waitForTimeout(900);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.waitForTimeout(300);
+  }
+
+  /**
+   * Settles a trial camera.
+   *
+   * 1.3 s is ten half-lives of the camera's 0.12 s position smoothing, so the
+   * framing is the commanded one rather than somewhere on the way to it.
+   */
+  async function settle(page: Page, depressionDegrees: number | null): Promise<void> {
+    await page.evaluate(
+      (degrees) =>
+        window.__snakeWay?.setCameraTrial(degrees === null ? null : { depressionDegrees: degrees }),
+      depressionDegrees,
+    );
+    await page.waitForTimeout(1300);
+  }
+
+  test('captures the five camera depressions', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootForCamera(page);
+    // 79-83. Identical route position, heading and graphics; only the
+    // camera's line-of-sight depression differs.
+    const shots: [number, string][] = [
+      [15, '79-m14c1v-depression-15deg'],
+      [20, '80-m14c1v-depression-20deg'],
+      [25, '81-m14c1v-depression-25deg'],
+      [30, '82-m14c1v-depression-30deg'],
+      [35, '83-m14c1v-depression-35deg'],
+    ];
+    for (const [degrees, name] of shots) {
+      await settle(page, degrees);
+      await shoot(page, name);
+    }
+    // 84. The production camera, for reference. It measures 35.11°, so this
+    //     should be indistinguishable from the 35° trial — and if it is not,
+    //     the trial is not reproducing the production geometry.
+    await settle(page, null);
+    await shoot(page, '84-m14c1v-production-camera');
+  });
+
+  test('captures the three sprite height multipliers', async ({ page }) => {
+    test.setTimeout(240_000);
+    await bootForCamera(page);
+    // 85-87. At the PRODUCTION camera, which is where the multiplier would be
+    // used if the owner chooses to cancel the foreshortening rather than move
+    // the camera.
+    for (const [scale, name] of [
+      [1, '85-m14c1v-sprite-scale-1_0'],
+      [1.1, '86-m14c1v-sprite-scale-1_1'],
+      [1.2, '87-m14c1v-sprite-scale-1_2'],
+    ] as const) {
+      await page.evaluate(
+        (value) => window.__snakeWay?.setSpriteTuning({ quadHeightScale: value }),
+        scale,
+      );
+      await page.waitForTimeout(600);
+      await shoot(page, name);
+    }
+    await page.evaluate(() => window.__snakeWay?.setSpriteTuning({ quadHeightScale: 1 }));
+  });
+
+  test('captures the six scenes at the recommended camera', async ({ page }) => {
+    test.setTimeout(300_000);
+    // 88-93. The six scenes §6 lists, all at 25° — the compromise the report
+    // recommends as the alternative to keeping the production camera.
+    const scenes: [string, string][] = [
+      ['straightaway', '88-m14c1v-scene-straightaway'],
+      ['sweeping', '89-m14c1v-scene-sweeping-curve'],
+      ['rolling', '90-m14c1v-scene-rolling-hill'],
+      ['descending', '91-m14c1v-scene-descending-road'],
+      ['cloud', '92-m14c1v-scene-cloud-covered'],
+      ['serpentine', '93-m14c1v-scene-serpentine'],
+    ];
+    await bootForCamera(page, 'straightaway');
+    await settle(page, 25);
+    for (const [id, name] of scenes) {
+      await page.evaluate((location) => window.__snakeWay?.goToLocation(location), id);
+      await page.waitForTimeout(1200);
+      await shoot(page, name);
+    }
+    await settle(page, null);
+  });
+
+  test('captures the character at four running speeds', async ({ page }) => {
+    test.setTimeout(300_000);
+    await bootForCamera(page);
+    // 94-97. At the PRODUCTION camera, because §7 asks about comfort and road
+    // visibility as the game ships. The character shrinks with speed because
+    // the camera's position smoothing lags a moving subject — the effective
+    // follow distance grows, and the look-ahead does not.
+    for (const [speed, name] of [
+      [30, '94-m14c1v-speed-30'],
+      [100, '95-m14c1v-speed-100'],
+      [200, '96-m14c1v-speed-200'],
+      [300, '97-m14c1v-speed-300'],
+    ] as const) {
+      await page.evaluate((target) => window.__snakeWay?.setExperienceForSpeed(target), speed);
+      await page.keyboard.down('w');
+      await page.keyboard.down('Shift');
+      await page.waitForFunction(
+        (target) => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) >= target * 0.9,
+        speed,
+        { timeout: 60_000 },
+      );
+      await shoot(page, name);
+      await page.keyboard.up('Shift');
+      await page.keyboard.up('w');
+      await page.waitForTimeout(500);
+    }
+  });
+});
+
+test.describe('M1.4-C2 running animation evidence (section 11)', () => {
+  async function bootRunning(page: Page, location = 'straightaway'): Promise<void> {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+    await page.waitForFunction(
+      () => (window.__snakeWay?.visuals().assetStatus ?? '').indexOf('loading') < 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+    await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('medium'));
+    await page.evaluate((id) => window.__snakeWay?.goToLocation(id), location);
+    await page.waitForTimeout(900);
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+  }
+
+  /** Runs until the animation state is `run`, then holds the keys down. */
+  async function startRunning(page: Page): Promise<void> {
+    await page.keyboard.down('w');
+    await page.keyboard.down('Shift');
+    await page.waitForFunction(
+      () => (window.__snakeWay?.animation().drawnState ?? '') === 'run',
+      undefined,
+      { timeout: 30_000 },
+    );
+  }
+
+  test('captures the idle pose and each of the six running frames', async ({ page }) => {
+    test.setTimeout(300_000);
+    await bootRunning(page);
+
+    // 100. Standing, at the same close framing, for the idle/running
+    //      comparison that section 8 asks for.
+    await page.evaluate(() =>
+      window.__snakeWay?.inspectCharacter({
+        relativeDegrees: 0,
+        distanceMetres: 3.4,
+        heightMetres: 0.91,
+      }),
+    );
+    await page.waitForTimeout(400);
+    await shoot(page, '100-m14c2-idle-pose');
+    await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
+
+    // 101-106. The six frames, stepped one at a time with the animation
+    //          paused, at the CLOSE inspection camera.
+    //
+    //          Close deliberately: captured at the gameplay camera while
+    //          accelerating, each frame came out about 55 px tall and the
+    //          cycle could not be judged at all. The inspection camera holds a
+    //          fixed 3.4 m at the artwork's own 15 degree depression, so the
+    //          six images are directly comparable and large enough to see the
+    //          limbs.
+    await startRunning(page);
+    await page.evaluate(() =>
+      window.__snakeWay?.inspectCharacter({
+        relativeDegrees: 0,
+        distanceMetres: 3.4,
+        heightMetres: 0.91,
+      }),
+    );
+    for (let frame = 0; frame < 6; frame += 1) {
+      await page.evaluate(
+        (index) => window.__snakeWay?.setAnimation({ paused: true, frame: index }),
+        frame,
+      );
+      await page.waitForTimeout(300);
+      await shoot(page, `10${frame + 1}-m14c2-run-frame-${frame + 1}-of-6`);
+    }
+    await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
+    await page.evaluate(() => window.__snakeWay?.setAnimation({ paused: false, frame: null }));
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+  });
+
+  test('captures running at representative speeds and places', async ({ page }) => {
+    test.setTimeout(420_000);
+    await bootRunning(page);
+
+    // 107-110. Low to maximum speed, at the production camera.
+    for (const [speed, name] of [
+      [30, '107-m14c2-running-30'],
+      [100, '108-m14c2-running-100'],
+      [200, '109-m14c2-running-200'],
+      [300, '110-m14c2-running-300'],
+    ] as const) {
+      await page.evaluate((target) => window.__snakeWay?.setExperienceForSpeed(target), speed);
+      await page.keyboard.down('w');
+      await page.keyboard.down('Shift');
+      // Waits for the SPEED, not a fixed time: reaching 300 m/s takes over
+      // twenty seconds of acceleration.
+      await page.waitForFunction(
+        (target) => (window.__snakeWay?.snapshot().speedMetresPerSecond ?? 0) >= target * 0.9,
+        speed,
+        { timeout: 90_000 },
+      );
+      await shoot(page, name);
+      await page.keyboard.up('Shift');
+      await page.keyboard.up('w');
+      await page.waitForTimeout(600);
+    }
+
+    // 111-113. Running on a hill, a curve and inside the cloud layer.
+    await page.evaluate(() => window.__snakeWay?.setExperienceForSpeed(60));
+    for (const [id, name] of [
+      ['rolling', '111-m14c2-running-rolling-hill'],
+      ['sweeping', '112-m14c2-running-sweeping-curve'],
+      ['cloud', '113-m14c2-running-cloud-layer'],
+    ] as const) {
+      await page.evaluate((location) => window.__snakeWay?.goToLocation(location), id);
+      await page.waitForTimeout(800);
+      await startRunning(page);
+      await page.waitForTimeout(500);
+      await shoot(page, name);
+      await page.keyboard.up('Shift');
+      await page.keyboard.up('w');
+      await page.waitForTimeout(400);
+    }
+  });
+
+  test('captures the playback-rate comparison', async ({ page }) => {
+    test.setTimeout(300_000);
+    await bootRunning(page);
+    await startRunning(page);
+    // 114-118. The five rates section 5 asks to compare. A static image cannot
+    //          show cadence, so each is captured on the SAME frame index --
+    //          the value of these is the contact sheet's labels and the
+    //          recording below.
+    for (const [fps, name] of [
+      [6, '114-m14c2-rate-6fps'],
+      [9, '115-m14c2-rate-9fps'],
+      [12.5, '116-m14c2-rate-12_5fps'],
+      [15, '117-m14c2-rate-15fps'],
+      [18, '118-m14c2-rate-18fps'],
+    ] as const) {
+      await page.evaluate(
+        (rate) =>
+          window.__snakeWay?.setAnimation({ framesPerSecond: rate, paused: true, frame: 2 }),
+        fps,
+      );
+      await page.waitForTimeout(250);
+      await shoot(page, name);
+    }
+    await page.evaluate(() =>
+      window.__snakeWay?.setAnimation({ framesPerSecond: null, paused: false, frame: null }),
+    );
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('w');
+  });
+});

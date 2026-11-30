@@ -262,7 +262,16 @@ describe('animation state selection (sections 10 and 12)', () => {
     secondsSinceLanding: 10,
     walkSpeedMetresPerSecond: 8,
   };
-  const config = { landingHoldSeconds: 0.18, idleSpeedMetresPerSecond: 0.1 };
+  // M1.4-C2 added a run threshold with hysteresis, so the state decision now
+  // needs to know what it decided last time. `wasRunning: false` is the
+  // cold-start answer and keeps these cases testing the threshold itself.
+  const config = {
+    landingHoldSeconds: 0.18,
+    idleSpeedMetresPerSecond: 0.1,
+    runThresholdMetresPerSecond: 8,
+    runThresholdHysteresisMetresPerSecond: 2,
+    wasRunning: false,
+  };
 
   it('orders the states so flight beats airborne and braking beats running', () => {
     expect(chooseAnimationState({ ...base, flying: true, grounded: false }, config)).toBe('flight');

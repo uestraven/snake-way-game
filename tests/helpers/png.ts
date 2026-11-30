@@ -7,9 +7,10 @@
  * dependency to assert four numbers would be out of proportion — the project
  * has exactly one runtime dependency and no intention of acquiring more.
  *
- * Supports what the delivered asset is and nothing else: 8-bit RGBA,
- * non-interlaced, zlib-deflated. Anything else throws, which is the correct
- * response to an asset that does not match its specification.
+ * Supports 8-bit RGB and RGBA, non-interlaced, zlib-deflated — the delivered
+ * artwork is RGBA and Playwright's screenshots are RGB. Anything else throws,
+ * which is the correct response to an asset that does not match its
+ * specification.
  */
 
 import { inflateSync } from 'node:zlib';
@@ -17,8 +18,10 @@ import { inflateSync } from 'node:zlib';
 export interface DecodedPng {
   readonly width: number;
   readonly height: number;
-  /** RGBA, four bytes per pixel, row-major from the TOP. */
+  /** Three or four bytes per pixel, row-major from the TOP. */
   readonly pixels: Uint8Array;
+  /** 3 for RGB, 4 for RGBA. */
+  readonly channels: number;
   /** Chunk types present, so a test can assert an embedded colour profile. */
   readonly chunkTypes: readonly string[];
 }
@@ -51,15 +54,17 @@ export function decodePng(data: Buffer): DecodedPng {
     }
     position += 12 + length;
   }
-  if (bitDepth !== 8 || colourType !== 6) {
-    throw new Error(`expected 8-bit RGBA, got bit depth ${bitDepth} colour type ${colourType}`);
+  if (bitDepth !== 8 || (colourType !== 6 && colourType !== 2)) {
+    throw new Error(
+      `expected 8-bit RGB or RGBA, got bit depth ${bitDepth} colour type ${colourType}`,
+    );
   }
   if (interlace !== 0) {
     throw new Error('interlaced PNG is not supported');
   }
 
   const raw = inflateSync(Buffer.concat(idatParts));
-  const bytesPerPixel = 4;
+  const bytesPerPixel = colourType === 6 ? 4 : 3;
   const stride = width * bytesPerPixel;
   const pixels = new Uint8Array(width * height * bytesPerPixel);
   let previous = new Uint8Array(stride);
@@ -102,12 +107,15 @@ export function decodePng(data: Buffer): DecodedPng {
     pixels.set(line, y * stride);
     previous = line;
   }
-  return { width, height, pixels, chunkTypes };
+  return { width, height, pixels, channels: bytesPerPixel, chunkTypes };
 }
 
-/** Alpha at a pixel. */
+/** Alpha at a pixel. An RGB image is fully opaque everywhere. */
 export function alphaAt(png: DecodedPng, x: number, y: number): number {
-  return png.pixels[(y * png.width + x) * 4 + 3] ?? 0;
+  if (png.channels < 4) {
+    return 255;
+  }
+  return png.pixels[(y * png.width + x) * png.channels + 3] ?? 0;
 }
 
 /** RGB at a pixel. */
@@ -116,7 +124,7 @@ export function rgbAt(
   x: number,
   y: number,
 ): { readonly r: number; readonly g: number; readonly b: number } {
-  const offset = (y * png.width + x) * 4;
+  const offset = (y * png.width + x) * png.channels;
   return {
     r: png.pixels[offset] ?? 0,
     g: png.pixels[offset + 1] ?? 0,

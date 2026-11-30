@@ -294,14 +294,30 @@ decides where in the frame the feet are. A sprite positioned by its centre
 appears to sink or hover the moment the art's proportions change, and the error
 is subtle enough to survive review — so it is tested, to one micrometre.
 
-### Playback, bounded
+### Playback, bounded — and paced by an anchored curve
 
-Grounded locomotion scales with **√speed**, capped at 4 cycles/s. Linear
-scaling looked correct at 10 m/s and absurd at 100; and at the 300 m/s ceiling
-an uncapped square-root rate would be 15.9 cycles/s, a quarter of a cycle per
-rendered frame. The cap is §12's requirement expressed as a number. Non-
-locomotion states use a fixed slow rate, because a flight pose that flickered
-faster the quicker you flew would read as a malfunction.
+**Superseded in M1.4-C2; see ADR-0026.** The run cadence is now a table of six
+(speed, frames-per-second) anchors rather than a formula: 30 m/s → 10 FPS
+rising to 300 m/s → 16 FPS, interpolated between and held flat outside. A 10×
+change in speed buys 1.6× the cadence, which is §12's bound expressed as a
+ceiling anchor rather than a separate cap.
+
+Frames per second, not cycles per second, because frames are what the artwork
+has: a cycles-per-second figure means something different for a six-frame cycle
+than an eight-frame one, and A03 arrived with six where eight were specified.
+The frame count is read from atlas metadata every frame and is named nowhere in
+the code.
+
+**The phase advances on simulated time, not the wall clock.** `Renderer` derives
+`simulatedDeltaSeconds` from the change in simulation tick. This is why pausing
+the game freezes the animation and a backgrounded tab accumulates no phase —
+structurally, with no special case in either path.
+
+The earlier √speed rule survives for the non-run states and the developer
+placeholder atlas. Non-locomotion states use a fixed slow rate, because a
+flight pose that flickered faster the quicker you flew would read as a
+malfunction. Two pacing models coexisting is deliberate but temporary; it
+should collapse when brake, airborne and flight artwork arrives.
 
 ### Until artwork exists, this draws nothing
 

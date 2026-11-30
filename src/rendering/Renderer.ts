@@ -26,6 +26,7 @@ import {
   Mesh,
   MeshBasicMaterial,
   Scene,
+  Vector3,
   WebGLRenderer,
   type Line,
   type LineSegments,
@@ -375,6 +376,32 @@ export class Renderer {
 
   get characterHaloIsBaked(): boolean {
     return this.characterSprite.haloIsBaked;
+  }
+
+  /**
+   * The character's drawn height in SCREEN PIXELS (M1.4-C1-V §8).
+   *
+   * Projects the body's world-space top and bottom through the live camera, so
+   * the figure includes perspective and the foreshortening a vertical billboard
+   * suffers under a camera looking down at it. That foreshortening is the
+   * reason this cannot be computed from the config: at 35° it costs 18%.
+   *
+   * Null when there is no artwork or the viewport has no height.
+   */
+  characterScreenHeightPixels(): number | null {
+    const extent = this.characterSprite.bodyWorldExtent();
+    if (extent === null) {
+      return null;
+    }
+    const { height } = this.canvasSize();
+    if (height <= 0) {
+      return null;
+    }
+    const camera = this.cameraController.camera;
+    const bottom = new Vector3(extent.bottom.x, extent.bottom.y, extent.bottom.z).project(camera);
+    const top = new Vector3(extent.top.x, extent.top.y, extent.top.z).project(camera);
+    // NDC spans -1..1 over the viewport, so half the height per unit.
+    return (Math.abs(top.y - bottom.y) * height) / 2;
   }
 
   /** The drawn size of the installed character artwork, or null if none. */
@@ -768,6 +795,17 @@ export class Renderer {
     }
   }
 
+  /**
+   * Simulated seconds elapsed, tracked from the simulation's tick count.
+   *
+   * The character animation advances on THIS rather than on wall-clock time
+   * (M1.4-C2 §7). A paused simulation runs no steps, so the tick does not
+   * move and the animation freezes; a backgrounded tab runs no frames at all.
+   * Reading the tick needs no new plumbing and cannot get out of step with the
+   * simulation, which a separately accumulated clock could.
+   */
+  private lastSimulationTick = 0;
+
   render(interpolationAlpha: number, frameDeltaSeconds: number): void {
     let rebased = false;
     for (const frame of this.simulation.drainRebaseTransforms()) {
@@ -794,6 +832,13 @@ export class Renderer {
     const z = previous.z + (current.z - previous.z) * alpha;
     const yaw =
       previous.yawRadians + shortestAngleDelta(previous.yawRadians, current.yawRadians) * alpha;
+
+    const tick = this.simulation.state.tick;
+    const fixedStep = 1 / this.config.simulation.fixedStepHz;
+    // Clamped at zero: a restored save or a developer jump can move the tick
+    // backwards, and a negative delta would run the animation in reverse.
+    const simulatedDeltaSeconds = Math.max(0, (tick - this.lastSimulationTick) * fixedStep);
+    this.lastSimulationTick = tick;
 
     const spriteActive = this.spriteExperiment?.visible === true;
     const productionSpriteActive = this.characterSprite.visible;
@@ -921,7 +966,7 @@ export class Renderer {
           secondsSinceLanding: this.secondsSinceLanding,
           walkSpeedMetresPerSecond: this.config.movement.walkSpeedMetresPerSecond,
         },
-        deltaSeconds: frameDeltaSeconds,
+        deltaSeconds: simulatedDeltaSeconds,
         camera,
         contactShadow:
           this.config.visual.effects.contactShadowEnabled && onRoad

@@ -99,8 +99,11 @@ change the production camera (a gameplay decision), raise `quadHeightScale` to
 about 1.2 to cancel the foreshortening (a one-line visual change), draw future
 artwork at the steeper angle (which would then not match A02), or accept it.
 
-**A03 should not be drawn until that is decided**, because a run cycle drawn at
-the wrong angle is eight frames of rework rather than one.
+**A03 was drawn before that was decided.** It was delivered at the same drawn
+perspective as A02, so the two cut together and the mismatch is unchanged
+rather than compounded — but the rework risk this paragraph warned about is now
+real: if the owner moves the production camera, both packages are affected, not
+one. Settle the camera before A04.
 
 **The feet anchor is the single most important number here.** Get it wrong and
 the character hovers above the road or sinks into it — a defect subtle enough
@@ -158,25 +161,38 @@ One column, four rows. Frames stacked vertically in the row order above.
 +--------+
 ```
 
-### `character-run-rear` — 2048 × 256
+### `character-run-rear` — 1536 × 256, as delivered
 
-One row, eight frames left to right, one full stride cycle.
+**This supersedes the eight-frame request.** A03 was delivered as **six**
+frames and six is what the engine plays. The frame count is read from the
+manifest, never assumed, so the delivery decided the number rather than this
+document — see M1.4-C2.
+
+One row, six frames left to right, one full stride cycle.
 
 ```
-+-----+-----+-----+-----+-----+-----+-----+-----+
-|  0  |  1  |  2  |  3  |  4  |  5  |  6  |  7  |
-+-----+-----+-----+-----+-----+-----+-----+-----+
++-----+-----+-----+-----+-----+-----+
+|  0  |  1  |  2  |  3  |  4  |  5  |
++-----+-----+-----+-----+-----+-----+
 ```
 
 Requirements specific to the run cycle:
 
-- **A full cycle: two footfalls, not one.** Frame 7 must lead cleanly back into
-  frame 0.
+- **A full cycle: two footfalls, not one.** The last frame must lead cleanly
+  back into frame 0. As delivered, frames 1 and 4 (0-indexed) are the contact
+  frames and the other four are airborne — measured, and visible in
+  screenshot 119.
 - **Vertical bob under 4% of frame height.** The engine plays this faster as
   the player speeds up (capped — see §5), and a pronounced bob that was
-  charming at 10 m/s reads as limping at 100.
-- The intended cycle duration is **0.55 s** at the walk speed. The engine
-  scales from there and the manifest records it.
+  charming at 10 m/s reads as limping at 100. A03 measures 7 px of bob on a
+  256 px frame, which is 2.7%.
+- The cycle duration the manifest records is **0.48 s** (six frames at 80 ms).
+  The engine treats that as the delivered cadence and scales from the curve in
+  §5, which is anchored independently of it.
+- **Do not reposition frames individually.** Every frame shares A02's ground
+  reference, which is what keeps the character the same size standing and
+  running. Re-anchoring each frame to its own lowest opaque pixel would delete
+  the airborne phase and make the run slide along the ground.
 
 ### Row indexing, for reference
 
@@ -192,35 +208,58 @@ v offset = 1 - (row + 1) / rows        // row 0 is the TOP of the image
 ## 5. Animation playback
 
 The engine owns timing; the artwork owns poses. Rates are in
-`DEFAULT_VISUAL_CONFIG.characterSprite`:
+`DEFAULT_VISUAL_CONFIG.characterSprite`.
 
-| | |
+**The run cadence is specified in frames per second, not cycles per second**,
+and it is an anchored curve rather than a formula (`RUN_ANIMATION_RATE_ANCHORS`
+in `src/config/GameConfig.ts`). M1.4-C2 replaced the earlier √speed rule,
+because a formula that is right at one end of a 10× speed range is wrong at the
+other, and a hand-placed curve can be judged at every speed the game actually
+reaches:
+
+| Speed | Frames per second |
 | --- | --- |
-| Walk | 1.8 cycles/s at the walk speed, scaling with √speed |
-| Run | 2.6 cycles/s at the walk speed, scaling with √speed |
-| **Hard cap** | **4.0 cycles/s** |
-| Idle, airborne, flight | 0.5 cycles/s, fixed |
+| 30 m/s | 10 |
+| 60 m/s | 12 |
+| 100 m/s | 13 |
+| 150 m/s | 14 |
+| 200 m/s | 15 |
+| **300 m/s** | **16, and this is the ceiling** |
 
-The cap is a requirement (§12: playback "must not scale without bound with
-physical velocity"). At the 300 m/s ceiling an uncapped square-root rate would
-be 15.9 cycles/s — a quarter of a cycle per rendered frame, which is a strobe,
-and on a journey of hundreds of hours it is a headache. Square-root rather than
-linear scaling because linear looked right at 10 m/s and absurd at 100.
+Below 30 m/s and above 300 m/s the end anchors are held; between anchors the
+rate is linearly interpolated. At six frames per cycle, 16 FPS is 2.67
+cycles/s.
+
+The bound is a requirement (§12: playback "must not scale without bound with
+physical velocity"). A 10× change in speed buys 1.6× the cadence, so the limbs
+never strobe — the curve is deliberately very flat, because at 300 m/s the
+character is only a few dozen pixels tall and leg cadence is not what sells the
+speed; the road rushing past is.
+
+Other states are fixed: idle, airborne and flight play at 0.5 cycles/s.
 
 ## 6. What the engine does with an incomplete delivery
 
 This is why the three-item package is sufficient. Each movement state resolves
 along a fallback chain until it finds an atlas that has it:
 
-| State | Falls back to | With the sample, draws |
-| --- | --- | --- |
-| `idle` | idle → run → walk | idle |
-| `walk` | walk → run → idle | run |
-| `run` | run → walk → idle | run |
-| `brake` | brake → run → walk → idle | run |
-| `airborne` | airborne → flight → run → idle | run |
-| `flight` | flight → airborne → run → idle | run |
-| `land` | land → idle → run | idle |
+With A02 and A03 both installed — the state of the game today:
+
+| State | Falls back to | Actually draws | Honest? |
+| --- | --- | --- | --- |
+| `idle` | idle → run → walk | A02 idle, correct direction | yes |
+| `walk` | walk → run → idle | **A03 run cycle** | no: walking plays a run |
+| `run` | run → walk → idle | A03 run cycle | yes |
+| `brake` | brake → run → walk → idle | **A03 run cycle** | no: braking plays a run |
+| `airborne` | airborne → flight → run → idle | **A03 run cycle** | no: jumping plays a run |
+| `flight` | flight → airborne → run → idle | **A03 run cycle** | no: flying plays a run |
+| `land` | land → idle → run | A02 idle | acceptable |
+
+Four of the seven states are substitutions, and the substitution is now an
+*animated* run rather than a static pose — which is more noticeable, not less:
+a jumping Goku visibly pedals. This is the cost of a six-frame delivery and it
+is recorded rather than hidden. A04 (brake) and A05 (airborne/flight) are what
+close it.
 
 Direction is then chosen from the directions **that atlas** supplies, so
 running while facing sideways draws the rear run and reports the error. Every
@@ -230,11 +269,20 @@ substitution is reported in the HUD; none is hidden.
 
 - **Contact shadow:** drawn by the engine as a separate ellipse on the road
   surface. Do not bake one into the frames.
-- **Halo / aura:** the engine has a configurable halo slot
-  (`effects.haloEnabled`, currently **off**). Do not draw an aura into the
-  character frames — it would be baked into every pose and could not be turned
-  off, and it would fight the alpha cut. If an aura is wanted it will be
-  requested as its own additive asset.
+- **Halo / aura: baked, by decision.** This originally asked for no baked
+  aura. A02 and A03 were both delivered with the halo painted in, and that is
+  now the convention rather than a deviation: the halo moves and deforms with
+  the head in a way a separate billboard cannot, and in A03 it bobs with the
+  stride. Every atlas sets `haloBaked: true` in the manifest, and the engine
+  **draws no halo of its own** when any installed atlas reports a baked one —
+  a test asserts that, because two halos over one head is the defect this
+  guards against.
+- Consequence for future packages: an atlas delivered **without** a baked halo
+  would put a haloless Goku next to a haloed one the moment the state changed.
+  Keep baking it, consistently, and keep reporting it in the manifest.
+- Consequence for measurement: the halo is **not body**. The scale reference is
+  soles-to-hair-tip, excluding it. Counting the halo inflates the measured
+  height by about 4% and would draw the character short.
 
 ## 8. File naming and delivery
 

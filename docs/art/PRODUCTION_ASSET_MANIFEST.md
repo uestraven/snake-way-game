@@ -2,11 +2,13 @@
 
 **Milestone:** M1.4-A §15
 **Machine-readable source of truth:** `public/assets/production-assets.json`
-**Status:** 13 assets declared. **8 missing, 4 technical placeholder, 0
-supplied, 1 integrated, 0 approved.**
+**Status:** 13 assets declared. **7 missing, 4 technical placeholder, 0
+supplied, 2 integrated, 0 approved.**
 
 `character-idle-directions` was delivered as art package A02 and integrated in
-M1.4-C1. It is `awaiting-approval`: the owner has not yet seen it in the game.
+M1.4-C1. `character-run-rear` was delivered as art package A03 and integrated
+in M1.4-C2. Both are `awaiting-approval`: the owner has not yet seen either in
+the game.
 
 This document explains the manifest. The manifest itself is the JSON file — it
 is what the engine reads, what the engine validates, and what changes when
@@ -59,17 +61,24 @@ placeholder stays. Neither ever quietly becomes "the artwork".
 | --- | --- | --- | --- |
 | `character-master-reference` | 2048² | reference sheet, never loaded | delivered with A02 |
 | `character-idle-directions` | 256 × 1024 | 4 directions × 1 idle frame | **integrated, awaiting approval** |
-| `character-run-rear` | 2048 × 256 | 1 direction × 8 run frames | missing — **requested** |
-| `character-run-directions` | 2048² | 8 directions × 8 run frames | missing — not requested |
+| `character-run-rear` | **1536 × 256** | 1 direction × **6** run frames | **integrated, awaiting approval** |
+| `character-run-directions` | 1536 × 2048 | 8 directions × 6 run frames | missing — not requested |
 | `character-airborne` | 1024² | 2 directions × airborne + land | missing — not requested |
 | `character-flight` | 1024 × 512 | 2 directions × 4 flight frames | missing — not requested |
 | `character-brake` | 1024 × 512 | 2 directions × 4 brake frames | missing — not requested |
 
-The first three are the whole of the first request (§11). The other four are
-declared so the eventual shape of the work is visible and are explicitly **not
-requested**: §11 forbids commissioning hundreds of frames before the sample is
-integrated and approved. Full specification:
-`CHARACTER_ASSET_SPECIFICATION.md`.
+The first three are the whole of the first request (§11) and **all three have
+now been delivered**. The other four are declared so the eventual shape of the
+work is visible and are explicitly **not requested**: §11 forbids commissioning
+hundreds of frames before the sample is integrated and approved. Full
+specification: `CHARACTER_ASSET_SPECIFICATION.md`.
+
+Two of those declarations were revised in M1.4-C2 to match what was actually
+delivered rather than what was asked for. `character-run-rear` arrived with
+**six** frames where eight were specified, and the engine reads the count from
+metadata, so six is what plays. `character-run-directions` was then revised
+from eight frames per direction to six: its rear row has to *be* A03 or the
+stride jumps when the player turns. See ADR-0026.
 
 ### Environment (5)
 
@@ -149,6 +158,6 @@ either geometry or a procedurally generated technical texture, the character is
 a primitive placeholder, and the one developer-only character atlas has the
 word PLACEHOLDER drawn on every frame and cannot reach a production build.
 
-**0 of 13 assets are approved. 1 is integrated.** Integration and approval are
+**0 of 13 assets are approved. 2 are integrated.** Integration and approval are
 separate axes for exactly this reason: the artwork is in the game so it can be
 judged, and judging it is the owner's.

@@ -17,7 +17,7 @@
  * asks the art agent for —
  *
  *   `character-idle-directions`  256 x 1024, 4 directions, 1 frame
- *   `character-run-rear`         2048 x 256, 1 direction, 8 frames
+ *   `character-run-rear`         1536 x 256, 1 direction, 6 frames
  *
  * — at the specified dimensions, with the specified feet anchor, in the
  * specified row and frame order. When the real files arrive they drop into the
@@ -42,6 +42,14 @@ export const SAMPLE_ANCHOR: AnchorMetadata = {
 };
 
 const FRAME_PIXELS = 256;
+
+/**
+ * Frames in the placeholder run cycle.
+ *
+ * SIX, matching the delivered A03 package rather than the eight the original
+ * specification asked for, so the developer comparison is like-for-like.
+ */
+export const SAMPLE_RUN_FRAMES = 6;
 
 /** The four directions of the first requested package, in row order. */
 export const SAMPLE_IDLE_DIRECTIONS: readonly number[] = [0, 45, -45, 180];
@@ -193,10 +201,10 @@ export function buildSampleAtlases(pixelated = false): readonly CharacterAtlas[]
   });
 
   // character-run-rear: 2048 x 256, eight frames left to right.
-  const run = canvasOf(FRAME_PIXELS * 8, FRAME_PIXELS);
+  const run = canvasOf(FRAME_PIXELS * SAMPLE_RUN_FRAMES, FRAME_PIXELS);
   run.context.clearRect(0, 0, run.canvas.width, run.canvas.height);
-  for (let frame = 0; frame < 8; frame += 1) {
-    drawFigure(run.context, frame * FRAME_PIXELS, 0, 0, 'run', frame, frame / 8);
+  for (let frame = 0; frame < SAMPLE_RUN_FRAMES; frame += 1) {
+    drawFigure(run.context, frame * FRAME_PIXELS, 0, 0, 'run', frame, frame / SAMPLE_RUN_FRAMES);
   }
 
   return [
@@ -214,8 +222,8 @@ export function buildSampleAtlases(pixelated = false): readonly CharacterAtlas[]
       texture: textureOf(run.canvas, 'placeholder:run-rear', pixelated),
       states: ['run'],
       directionDegrees: [0],
-      framesPerRow: 8,
-      frameCount: 8,
+      framesPerRow: SAMPLE_RUN_FRAMES,
+      frameCount: SAMPLE_RUN_FRAMES,
       anchor: SAMPLE_ANCHOR,
     },
   ];

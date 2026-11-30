@@ -30,6 +30,7 @@ import { Simulation } from './core/Simulation.js';
 import { DEVTOOLS_ENABLED } from './devtools/devtoolsEnabled.js';
 import { hashSeedString } from './core/Rng.js';
 import { steeringSensitivityAt } from './player/PlayerPhysics.js';
+import { experienceForMaxRunSpeed, maxRunSpeedForExperience } from './core/Progression.js';
 import { formationForStation } from './world/Formations.js';
 import { loadRouteManifest } from './world/RouteManifestLoader.js';
 import { loadProductionManifest } from './assets/loadProductionManifest.js';
@@ -158,13 +159,114 @@ export interface SnakeWayDebugBridge {
     readonly drawnBodyHeightMetres: number | null;
     readonly atlasCount: number;
   };
+  /**
+   * Grants the experience needed to reach a given max run speed.
+   *
+   * Developer-only and it suspends saving. Exists because evaluating the
+   * camera at 300 m/s otherwise means running for hours: the speed ceiling is
+   * earned, by design (R08), and this is the only way to reach the top of it
+   * in a test.
+   */
+  setExperienceForSpeed(speedMetresPerSecond: number): void;
+  /**
+   * M1.4-C2 animation controls. Developer-only, rendering-only.
+   *
+   * `framesPerSecond` overrides the §6 speed curve with a fixed rate, which is
+   * what §5's 6 / 9 / 12.5 / 15 / 18 FPS comparison needs. `paused` freezes
+   * the cycle and `frame` forces an index, so together they are the
+   * step-one-frame control. Null on any field restores normal playback.
+   */
+  setAnimation(options: {
+    readonly framesPerSecond?: number | null;
+    readonly paused?: boolean;
+    readonly frame?: number | null;
+    readonly runThresholdMetresPerSecond?: number;
+    readonly runThresholdHysteresisMetresPerSecond?: number;
+  }): void;
+  animation(): {
+    readonly drawnState: string;
+    readonly requestedState: string;
+    readonly substituted: boolean;
+    readonly frame: number;
+    readonly frameCount: number;
+    readonly framesPerSecond: number;
+    readonly paused: boolean;
+    readonly atlasCount: number;
+    readonly speedMetresPerSecond: number;
+  };
   setSpriteTuning(options: {
     readonly quadHeightScale?: number;
     readonly verticalOffsetMetres?: number;
     readonly contactShadowScale?: number;
+    readonly contactShadowOpacity?: number;
+    readonly contactShadowSoftness?: number;
     readonly pixelated?: boolean;
     readonly alphaTest?: number;
   }): void;
+  /**
+   * M1.4-C1-V camera trial. Developer-only, rendering-only, never persisted.
+   *
+   * `depressionDegrees` is the line of sight to the character's mid-height,
+   * not the camera's elevation. Null restores the production camera.
+   */
+  setCameraTrial(
+    trial: {
+      /** Line of sight to the character's mid-height. */
+      readonly depressionDegrees?: number;
+      /**
+       * Camera height above the character's feet, as an alternative to
+       * `depressionDegrees`.
+       *
+       * Accepted because "distance and height" is how a camera is naturally
+       * described — it is what the production config uses — while the angle is
+       * what the artwork cares about. Giving one derives the other, and the
+       * report prints both so they cannot drift apart in conversation.
+       */
+      readonly heightMetres?: number;
+      readonly distanceMetres?: number;
+      readonly fieldOfViewDegrees?: number;
+    } | null,
+  ): void;
+  /**
+   * Toggles the M0.1 speed-aware camera, which is OFF for the main route.
+   *
+   * Developer-only. Exposed so the high-speed camera behaviour can be
+   * measured rather than argued about: it pulls the camera back, narrows the
+   * field of view and extends the look-ahead with speed, which is the shape of
+   * the fix for the character shrinking at speed.
+   */
+  setCameraSpeedAware(enabled: boolean): void;
+  /**
+   * Camera response trial for high speed (M1.4-C1-V follow-up).
+   *
+   * The character shrinking at speed is not a depression problem: it is the
+   * camera's position smoothing lagging a fast subject by
+   * `speed * halfLife / ln 2`, which is 52 m at 300 m/s. These presets exist
+   * so the alternatives can be compared mid-run rather than argued about.
+   *
+   * - `shipping` — the production camera, 120 ms smoothing, speed-aware off.
+   * - `speed-aware` — M0.1's full package, rescaled from its 27,778 m/s
+   *   reference (100,000 km/h, calibrated for the speed fixtures) to 300 m/s,
+   *   where it is otherwise only 1% engaged. Pulls back 3x, up 2.6x, narrows
+   *   to 34 degrees, 50 ms smoothing.
+   * - `responsive` — the production FRAMING kept exactly, with only the
+   *   smoothing shortened to 50 ms at speed. Changes far less and measures
+   *   about the same, because speed-aware's pull-back cancels its own narrower
+   *   field of view.
+   * - `responsive-30` — the same with 30 ms, for comparison.
+   *
+   * Developer-only, never persisted, and it suspends saving.
+   */
+  setCameraResponse(preset: 'shipping' | 'speed-aware' | 'responsive' | 'responsive-30'): void;
+  cameraTrial(): {
+    readonly active: boolean;
+    readonly measuredDepressionDegrees: number;
+    readonly followDistanceMetres: number;
+    readonly followHeightMetres: number;
+    readonly fieldOfViewDegrees: number;
+    readonly characterScreenHeightPixels: number | null;
+    readonly viewportHeightPixels: number;
+  };
   /**
    * Installs the labelled placeholder atlases through the PRODUCTION path.
    *
@@ -1096,6 +1198,90 @@ function boot(): void {
         });
       },
       setHudVisible: (visible: boolean) => hud.setVisible(visible),
+      setExperienceForSpeed: (speedMetresPerSecond: number) => {
+        manager.suspendForDeveloperUse('granted experience to reach a target speed');
+        const experience = experienceForMaxRunSpeed(speedMetresPerSecond, config.progression);
+        simulation.state.progression.experienceMetres = experience;
+        simulation.state.progression.maxRunSpeedMetresPerSecond = maxRunSpeedForExperience(
+          experience,
+          config.progression,
+        );
+      },
+      setCameraTrial: (trial) => {
+        if (trial === null) {
+          renderer.cameraController.setTrial(null);
+          return;
+        }
+        // A developer camera change, so it reports itself and the session
+        // stops saving -- the same rule every other developer operation
+        // follows.
+        manager.suspendForDeveloperUse('camera trial');
+        const distance = trial.distanceMetres ?? config.camera.followDistanceMetres;
+        const aimHeight = config.character.heightMetres / 2;
+        // Either form is accepted; a height is converted to the angle it
+        // implies, so the camera has exactly one notion of where it sits.
+        const depression =
+          trial.depressionDegrees ??
+          (trial.heightMetres === undefined
+            ? config.camera.followHeightMetres
+            : (Math.atan2(trial.heightMetres - aimHeight, distance) * 180) / Math.PI);
+        renderer.cameraController.setTrial({
+          depressionDegrees: depression,
+          distanceMetres: distance,
+          targetHeightMetres: aimHeight,
+          ...(trial.fieldOfViewDegrees === undefined
+            ? {}
+            : { fieldOfViewDegrees: trial.fieldOfViewDegrees }),
+        });
+      },
+      setCameraSpeedAware: (enabled: boolean) => {
+        manager.suspendForDeveloperUse('speed-aware camera toggled');
+        applyConfig({ ...config, camera: { ...config.camera, speedAware: enabled } });
+      },
+      setCameraResponse: (preset) => {
+        manager.suspendForDeveloperUse(`camera response trial: ${preset}`);
+        const base = baseConfig.camera;
+        // Every preset is expressed as a delta from the SHIPPING camera, so
+        // switching between them repeatedly cannot accumulate drift.
+        const camera =
+          preset === 'shipping'
+            ? { ...base }
+            : preset === 'speed-aware'
+              ? {
+                  ...base,
+                  speedAware: true,
+                  // The whole finding: M0.1 calibrated this for its
+                  // 100,000 km/h fixtures, so at the game's actual 300 m/s
+                  // ceiling the blend sits at t = 0.01 and the speed-aware
+                  // camera does essentially nothing.
+                  speedAwareReferenceSpeedMetresPerSecond: 300,
+                }
+              : {
+                  ...base,
+                  speedAware: true,
+                  speedAwareReferenceSpeedMetresPerSecond: 300,
+                  // Production framing held exactly: no pull-back, no rise, no
+                  // narrowing. The blend machinery is used for the SMOOTHING
+                  // alone, which is the thing actually causing the shrink.
+                  fastFollowDistanceMultiplier: 1,
+                  fastFollowHeightMultiplier: 1,
+                  fastFieldOfViewDegrees: base.fieldOfViewDegrees,
+                  fastPositionSmoothingHalfLifeSeconds: preset === 'responsive-30' ? 0.03 : 0.05,
+                };
+        applyConfig({ ...config, camera });
+      },
+      cameraTrial: () => {
+        const settings = renderer.cameraSettings;
+        return {
+          active: renderer.cameraController.trialActive,
+          measuredDepressionDegrees: renderer.cameraController.measuredDepressionDegrees,
+          followDistanceMetres: settings.followDistanceMetres,
+          followHeightMetres: settings.followHeightMetres,
+          fieldOfViewDegrees: settings.fieldOfViewDegrees,
+          characterScreenHeightPixels: renderer.characterScreenHeightPixels(),
+          viewportHeightPixels: renderer.renderer.domElement.clientHeight,
+        };
+      },
       setCharacterSource: async (source) => {
         if (source === 'placeholder') {
           const { buildSampleAtlases } = await import('./devtools/SampleAtlas.js');
@@ -1150,6 +1336,48 @@ function boot(): void {
           quadHeightMetres: metrics?.quadHeightMetres ?? null,
           drawnBodyHeightMetres: metrics?.bodyHeightMetres ?? null,
           atlasCount: renderer.characterSpriteDiagnostics.atlasCount,
+        };
+      },
+      setAnimation: (options) => {
+        // Rendering-only: `CharacterSpriteConfig` is read by src/rendering/
+        // alone, and the structural test fails if core, world or player ever
+        // reads it.
+        applyConfig({
+          ...config,
+          visual: {
+            ...config.visual,
+            characterSprite: {
+              ...config.visual.characterSprite,
+              ...(options.framesPerSecond === undefined
+                ? {}
+                : { runFramesPerSecondOverride: options.framesPerSecond }),
+              ...(options.paused === undefined ? {} : { animationPaused: options.paused }),
+              ...(options.frame === undefined ? {} : { animationFrameOverride: options.frame }),
+              ...(options.runThresholdMetresPerSecond === undefined
+                ? {}
+                : { runThresholdMetresPerSecond: options.runThresholdMetresPerSecond }),
+              ...(options.runThresholdHysteresisMetresPerSecond === undefined
+                ? {}
+                : {
+                    runThresholdHysteresisMetresPerSecond:
+                      options.runThresholdHysteresisMetresPerSecond,
+                  }),
+            },
+          },
+        });
+      },
+      animation: () => {
+        const sprite = renderer.characterSpriteDiagnostics;
+        return {
+          drawnState: sprite.drawnState,
+          requestedState: sprite.requestedState,
+          substituted: sprite.stateSubstituted,
+          frame: sprite.frame,
+          frameCount: sprite.frameCount,
+          framesPerSecond: sprite.framesPerSecond,
+          paused: sprite.paused,
+          atlasCount: sprite.atlasCount,
+          speedMetresPerSecond: simulation.state.player.speedMetresPerSecond,
         };
       },
       setSpriteTuning: (options) => {

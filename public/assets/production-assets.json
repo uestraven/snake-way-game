@@ -65,69 +65,75 @@
     },
     {
       "id": "character-run-rear",
-      "filename": "art/goku-run-rear.png",
+      "filename": "art/character-run-rear.png",
       "kind": "sprite-atlas",
       "format": "png",
-      "widthPixels": 2048,
+      "widthPixels": 1536,
       "heightPixels": 256,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "The running cycle seen from behind, which is the view the player looks at for the entire journey.",
+      "usage": "Grounded running in the rear-facing directional range. Also used as the documented temporary fallback for walking, braking, jumping, falling and flight, none of which have artwork yet.",
       "tiling": "clamp",
       "animation": {
-        "frameCount": 8,
-        "cycleSeconds": 0.55,
-        "framesPerRow": 8,
+        "frameCount": 6,
+        "framesPerRow": 6,
+        "cycleSeconds": 0.48,
         "states": ["run"],
         "directionDegrees": [0]
       },
       "anchor": {
         "feetU": 0.5,
-        "feetV": 0.94,
-        "characterHeightFraction": 0.72
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
       },
-      "integrationStatus": "missing",
-      "approvalStatus": "not-submitted",
-      "purpose": "The one animation in the first requested package. The rear run is the single most-seen artwork in the game, so it is drawn and approved before any other animation is commissioned.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
+      "purpose": "Art package A03, delivered and integrated. The rear-facing running cycle, six frames. The single most-seen artwork in the game: the player looks at this view for the whole journey. Preliminary technical integration only; artistic approval pending in-game evaluation.",
       "acceptanceCriteria": [
-        "Exactly eight frames left to right, each 256x256, forming a seamless loop: frame 8 must lead back into frame 1.",
-        "A full stride cycle: two footfalls, not one.",
-        "Feet anchor identical to character-idle-directions, so the two atlases are interchangeable without the character changing height.",
-        "Vertical bob kept under 4% of frame height; a larger bob reads as limping at speed.",
-        "2 px of fully transparent margin inside every frame edge; no gutters between frames.",
-        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
-      ]
+        "VERIFIED 1536x256 RGBA PNG with an embedded sRGB profile (iCCP).",
+        "VERIFIED six 256x256 frames in one horizontal row, playback order left to right.",
+        "VERIFIED all six frames distinct, by per-frame SHA-256.",
+        "VERIFIED horizontal centres within 0.5 px of the frame centre.",
+        "VERIFIED halo baked in, and it bobs WITH the head rather than independently.",
+        "MEASURED feet bottom 237-241 px: the feet leave the ground during the cycle, which is the run and not a misalignment. The common ground reference is A02's, so contact frames land on the road and lifted frames sit up to 3.6 cm above it.",
+        "MEASURED body height 212-215 px, mean 213.17, against A02's 218.25. Scaled by A02's reference so the character does not change size between standing and running.",
+        "MEASURED head bob 7 px (5.6 cm), within the 4%-of-frame guidance.",
+        "PENDING the owner in-game visual approval of the cadence and the cycle."
+      ],
+      "haloBaked": true
     },
     {
       "id": "character-run-directions",
       "filename": "art/goku-run-directions.png",
       "kind": "sprite-atlas",
       "format": "png",
-      "widthPixels": 2048,
+      "widthPixels": 1536,
       "heightPixels": 2048,
       "colourSpace": "srgb",
       "transparency": true,
       "usage": "The running cycle in every direction, once four views have been approved.",
       "tiling": "clamp",
       "animation": {
-        "frameCount": 8,
-        "cycleSeconds": 0.55,
-        "framesPerRow": 8,
+        "frameCount": 6,
+        "cycleSeconds": 0.48,
+        "framesPerRow": 6,
         "states": ["run"],
         "directionDegrees": [0, 45, 90, 135, 180, -135, -90, -45]
       },
       "anchor": {
         "feetU": 0.5,
-        "feetV": 0.94,
-        "characterHeightFraction": 0.72
+        "feetV": 0.943359,
+        "characterHeightFraction": 0.8525
       },
       "integrationStatus": "missing",
       "approvalStatus": "not-submitted",
-      "purpose": "The full-coverage run cycle. NOT requested yet: section 11 forbids commissioning hundreds of frames before the sample is integrated and approved.",
+      "purpose": "The full-coverage run cycle. NOT requested yet: section 11 forbids commissioning hundreds of frames before the sample is integrated and approved. Revised in M1.4-C2 to SIX frames per direction and A02's anchor, so the full package matches the delivered A03 rear cycle rather than the superseded eight-frame request. Eight frames per direction would not cut against A03's six.",
       "acceptanceCriteria": [
         "Eight directions at 45-degree spacing, in the declared row order.",
+        "Six frames per direction, matching the delivered A03 rear cycle exactly in phase, so the rear row IS A03 and switching direction mid-stride does not jump.",
         "Every direction loops seamlessly and all eight share one stride phase, so the direction can change mid-cycle without the feet jumping.",
-        "Halo baked into the artwork, consistent with A02, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
+        "The same ground reference as A02 and A03 for every frame and every direction. Do not re-anchor frames individually: the airborne phase of the stride is intended and re-anchoring would delete it.",
+        "Halo baked into the artwork, consistent with A02 and A03, and set haloBaked true in this manifest entry on delivery. The engine draws no halo of its own, so an atlas without one would show a haloless Goku next to a haloed one."
       ]
     },
     {

@@ -143,7 +143,7 @@ describe('A02 production atlas, as delivered (§2, §12)', () => {
         let halo = 0;
         let hair = 0;
         for (let x = 0; x < png.width; x += 1) {
-          const offset = (y * png.width + x) * 4;
+          const offset = (y * png.width + x) * png.channels;
           const alpha = png.pixels[offset + 3] ?? 0;
           const r = png.pixels[offset] ?? 0;
           const g = png.pixels[offset + 1] ?? 0;
@@ -202,7 +202,7 @@ describe('A02 production atlas, as delivered (§2, §12)', () => {
       let count = 0;
       for (let y = top; y < top + 90; y += 1) {
         for (let x = 0; x < png.width; x += 1) {
-          const offset = (y * png.width + x) * 4;
+          const offset = (y * png.width + x) * png.channels;
           if ((png.pixels[offset + 3] ?? 0) <= 128) {
             continue;
           }

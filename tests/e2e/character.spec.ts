@@ -28,17 +28,23 @@ async function bootWithArtwork(page: Page): Promise<void> {
 }
 
 test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
-  test('integrates one atlas with no refusals and no console errors', async ({ page }) => {
+  test('integrates the delivered atlases with no refusals and no console errors', async ({
+    page,
+  }) => {
     const errors = collectConsoleErrors(page);
     await bootWithArtwork(page);
     const state = await visuals(page);
 
     expect(state.hasCharacterArtwork).toBe(true);
-    expect(state.characterAtlasCount).toBe(1);
+    // TWO since M1.4-C2: A02's four idle views and A03's six-frame run cycle.
+    // This figure is the count of atlases the sprite holds, and it rises with
+    // each delivered package -- see ADR-0025.
+    expect(state.characterAtlasCount).toBe(2);
+    // Still four, because DIRECTIONS come from A02. A03 supplies one.
     expect(state.characterDirectionCount).toBe(4);
-    // One asset integrated, and the other twelve still honestly reported as
+    // Two assets integrated, and the other eleven still honestly reported as
     // missing or placeholder.
-    expect(state.assetStatus).toContain('1 integrated');
+    expect(state.assetStatus).toContain('2 integrated');
     expect(state.assetStatus).toContain('0 approved');
     expect(state.assetFailures).toBe(0);
     expect(state.assetStatus).not.toContain('REFUSED');
@@ -94,12 +100,42 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
       throw new Error('the character never reached running speed');
     }
     expect(running.hasCharacterArtwork).toBe(true);
-    // The package has idle poses only, so a run request draws the idle frame
-    // and REPORTS the substitution. §7 requires this to be documented rather
-    // than disguised, and the HUD says so too.
-    expect(running.characterDrawnState).toBe('idle');
-    expect(running.characterStateSubstituted).toBe(true);
+    // Since M1.4-C2 a run request draws a REAL run: A03 supplies the state, so
+    // nothing is substituted and nothing needs reporting.
     expect(running.characterRequestedState).toBe('run');
+    expect(running.characterDrawnState).toBe('run');
+    expect(running.characterStateSubstituted).toBe(false);
+
+    // The property this test was written to defend is still the live one, just
+    // for a different state. A03 contains `run` and nothing else, so FLIGHT
+    // has no artwork, falls back to the run cycle, and must SAY so -- §7
+    // requires the incompleteness documented rather than disguised, and the
+    // developer HUD shows it.
+    // Flight is toggled with F, edge-triggered (`src/core/InputManager.ts`),
+    // and costs stamina -- so stamina is topped up first, as a developer write
+    // that suspends saving like any other.
+    await page.evaluate(() => window.__snakeWay?.setStamina(Number.MAX_SAFE_INTEGER));
+    await page.keyboard.press('f');
+    await page.keyboard.down('w');
+    const inFlight = await page.waitForFunction(
+      () => {
+        const state = window.__snakeWay?.visuals();
+        return state !== undefined && state.characterRequestedState === 'flight' ? state : null;
+      },
+      undefined,
+      { timeout: 30_000 },
+    );
+    const flight = await inFlight.jsonValue();
+    await page.keyboard.up('w');
+    await page.keyboard.press('f');
+    if (flight === null) {
+      throw new Error('the character never reached flight');
+    }
+    expect(flight.characterRequestedState).toBe('flight');
+    // Falls back to the run cycle -- a flying Goku visibly pedals, which is
+    // the documented M1.4-C2 limitation and the reason A05 is needed.
+    expect(flight.characterDrawnState).toBe('run');
+    expect(flight.characterStateSubstituted).toBe(true);
   });
 
   test('keeps the character on the road across a floating-origin rebase', async ({ page }) => {
@@ -146,7 +182,7 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
     }
     // The artwork is still installed and still drawing after the origin moved.
     expect(afterRebase.visuals.hasCharacterArtwork).toBe(true);
-    expect(afterRebase.visuals.characterAtlasCount).toBe(1);
+    expect(afterRebase.visuals.characterAtlasCount).toBe(2);
     expect(settled.hasCharacterArtwork).toBe(true);
     // And the character is still on the road rather than left behind at the
     // old origin — which is what a rebase bug would look like.
@@ -174,7 +210,7 @@ test.describe('M1.4-C1 developer comparison and inspection (§4, §9)', () => {
         expect(inspection?.haloBaked).toBe(false);
       }
       if (source === 'production') {
-        expect(inspection?.atlasCount).toBe(1);
+        expect(inspection?.atlasCount).toBe(2);
         expect(inspection?.haloBaked).toBe(true);
         expect(inspection?.drawnBodyHeightMetres ?? 0).toBeCloseTo(1.75, 6);
       }

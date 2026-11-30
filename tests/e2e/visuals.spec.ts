@@ -351,32 +351,39 @@ test.describe('M1.4-A character pipeline', () => {
     );
     const state = await visuals(page);
 
-    // THIS TEST'S PREMISE CHANGED IN M1.4-C1, deliberately.
+    // THIS TEST'S PREMISE CHANGES WITH EVERY ART DELIVERY, deliberately.
     //
-    // It used to assert that NO production artwork existed, which was true
-    // when M1.4-A wrote it and is no longer: art package A02 delivered Goku's
-    // four standing views. The assertion was correct and its premise expired,
-    // so what it checks has been updated rather than the test deleted — its
-    // real subject is section 15's rule that the pipeline reports what it has
-    // honestly, and that rule has not changed.
+    // It originally asserted that NO production artwork existed, which was
+    // true when M1.4-A wrote it. A02 made it false (M1.4-C1) and A03 made it
+    // false again (M1.4-C2). The assertion was correct each time and its
+    // premise expired each time, so the counts are updated rather than the
+    // test deleted — its real subject is section 15's rule that the pipeline
+    // reports what it has HONESTLY, and that rule has not changed.
+    //
+    // The counts are deliberately exact rather than ranged. A ranged
+    // assertion would survive a delivery silently, which is the opposite of
+    // what this test is for: the whole point is that adding artwork forces
+    // someone to look at this number and confirm it is what they intended.
     //
     // The counts must come from a manifest that actually loaded. An earlier
     // version matched /missing|placeholder|manifest/, which a FAILED manifest
     // fetch also satisfies — its error message contains the word "manifest".
     expect(state.assetStatus).toContain('13 declared');
-    expect(state.assetStatus).toContain('8 missing');
+    expect(state.assetStatus).toContain('7 missing');
     expect(state.assetStatus).toContain('4 placeholder');
-    expect(state.assetStatus).toContain('1 integrated');
-    // Nothing is approved, and only the owner may change that.
+    expect(state.assetStatus).toContain('2 integrated');
+    // Nothing is approved, and only the owner may change that. TWO packages
+    // are now integrated and unapproved, which is the state section 15
+    // describes and not a bookkeeping lapse.
     expect(state.assetStatus).toContain('0 approved');
     expect(state.assetStatus).not.toContain('REFUSED');
-    // Zero GENUINE failures: eight assets do not exist and four are technical
+    // Zero GENUINE failures: seven assets do not exist and four are technical
     // placeholders, and none of those is a failure. This assertion caught the
     // reverse -- a healthy build reporting ten refusals.
     expect(state.assetFailures).toBe(0);
-    // And the one delivered asset is installed rather than merely counted.
+    // And both delivered assets are installed rather than merely counted.
     expect(state.hasCharacterArtwork).toBe(true);
-    expect(state.characterAtlasCount).toBe(1);
+    expect(state.characterAtlasCount).toBe(2);
   });
 
   test('runs the production sprite path with the labelled sample atlas', async ({ page }) => {

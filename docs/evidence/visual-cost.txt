@@ -64,10 +64,10 @@ of magnitude finer, and is seamless because every tile length divides the chunk.
 -------------------------------------------------------------------
 
 steps measured      6000
-median              7.5 µs
-95th percentile     13.0 µs
-worst              5951.5 µs
-median as % of a 16.7 ms frame   0.045%
+median              7.3 µs
+95th percentile     13.1 µs
+worst              14440.4 µs
+median as % of a 16.7 ms frame   0.044%
 
 The simulation is a rounding error in the frame budget, which is what makes a
 rendering milestone safe to attempt: essentially the whole frame is available
@@ -77,10 +77,10 @@ to the renderer, and a preset that costs 10 ms still holds 60 fps.
 -----------------------------
 
 declared assets            13
-missing (nothing exists)   9
+missing (nothing exists)   7
 technical placeholder      4
 supplied, not integrated   0
-integrated                 0
+integrated                 2
 APPROVED                   0
 validation problems        0
 

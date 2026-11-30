@@ -283,6 +283,57 @@ export function createCloudSheetTexture(
 }
 
 /**
+ * A soft radial falloff for the character's contact shadow (M1.4-C1-V §3).
+ *
+ * A technical material, not artwork: it is a radial alpha gradient and nothing
+ * else. `softness` is the fraction of the radius over which the alpha fades,
+ * so 0 gives the hard-edged disc that shipped in M1.4-C1 and 1 fades from the
+ * very centre.
+ *
+ * The alpha is premultiplied into white so the material's own colour and
+ * opacity still control the tint and the strength; this texture only decides
+ * the SHAPE of the falloff.
+ */
+export function createContactShadowTexture(softness: number, pixels = 128): Texture {
+  const canvas = createCanvas(pixels, pixels);
+  const context = context2d(canvas);
+  const image = context.createImageData(pixels, pixels);
+  const centre = (pixels - 1) / 2;
+  const clamped = Math.min(1, Math.max(0, softness));
+  // Where the fade begins, as a fraction of the radius.
+  const inner = 1 - clamped;
+  for (let y = 0; y < pixels; y += 1) {
+    for (let x = 0; x < pixels; x += 1) {
+      const distance = Math.hypot(x - centre, y - centre) / centre;
+      let alpha: number;
+      if (distance >= 1) {
+        alpha = 0;
+      } else if (distance <= inner) {
+        alpha = 1;
+      } else {
+        const t = (distance - inner) / Math.max(1e-6, 1 - inner);
+        // Smoothstep rather than linear: a linear falloff leaves a visible
+        // ring where the gradient starts.
+        alpha = 1 - t * t * (3 - 2 * t);
+      }
+      const offset = (y * pixels + x) * 4;
+      image.data[offset] = 255;
+      image.data[offset + 1] = 255;
+      image.data[offset + 2] = 255;
+      image.data[offset + 3] = Math.round(alpha * 255);
+    }
+  }
+  context.putImageData(image, 0, 0);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = LinearFilter;
+  texture.magFilter = LinearFilter;
+  texture.name = 'technical:contact-shadow';
+  return texture;
+}
+
+/**
  * A labelled stand-in for a missing character sprite sheet.
  *
  * Deliberately ugly and deliberately labelled "NO ART": section 15 forbids

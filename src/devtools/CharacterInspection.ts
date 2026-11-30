@@ -67,6 +67,17 @@ export const INSPECTION_LOCATIONS: readonly InspectionLocation[] = [
     formation: 'road elevation -85 m, cloud top -60 m',
   },
   {
+    id: 'descending',
+    label: 'Descending road',
+    // The steepest sustained descent found by scanning the first 1,200 km:
+    // -6.1% averaged over 400 m. M1.4-C1-V section 6 asks for a descending
+    // scene, and a camera's depression reads differently going downhill --
+    // the road falls away from the view ray, so a shallow camera sees less of
+    // it.
+    stationMetres: 829_600,
+    formation: 'sustained -6.1% descent over 400 m',
+  },
+  {
     id: 'serpentine',
     label: 'Nearby serpentine formation',
     stationMetres: 890_000,

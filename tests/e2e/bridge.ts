@@ -162,14 +162,55 @@ declare global {
         drawnBodyHeightMetres: number | null;
         atlasCount: number;
       };
+      setAnimation: (options: {
+        framesPerSecond?: number | null;
+        paused?: boolean;
+        frame?: number | null;
+        runThresholdMetresPerSecond?: number;
+        runThresholdHysteresisMetresPerSecond?: number;
+      }) => void;
+      animation: () => {
+        drawnState: string;
+        requestedState: string;
+        substituted: boolean;
+        frame: number;
+        frameCount: number;
+        framesPerSecond: number;
+        paused: boolean;
+        atlasCount: number;
+        speedMetresPerSecond: number;
+      };
       setSpriteTuning: (options: {
         quadHeightScale?: number;
         verticalOffsetMetres?: number;
         contactShadowScale?: number;
         contactShadowOpacity?: number;
+        contactShadowSoftness?: number;
         pixelated?: boolean;
         alphaTest?: number;
       }) => void;
+      setExperienceForSpeed: (speedMetresPerSecond: number) => void;
+      setCameraTrial: (
+        trial: {
+          depressionDegrees?: number;
+          heightMetres?: number;
+          distanceMetres?: number;
+          fieldOfViewDegrees?: number;
+        } | null,
+      ) => void;
+      setCameraSpeedAware: (enabled: boolean) => void;
+      setCameraResponse: (
+        preset: 'shipping' | 'speed-aware' | 'responsive' | 'responsive-30',
+      ) => void;
+      cameraTrial: () => {
+        active: boolean;
+        measuredDepressionDegrees: number;
+        followDistanceMetres: number;
+        followHeightMetres: number;
+        fieldOfViewDegrees: number;
+        characterScreenHeightPixels: number | null;
+        viewportHeightPixels: number;
+      };
       /** The live simulation. Used only to reach developer navigation. */
       simulation: { devJumpToStation: (stationMetres: number) => void };
       /** The live config, for asserting that visuals cannot change physics. */

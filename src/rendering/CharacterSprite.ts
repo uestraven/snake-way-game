@@ -20,7 +20,7 @@
  * actually contains:
  *
  *   idle: 4 directions, 1 frame each      -> one file
- *   run:  1 direction (rear), 8 frames    -> one file
+ *   run:  1 direction (rear), 6 frames    -> one file
  *
  * and resolution happens in two steps: find an atlas that has the state (or
  * the nearest fallback state), then pick the nearest direction *that atlas*
@@ -58,6 +58,23 @@ import {
   type Texture,
 } from 'three';
 import type { AnchorMetadata } from '../assets/AssetManifest.js';
+import { createContactShadowTexture } from './TexturePatterns.js';
+
+/**
+ * The soft contact-shadow texture, or null where there is no canvas.
+ *
+ * The only DOM-less consumer is the test suite, which constructs sprites in
+ * Node to check anchoring and scale arithmetic and has no opinion about how
+ * the shadow's edge looks. Returning null there keeps those tests able to
+ * build a sprite; in a browser the texture is always created, and a missing
+ * canvas in a browser would have failed long before this line.
+ */
+function softShadowTexture(softness: number): Texture | null {
+  if (globalThis.document === undefined) {
+    return null;
+  }
+  return createContactShadowTexture(softness);
+}
 import type { CharacterConfig, CharacterSpriteConfig } from '../config/GameConfig.js';
 import {
   advancePhase,
@@ -66,6 +83,7 @@ import {
   frameForPhase,
   playbackCyclesPerSecond,
   relativeFacingRadians,
+  runFramesPerSecond,
   type CharacterAnimationState,
   type MovementSnapshot,
 } from './SpriteDirection.js';
@@ -84,6 +102,11 @@ export interface CharacterSpriteDiagnostics {
   readonly stateSubstituted: boolean;
   readonly frame: number;
   readonly cyclesPerSecond: number;
+  /** Frames per second actually being played (M1.4-C2 §5, §6). */
+  readonly framesPerSecond: number;
+  /** Frames in the active atlas's cycle, read from its metadata. */
+  readonly frameCount: number;
+  readonly paused: boolean;
 }
 
 /** One delivered atlas file, as the manifest describes it. */
@@ -113,6 +136,15 @@ export interface CharacterSpriteUpdate {
   readonly position: { readonly x: number; readonly y: number; readonly z: number };
   readonly characterYawRadians: number;
   readonly movement: MovementSnapshot;
+  /**
+   * SIMULATED seconds since the last update, not wall-clock.
+   *
+   * §7 requires that pausing freezes the animation and that a backgrounded
+   * simulation does not advance it. Both come free from simulated time: a
+   * paused simulation produces zero, and a hidden tab runs no steps. Driving
+   * from wall-clock meant the run cycle kept playing behind the pause menu,
+   * which is what it did before this milestone.
+   */
   readonly deltaSeconds: number;
   readonly camera: Camera;
   /** Where the contact shadow belongs, or null while airborne or off-road. */
@@ -153,9 +185,12 @@ export class CharacterSprite {
   readonly shadow: Mesh;
 
   private config: CharacterSpriteConfig;
+  private shadowTexture: Texture | null;
   private readonly character: CharacterConfig;
   private entries: AtlasEntry[] = [];
   private phase = 0;
+  /** Previous running decision, for the §7 hysteresis band. */
+  private wasRunning = false;
   private diagnostics: CharacterSpriteDiagnostics;
 
   constructor(character: CharacterConfig, config: CharacterSpriteConfig) {
@@ -164,12 +199,15 @@ export class CharacterSprite {
     this.root.name = 'character-sprite';
     this.root.visible = false;
 
+    this.shadowTexture = softShadowTexture(config.contactShadowSoftness);
     this.shadow = new Mesh(
-      new CircleGeometry(character.radiusMetres * 1.6 * config.contactShadowScale, 20),
+      new CircleGeometry(character.radiusMetres * 1.6 * config.contactShadowScale, 24),
       new MeshBasicMaterial({
         color: 0x3a2a44,
         transparent: true,
         opacity: config.contactShadowOpacity,
+        map: this.shadowTexture,
+        depthWrite: false,
       }),
     );
     this.shadow.rotation.x = -Math.PI / 2;
@@ -188,6 +226,9 @@ export class CharacterSprite {
       stateSubstituted: false,
       frame: 0,
       cyclesPerSecond: 0,
+      framesPerSecond: 0,
+      frameCount: 0,
+      paused: false,
     };
   }
 
@@ -203,10 +244,17 @@ export class CharacterSprite {
    * exactly 1.75 m.
    */
   setConfig(config: CharacterSpriteConfig): void {
+    const softnessChanged = config.contactShadowSoftness !== this.config.contactShadowSoftness;
     this.config = config;
     const shadowMaterial = this.shadow.material;
-    if (!Array.isArray(shadowMaterial) && 'opacity' in shadowMaterial) {
+    if (shadowMaterial instanceof MeshBasicMaterial) {
       shadowMaterial.opacity = config.contactShadowOpacity;
+      if (softnessChanged) {
+        this.shadowTexture?.dispose();
+        this.shadowTexture = softShadowTexture(config.contactShadowSoftness);
+        shadowMaterial.map = this.shadowTexture;
+        shadowMaterial.needsUpdate = true;
+      }
     }
     this.shadow.geometry.dispose();
     this.shadow.geometry = new CircleGeometry(
@@ -407,28 +455,57 @@ export class CharacterSprite {
     const requestedState = chooseAnimationState(movement, {
       landingHoldSeconds: this.config.landingHoldSeconds,
       idleSpeedMetresPerSecond: this.config.idleSpeedMetresPerSecond,
+      runThresholdMetresPerSecond: this.config.runThresholdMetresPerSecond,
+      runThresholdHysteresisMetresPerSecond: this.config.runThresholdHysteresisMetresPerSecond,
+      wasRunning: this.wasRunning,
     });
+    this.wasRunning = requestedState === 'run' || requestedState === 'brake';
     const resolved = this.resolveState(requestedState);
 
-    const cyclesPerSecond = playbackCyclesPerSecond(
-      requestedState,
-      movement.speedMetresPerSecond,
-      movement.walkSpeedMetresPerSecond,
-      {
-        walkCyclesPerSecond: this.config.walkCyclesPerSecond,
-        runCyclesPerSecond: this.config.runCyclesPerSecond,
-        maximumCyclesPerSecond: this.config.maximumCyclesPerSecond,
-        idleCyclesPerSecond: this.config.idleCyclesPerSecond,
-      },
-    );
-    this.phase = advancePhase(this.phase, cyclesPerSecond, options.deltaSeconds);
-
     const entry = resolved.entry;
+    // FRAME COUNT FROM METADATA, never assumed (§4). A03 delivered six frames
+    // where the specification asked for eight, and nothing here noticed.
+    const frameCount = entry.atlas.framesPerRow;
+
+    // Cadence in frames per second, from the §6 curve, converted to cycles for
+    // the phase accumulator. The curve applies to the running states; other
+    // states keep the old cycles-per-second behaviour, which is what the
+    // developer placeholder atlas was built against.
+    const anchors = this.config.runRateAnchors;
+    const isRunState = resolved.name === 'run';
+    let framesPerSecond: number;
+    if (this.config.runFramesPerSecondOverride !== null) {
+      framesPerSecond = this.config.runFramesPerSecondOverride;
+    } else if (isRunState && anchors !== null) {
+      framesPerSecond = runFramesPerSecond(movement.speedMetresPerSecond, anchors);
+    } else {
+      framesPerSecond =
+        playbackCyclesPerSecond(
+          requestedState,
+          movement.speedMetresPerSecond,
+          movement.walkSpeedMetresPerSecond,
+          {
+            walkCyclesPerSecond: this.config.walkCyclesPerSecond,
+            runCyclesPerSecond: this.config.runCyclesPerSecond,
+            maximumCyclesPerSecond: this.config.maximumCyclesPerSecond,
+            idleCyclesPerSecond: this.config.idleCyclesPerSecond,
+          },
+        ) * frameCount;
+    }
+    const cyclesPerSecond = frameCount <= 0 ? 0 : framesPerSecond / frameCount;
+    if (!this.config.animationPaused) {
+      this.phase = advancePhase(this.phase, cyclesPerSecond, options.deltaSeconds);
+    }
+
     const availableAngles = entry.atlas.directionDegrees.map(
       (degrees) => (degrees * Math.PI) / 180,
     );
     const choice = chooseDirection(relative, availableAngles);
-    const frame = frameForPhase(this.phase, entry.atlas.framesPerRow);
+    const override = this.config.animationFrameOverride;
+    const frame =
+      override === null
+        ? frameForPhase(this.phase, frameCount)
+        : Math.min(frameCount - 1, Math.max(0, Math.floor(override)));
 
     for (const candidate of this.entries) {
       candidate.mesh.visible = candidate === entry;
@@ -456,6 +533,9 @@ export class CharacterSprite {
       stateSubstituted: resolved.name !== requestedState,
       frame,
       cyclesPerSecond,
+      framesPerSecond,
+      frameCount,
+      paused: this.config.animationPaused,
     };
   }
 
@@ -508,8 +588,34 @@ export class CharacterSprite {
     this.entries = [];
   }
 
+  /**
+   * World-space top and bottom of the drawn body, for screen-space
+   * measurement (M1.4-C1-V §8).
+   *
+   * The quad is vertical, so the body spans world-up by exactly its drawn
+   * height from the pivot. Returning the two points lets the caller project
+   * them through the live camera and get the on-screen height including
+   * perspective foreshortening, which is the number the brief asks for and
+   * which no amount of config arithmetic can produce.
+   */
+  bodyWorldExtent(): {
+    readonly bottom: { x: number; y: number; z: number };
+    readonly top: { x: number; y: number; z: number };
+  } | null {
+    const metrics = this.quadMetrics;
+    if (metrics === null) {
+      return null;
+    }
+    const position = this.root.position;
+    return {
+      bottom: { x: position.x, y: position.y, z: position.z },
+      top: { x: position.x, y: position.y + metrics.bodyHeightMetres, z: position.z },
+    };
+  }
+
   dispose(): void {
     this.disposeEntries();
+    this.shadowTexture?.dispose();
     this.shadow.geometry.dispose();
     const shadowMaterial = this.shadow.material;
     if (!Array.isArray(shadowMaterial)) {

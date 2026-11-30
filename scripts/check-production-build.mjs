@@ -80,6 +80,22 @@ const FORBIDDEN = [
   'Cloud-covered road',
   'inspection jump to',
   'character inspection camera',
+  // M1.4-C1-V: the camera trial and the experience grant are developer-only.
+  'camera trial',
+  'granted experience to reach a target speed',
+  'setExperienceForSpeed',
+  'Descending road',
+  // M1.4-C2: the animation playback controls are developer-only. The config
+  // FIELDS they write (`runFramesPerSecondOverride`, `animationPaused`,
+  // `animationFrameOverride`) are production config and are deliberately NOT
+  // listed -- they ship, holding their inert defaults. What must not ship is
+  // the bridge entry point that lets anything set them.
+  //
+  // The trailing colon is load-bearing. three.js ships `setAnimationLoop`,
+  // so a bare `setAnimation` matches a production dependency and the check
+  // fails on a clean build. The bridge is an object literal, so its own key
+  // is followed by a colon and `setAnimationLoop` never is.
+  'setAnimation:',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */
@@ -96,6 +112,12 @@ const REQUIRED = [
   'technical:road-surface',
   'cloud-sheet',
   'sky-dome',
+  // M1.4-C1 / M1.4-C2: the production character pipeline must survive the
+  // build. Without this manifest fetch nothing loads the A02 idle views or
+  // the A03 run cycle, and the game would draw no character at all -- which
+  // the FORBIDDEN list above cannot detect, because an absent placeholder and
+  // an absent character look identical to a string search.
+  './assets/production-assets.json',
 ];
 
 function collectFiles(directory) {
