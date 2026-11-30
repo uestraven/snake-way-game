@@ -95,10 +95,24 @@ test.describe('M0.1 developer fixtures in the browser', () => {
 
     await page.keyboard.down('w');
     await page.keyboard.down('Shift');
-    await page.waitForTimeout(3000);
+    // Wait for the condition this test is ABOUT -- a floating-origin rebase
+    // under sustained motion -- rather than for a fixed three seconds and then
+    // hoping one happened. The fixed wait passed for four milestones and then
+    // failed when M1.4-A's road mesh grew by 62%: a heavier mesh build means
+    // fewer fixed steps in the same wall-clock, so the same three seconds
+    // covered less ground and the anchor had not yet advanced. The assertion
+    // was right and the wait was measuring the wrong thing.
+    const startedMs = Date.now();
+    await page.waitForFunction(
+      () => (window.__snakeWay?.snapshot().rebaseCount ?? 0) > 0,
+      undefined,
+      { timeout: 30_000 },
+    );
+    const rebaseAfterMs = Date.now() - startedMs;
     const fast = await snapshot(page);
     await page.keyboard.up('Shift');
     await page.keyboard.up('w');
+    console.log(`MEASURED F10 stress fixture: first rebase after ${rebaseAfterMs} ms`);
 
     expect(Number.isFinite(fast.stationMetres)).toBe(true);
     expect(Number.isFinite(fast.localPosition.x)).toBe(true);

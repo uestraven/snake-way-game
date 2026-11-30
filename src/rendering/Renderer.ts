@@ -3,10 +3,16 @@
  *
  * Coordinate contract: every object in the scene is positioned in
  * ANCHOR-CHUNK-LOCAL metres. The anchor is owned by the simulation's floating
- * origin. Chunk meshes are rebuilt only when they enter the window; their
- * transforms are refreshed every frame from `Route.chunkFrameRelativeTo`, so a
- * rebase requires no special handling beyond carrying the camera's smoothed
- * state across it.
+ * origin. Chunk meshes are rebuilt only when they enter the window or change
+ * level of detail; their transforms are refreshed every frame from
+ * `Route.chunkFrameRelativeTo`, so a rebase requires no special handling
+ * beyond carrying the camera's smoothed state across it.
+ *
+ * M1.4-A added the visual layers — textured road with an underside, a layered
+ * cloud ocean, a shader sky, a production character sprite and speed-dependent
+ * effects — and a level of detail for distant road. None of them can reach the
+ * simulation: this class holds a `Simulation` and reads from it, and every new
+ * module below is given numbers rather than state.
  */
 
 import {
@@ -19,17 +25,23 @@ import {
   HemisphereLight,
   Mesh,
   MeshBasicMaterial,
-  MeshStandardMaterial,
-  PlaneGeometry,
   Scene,
   WebGLRenderer,
   type Line,
   type LineSegments,
+  type Texture,
 } from 'three';
 import type { GameConfig } from '../config/GameConfig.js';
 import type { Simulation } from '../core/Simulation.js';
 import { lateralDirection, type Vector3Like } from '../world/Frames.js';
+import { AssetLoader } from './AssetLoader.js';
 import { CameraController, type CameraSettings } from './CameraController.js';
+import {
+  CharacterSprite,
+  type CharacterAtlas,
+  type CharacterSpriteDiagnostics,
+} from './CharacterSprite.js';
+import { CloudLayers, type CloudLayerStats } from './CloudLayers.js';
 import {
   createCentrelineMaterial,
   createCentrelineObject,
@@ -41,14 +53,25 @@ import type {
   DirectionalSpriteExperiment,
   DirectionalSpriteOptions,
 } from './DirectionalSpriteExperiment.js';
+import { MovementEffects } from './MovementEffects.js';
 import { createPlayerView, type PlayerViewParts } from './PlayerView.js';
-import { createRoadMaterial, createRoadMesh } from './RoadMeshBuilder.js';
+import { createRoadMaterials, createRoadMesh, type RoadMaterials } from './RoadMeshBuilder.js';
+import { validateRoadUvConfig } from './RoadUv.js';
+import { SkyDome } from './SkyDome.js';
+import {
+  createRoadSurfaceTexture,
+  createScaleSideTexture,
+  createUndersideTexture,
+  createUvTestPatternTexture,
+} from './TexturePatterns.js';
 
 interface ChunkVisual {
   readonly group: Group;
   readonly road: Mesh;
   readonly centreline: Line;
   readonly collision: LineSegments;
+  /** Tessellation stride this mesh was built with, so LOD changes rebuild it. */
+  readonly stride: number;
 }
 
 function shortestAngleDelta(from: number, to: number): number {
@@ -65,6 +88,11 @@ export interface RendererStats {
   readonly drawCalls: number;
   readonly triangles: number;
   readonly chunkVisualCount: number;
+  /** Geometry and texture memory as Three.js accounts for it. */
+  readonly geometries: number;
+  readonly textures: number;
+  readonly programs: number;
+  readonly cloud: CloudLayerStats;
 }
 
 /**
@@ -72,9 +100,9 @@ export interface RendererStats {
  *
  * The road is 11 m wide and the camera sits about 8 m behind and 6 m above the
  * character, so 140 m of visibility still shows tens of metres of road ahead
- * and both of its edges. Section 8 requires cloud-covered sections to stay
- * fairly navigable, and a fog that closed to a few metres would be a blindfold
- * rather than weather.
+ * and both of its edges. Section 7 requires road edges to stay readable in
+ * fog, and a fog that closed to a few metres would be a blindfold rather than
+ * weather.
  */
 const CLOUD_MINIMUM_VISIBILITY_METRES = 140;
 
@@ -85,20 +113,28 @@ export class Renderer {
 
   private readonly simulation: Simulation;
   private config: GameConfig;
-  private readonly roadMaterial = createRoadMaterial();
+  private roadMaterials: RoadMaterials;
+  private roadTextures: Texture[] = [];
   private readonly centrelineMaterial = createCentrelineMaterial();
   private readonly collisionMaterial = createCollisionMaterial();
   /** Keyed "section:chunk", because a world may have several sections. */
   private readonly chunkVisuals = new Map<string, ChunkVisual>();
   private readonly jumpShadow: Mesh;
   private readonly player: PlayerViewParts;
-  private readonly cloudPlane: Mesh;
+  private clouds: CloudLayers;
+  private sky: SkyDome;
+  private effects: MovementEffects;
+  private readonly characterSprite: CharacterSprite;
   /** Colours reused each frame so the cloud fog allocates nothing. */
   private readonly cloudInteriorColour: Color;
   private readonly cloudFogColour: Color;
   private spriteExperiment: DirectionalSpriteExperiment | null = null;
   private showCentreline = false;
   private showCollision = false;
+  private assetLoader: AssetLoader | null = null;
+  /** Seconds since the character last became grounded, for the landing pose. */
+  private secondsSinceLanding = Number.POSITIVE_INFINITY;
+  private wasGrounded = true;
   /**
    * Identity of the route the current chunk visuals were built from. The
    * developer speed fixtures replace the route wholesale, and chunk visuals
@@ -110,9 +146,12 @@ export class Renderer {
     this.simulation = simulation;
     this.config = config;
 
+    // Fails here, loudly, rather than seaming silently every two kilometres.
+    validateRoadUvConfig(config.visual.road, config.route.chunkLengthMetres);
+
     this.renderer = new WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: config.graphics.antialias,
       powerPreference: 'high-performance',
       // The speed-aware camera pushes the far plane to tens of kilometres
       // while the near plane stays sub-metre, which is a depth range a 24-bit
@@ -120,7 +159,9 @@ export class Renderer {
       // cheapest fix and costs a little fragment-shader work.
       logarithmicDepthBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio ?? 1, 2));
+    this.renderer.setPixelRatio(
+      Math.min(globalThis.devicePixelRatio ?? 1, config.graphics.maximumPixelRatio),
+    );
 
     const presentation = config.presentation;
     this.scene.background = new Color(presentation.skyColour);
@@ -130,29 +171,45 @@ export class Renderer {
       presentation.fogFarMetres,
     );
 
-    this.scene.add(new HemisphereLight(presentation.skyColour, presentation.cloudColour, 1.6));
-    this.scene.add(new AmbientLight(0xffffff, 0.25));
-    const sun = new DirectionalLight(0xfff3d6, 1.9);
+    // Lighting for a cel-shaded look: a strong, flat hemisphere term so
+    // surfaces read as painted rather than modelled, plus one directional
+    // light to give the road's side walls a different value from its surface.
+    // Section 4 rules out photorealism; the way to avoid it in a lit scene is
+    // to keep the lighting ratio shallow.
+    this.scene.add(
+      new HemisphereLight(presentation.skyColour, config.visual.clouds.shadowColour, 1.7),
+    );
+    this.scene.add(new AmbientLight(0xffffff, 0.3));
+    const sun = new DirectionalLight(0xfff3d6, 1.5);
     sun.position.set(220, 400, -160);
     this.scene.add(sun);
 
-    this.cloudInteriorColour = new Color(presentation.cloudColour);
+    this.cloudInteriorColour = new Color(config.visual.clouds.highlightColour);
     this.cloudFogColour = new Color(presentation.skyColour);
 
-    this.cloudPlane = new Mesh(
-      new PlaneGeometry(
-        presentation.cloudPlaneHalfExtentMetres * 2,
-        presentation.cloudPlaneHalfExtentMetres * 2,
-      ),
-      new MeshStandardMaterial({ color: presentation.cloudColour, roughness: 1 }),
+    this.roadMaterials = this.buildRoadMaterials();
+
+    this.sky = new SkyDome(config.visual.sky);
+    this.sky.mesh.visible = config.graphics.skyDomeEnabled;
+    this.scene.add(this.sky.mesh);
+
+    this.clouds = new CloudLayers(
+      config.visual.clouds,
+      config.graphics.cloudLayerCount,
+      config.graphics.cloudTexturePixels,
     );
-    this.cloudPlane.rotation.x = -Math.PI / 2;
-    this.cloudPlane.name = 'cloud-layer';
-    this.scene.add(this.cloudPlane);
+    this.scene.add(this.clouds.root);
 
     this.player = createPlayerView(config.character);
     this.scene.add(this.player.root);
     this.scene.add(this.player.groundShadow);
+
+    this.characterSprite = new CharacterSprite(config.character, config.visual.characterSprite);
+    this.scene.add(this.characterSprite.root);
+    this.scene.add(this.characterSprite.shadow);
+
+    this.effects = new MovementEffects(config.visual.effects);
+    this.scene.add(this.effects.worldSpaceRoot);
 
     // Projected jump shadow. While airborne the character's own contact
     // shadow is hidden, so this marks the point directly below it on whatever
@@ -160,7 +217,7 @@ export class Renderer {
     // accuracy readable at all (M0.2 §11).
     this.jumpShadow = new Mesh(
       new CircleGeometry(config.character.radiusMetres * 2.1, 24),
-      new MeshBasicMaterial({ color: 0x1d0d08, transparent: true, opacity: 0.45 }),
+      new MeshBasicMaterial({ color: 0x2a1c33, transparent: true, opacity: 0.45 }),
     );
     this.jumpShadow.rotation.x = -Math.PI / 2;
     this.jumpShadow.name = 'jump-projected-shadow';
@@ -169,15 +226,138 @@ export class Renderer {
 
     const size = this.canvasSize();
     this.cameraController = new CameraController(config.camera, size.width / size.height);
+    // View-space effects are parented to the camera, which is how they stay at
+    // the periphery of vision instead of at a place in the world.
+    this.cameraController.camera.add(this.effects.cameraSpaceRoot);
+    this.scene.add(this.cameraController.camera);
     this.resize();
+  }
+
+  /**
+   * Builds the three road materials with procedural technical textures.
+   *
+   * The textures are generated, not loaded, and are registered in the manifest
+   * as `technical-placeholder`. When the art agent delivers, `setRoadTextures`
+   * replaces them; nothing here silently stands in for production artwork.
+   */
+  private buildRoadMaterials(): RoadMaterials {
+    const road = this.config.visual.road;
+    this.disposeRoadTextures();
+    const surface = this.config.visual.roadTestPattern
+      ? createUvTestPatternTexture(256)
+      : createRoadSurfaceTexture(road.surfaceColour, 256);
+    const side = createScaleSideTexture(road.sideColour, road.scaleDetailColour, 256);
+    const underside = createUndersideTexture(road.undersideColour, 128);
+    this.roadTextures = [surface, side, underside];
+    return createRoadMaterials(road, { surface, side, underside });
+  }
+
+  private disposeRoadTextures(): void {
+    for (const texture of this.roadTextures) {
+      texture.dispose();
+    }
+    this.roadTextures = [];
+  }
+
+  /**
+   * Installs production road artwork, replacing the technical textures.
+   *
+   * Null for a slot keeps the technical texture for that slot, so a partial
+   * delivery (a surface but no scales) integrates without waiting for the
+   * rest. The caller is the asset loader, which has already validated the
+   * files against their specification.
+   */
+  setRoadTextures(textures: {
+    readonly surface?: Texture | null;
+    readonly side?: Texture | null;
+    readonly underside?: Texture | null;
+  }): void {
+    const road = this.config.visual.road;
+    if (textures.surface !== undefined && textures.surface !== null) {
+      const repeats = road.surfaceWidthRepeats;
+      textures.surface.repeat.set(repeats, 1);
+      this.roadMaterials.surface.map = textures.surface;
+      this.roadMaterials.surface.needsUpdate = true;
+    }
+    if (textures.side !== undefined && textures.side !== null) {
+      this.roadMaterials.side.map = textures.side;
+      this.roadMaterials.side.needsUpdate = true;
+    }
+    if (textures.underside !== undefined && textures.underside !== null) {
+      this.roadMaterials.underside.map = textures.underside;
+      this.roadMaterials.underside.needsUpdate = true;
+    }
+    this.invalidateChunks();
+  }
+
+  /** Installs the art agent's painted horizon band, or removes it with null. */
+  setSkyOverlay(texture: Texture | null): void {
+    this.sky.setHorizonOverlay(texture);
+  }
+
+  /**
+   * Installs a character delivery. An empty list restores the placeholder.
+   *
+   * Switching to artwork hides the primitive placeholder; switching away shows
+   * it again. There is never a frame with both, and never a frame with
+   * neither.
+   */
+  setCharacterAtlases(atlases: readonly CharacterAtlas[]): void {
+    this.characterSprite.setAtlases(atlases);
+    this.characterSprite.setVisible(atlases.length > 0);
+    const usingSprite = this.characterSprite.visible;
+    this.player.root.visible = !usingSprite;
+    this.player.groundShadow.visible = !usingSprite;
+  }
+
+  get characterSpriteDiagnostics(): CharacterSpriteDiagnostics {
+    return this.characterSprite.lastDiagnostics;
+  }
+
+  get hasCharacterArtwork(): boolean {
+    return this.characterSprite.hasArtwork;
+  }
+
+  get skyHasOverlay(): boolean {
+    return this.sky.hasHorizonOverlay;
+  }
+
+  get skyDomeVisible(): boolean {
+    return this.sky.mesh.visible;
+  }
+
+  setAssetLoader(loader: AssetLoader | null): void {
+    this.assetLoader = loader;
+  }
+
+  /** Assets that were delivered and refused. Never counts absent artwork. */
+  get assetFailures(): number {
+    return this.assetLoader?.genuineFailures.length ?? 0;
+  }
+
+  /**
+   * Distance between the sky dome's centre and the camera, metres.
+   *
+   * Must be zero, always, including on the frame a floating-origin rebase
+   * lands. Section 8 requires the sky to be "stable during floating-origin
+   * rebasing", and this is that requirement as a number: a sky positioned in
+   * world coordinates would read 2,000 m here the moment the anchor advanced.
+   */
+  get skyCameraOffsetMetres(): number {
+    return this.sky.mesh.position.distanceTo(this.cameraController.camera.position);
+  }
+
+  /** The fog's current near and far planes, for the cloud-transition test. */
+  get fogPlanes(): { readonly near: number; readonly far: number } {
+    const fog = this.scene.fog;
+    return fog instanceof Fog ? { near: fog.near, far: fog.far } : { near: 0, far: 0 };
   }
 
   /**
    * Enables or disables the M0.1 directional-sprite experiment.
    *
    * Developer-only. When enabled, the primitive placeholder is hidden and a
-   * billboarded debug atlas is drawn instead. Returns the diagnostics object
-   * so the caller can report the quantisation step.
+   * billboarded debug atlas is drawn instead.
    */
   async setSpriteExperimentEnabled(
     enabled: boolean,
@@ -208,8 +388,9 @@ export class Renderer {
     } else if (this.spriteExperiment !== null) {
       this.spriteExperiment.setVisible(false);
     }
-    this.player.root.visible = !enabled;
-    this.player.groundShadow.visible = !enabled;
+    const hidePrimitive = enabled || this.characterSprite.visible;
+    this.player.root.visible = !hidePrimitive;
+    this.player.groundShadow.visible = !hidePrimitive;
   }
 
   get spriteExperimentEnabled(): boolean {
@@ -225,20 +406,72 @@ export class Renderer {
   }
 
   get stats(): RendererStats {
+    const info = this.renderer.info;
     return {
-      drawCalls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
+      drawCalls: info.render.calls,
+      triangles: info.render.triangles,
       chunkVisualCount: this.chunkVisuals.size,
+      geometries: info.memory.geometries,
+      textures: info.memory.textures,
+      programs: info.programs?.length ?? 0,
+      cloud: this.clouds.stats,
     };
   }
 
   setConfig(config: GameConfig): void {
+    const previous = this.config;
     this.config = config;
     this.cameraController.setConfig(config.camera);
     if (!config.camera.speedAware) {
       this.cameraController.setFieldOfView(config.camera.fieldOfViewDegrees);
     }
     this.applyPresentation(config);
+
+    if (
+      previous.visual.road !== config.visual.road ||
+      previous.visual.roadTestPattern !== config.visual.roadTestPattern
+    ) {
+      validateRoadUvConfig(config.visual.road, config.route.chunkLengthMetres);
+      this.roadMaterials.dispose();
+      this.roadMaterials = this.buildRoadMaterials();
+      this.invalidateChunks();
+    }
+
+    if (
+      previous.graphics.cloudLayerCount !== config.graphics.cloudLayerCount ||
+      previous.graphics.cloudTexturePixels !== config.graphics.cloudTexturePixels ||
+      previous.visual.clouds !== config.visual.clouds
+    ) {
+      this.scene.remove(this.clouds.root);
+      this.clouds.dispose();
+      this.clouds = new CloudLayers(
+        config.visual.clouds,
+        config.graphics.cloudLayerCount,
+        config.graphics.cloudTexturePixels,
+      );
+      this.scene.add(this.clouds.root);
+    }
+
+    this.sky.applyConfig(config.visual.sky);
+    this.sky.mesh.visible = config.graphics.skyDomeEnabled;
+
+    if (previous.visual.effects !== config.visual.effects) {
+      this.scene.remove(this.effects.worldSpaceRoot);
+      this.cameraController.camera.remove(this.effects.cameraSpaceRoot);
+      this.effects.dispose();
+      this.effects = new MovementEffects(config.visual.effects);
+      this.scene.add(this.effects.worldSpaceRoot);
+      this.cameraController.camera.add(this.effects.cameraSpaceRoot);
+    }
+    this.effects.worldSpaceRoot.visible = config.graphics.effectsEnabled;
+    this.effects.cameraSpaceRoot.visible = config.graphics.effectsEnabled;
+
+    this.renderer.setPixelRatio(
+      Math.min(globalThis.devicePixelRatio ?? 1, config.graphics.maximumPixelRatio),
+    );
+    if (previous.graphics.nearMeshSampleStride !== config.graphics.nearMeshSampleStride) {
+      this.invalidateChunks();
+    }
   }
 
   /**
@@ -250,9 +483,9 @@ export class Renderer {
    * moves from the sky colour to the cloud colour, so being inside the cloud
    * looks like being inside the cloud rather than like the sky having shrunk.
    *
-   * Section 8 requires road edges to stay readable in cloud, so the closest
-   * the far plane ever gets is bounded well beyond the road's width -- the
-   * player can always see the edge they are about to run off.
+   * Section 7 requires road edges to stay readable in fog, so the closest the
+   * far plane ever gets is bounded well beyond the road's width -- the player
+   * can always see the edge they are about to run off.
    */
   private updateCloudFog(altitudeAboveCloud: number): void {
     const fog = this.scene.fog;
@@ -269,7 +502,13 @@ export class Renderer {
     this.cloudFogColour.setHex(presentation.skyColour);
     this.cloudFogColour.lerp(this.cloudInteriorColour, t);
     fog.color.copy(this.cloudFogColour);
+    // The sky dome covers the background when it is enabled, so the clear
+    // colour only shows when it is not; keeping it in step with the fog means
+    // the low preset still transitions into cloud smoothly.
     this.scene.background = this.cloudFogColour;
+    // Fade the sky out as the cloud closes in, or the dome's clear lavender
+    // would show through a fog that is supposed to be opaque.
+    this.sky.mesh.visible = this.config.graphics.skyDomeEnabled && t < 0.85;
   }
 
   /** Reapplies sky, fog and cloud-layer settings after a config change. */
@@ -281,15 +520,7 @@ export class Renderer {
       presentation.fogNearMetres,
       presentation.fogFarMetres,
     );
-    const material = this.cloudPlane.material;
-    if (material instanceof MeshStandardMaterial) {
-      material.color = new Color(presentation.cloudColour);
-    }
-    this.cloudPlane.geometry.dispose();
-    this.cloudPlane.geometry = new PlaneGeometry(
-      presentation.cloudPlaneHalfExtentMetres * 2,
-      presentation.cloudPlaneHalfExtentMetres * 2,
-    );
+    this.cloudInteriorColour.setHex(config.visual.clouds.highlightColour);
   }
 
   setCentrelineVisible(visible: boolean): void {
@@ -342,6 +573,23 @@ export class Renderer {
     visual.collision.geometry.dispose();
   }
 
+  /**
+   * Tessellation stride for a chunk at a given distance (section 9).
+   *
+   * Distant road is drawn with fewer rows, which is the only one of the three
+   * costs of distant geometry that can be reduced without changing what is
+   * drawn: the chunk still exists, is still in its true world position, and
+   * still has the same width and elevation. Section 9 forbids "fake decorative
+   * roads", and a coarser tessellation of the real road is the opposite of a
+   * fake one.
+   */
+  private strideForDistance(chunkDistance: number): number {
+    const graphics = this.config.graphics;
+    return chunkDistance > graphics.lodDistanceChunks
+      ? Math.max(1, graphics.farMeshSampleStride)
+      : Math.max(1, graphics.nearMeshSampleStride);
+  }
+
   private syncChunkVisuals(): void {
     const world = this.simulation.world;
     if (world !== this.visualsWorld) {
@@ -368,21 +616,40 @@ export class Renderer {
       for (let index = first; index <= last; index += 1) {
         const key = `${sectionIndex}:${index}`;
         wanted.add(key);
+        const distance = isAnchorSection ? Math.abs(index - anchor.chunkIndex) : 0;
+        const stride = this.strideForDistance(distance);
         let visual = this.chunkVisuals.get(key);
+        if (visual !== undefined && visual.stride !== stride) {
+          // The chunk has crossed the level-of-detail boundary. Rebuild it:
+          // keeping the coarse mesh would leave the road visibly faceted
+          // underfoot, and keeping the fine one would defeat the LOD.
+          this.scene.remove(visual.group);
+          this.disposeVisual(visual);
+          this.chunkVisuals.delete(key);
+          visual = undefined;
+        }
         if (visual === undefined) {
           const chunk = route.getChunk(index);
-          const halfWidth = route.halfWidthAtStation(index * route.config.chunkLengthMetres);
+          const chunkStart = index * route.config.chunkLengthMetres;
+          const halfWidth = route.halfWidthAtStation(chunkStart);
           const group = new Group();
           group.name = `chunk-${key}`;
+          const roadConfig = this.config.visual.road;
           const road = createRoadMesh(
             chunk,
             {
               halfWidthMetres: halfWidth,
-              thicknessMetres: Math.max(this.config.route.roadThicknessMetres, halfWidth * 0.18),
-              sampleStride: this.config.render.meshSampleStride,
+              thicknessMetres: Math.max(
+                roadConfig.minimumThicknessMetres,
+                this.config.route.roadThicknessMetres * roadConfig.thicknessScale,
+                halfWidth * 0.18,
+              ),
+              sampleStride: stride,
               presentation: this.config.presentation,
+              uv: roadConfig,
+              chunkStartStationMetres: chunkStart,
             },
-            this.roadMaterial,
+            this.roadMaterials,
           );
           const centreline = createCentrelineObject(
             chunk,
@@ -399,7 +666,7 @@ export class Renderer {
           collision.visible = this.showCollision;
           group.add(road, centreline, collision);
           this.scene.add(group);
-          visual = { group, road, centreline, collision };
+          visual = { group, road, centreline, collision, stride };
           this.chunkVisuals.set(key, visual);
         }
 
@@ -419,8 +686,16 @@ export class Renderer {
   }
 
   render(interpolationAlpha: number, frameDeltaSeconds: number): void {
+    let rebased = false;
     for (const frame of this.simulation.drainRebaseTransforms()) {
       this.cameraController.applyRebaseTransform(frame);
+      rebased = true;
+    }
+    if (rebased) {
+      // The flight trail holds anchor-frame points, which a rebase
+      // invalidates. Clearing it loses a trail; keeping it would draw a ribbon
+      // stretching back to wherever the old origin now is.
+      this.effects.clearTrail();
     }
     if (this.simulation.consumeCameraSnapRequest()) {
       this.cameraController.requestSnap();
@@ -437,10 +712,11 @@ export class Renderer {
     const yaw =
       previous.yawRadians + shortestAngleDelta(previous.yawRadians, current.yawRadians) * alpha;
 
+    const spriteActive = this.spriteExperiment?.visible === true;
+    const productionSpriteActive = this.characterSprite.visible;
     this.player.root.position.set(x, y, z);
     this.player.root.rotation.set(0, yaw, 0);
-    const spriteActive = this.spriteExperiment?.visible === true;
-    this.player.root.visible = !spriteActive;
+    this.player.root.visible = !spriteActive && !productionSpriteActive;
 
     // Ground shadow sits on the road surface directly beneath the character.
     const playerState = this.simulation.state.player;
@@ -454,15 +730,23 @@ export class Renderer {
     );
     const lateral = lateralDirection(beneath.yawRadians);
     const grounded = playerState.grounded;
-    this.player.groundShadow.position.set(
-      beneath.position.x + lateral.x * playerState.lateralMetres,
-      beneath.position.y + 0.03,
-      beneath.position.z + lateral.z * playerState.lateralMetres,
-    );
-    this.player.groundShadow.visible =
-      !spriteActive &&
+    const onRoad =
       grounded &&
       Math.abs(playerState.lateralMetres) <= route.halfWidthAtStation(playerState.stationMetres);
+    const shadowX = beneath.position.x + lateral.x * playerState.lateralMetres;
+    const shadowY = beneath.position.y + 0.03;
+    const shadowZ = beneath.position.z + lateral.z * playerState.lateralMetres;
+    this.player.groundShadow.position.set(shadowX, shadowY, shadowZ);
+    this.player.groundShadow.visible = !spriteActive && !productionSpriteActive && onRoad;
+
+    if (grounded && !this.wasGrounded) {
+      this.secondsSinceLanding = 0;
+    } else if (grounded) {
+      this.secondsSinceLanding += frameDeltaSeconds;
+    } else {
+      this.secondsSinceLanding = Number.POSITIVE_INFINITY;
+    }
+    this.wasGrounded = grounded;
 
     // While airborne, project a shadow onto whatever surface is below. This
     // is the only cue that tells the player where they are going to land.
@@ -501,37 +785,67 @@ export class Renderer {
       speed,
     );
 
-    // ---- the cloud surface (M1.2 section 8) --------------------------------
+    // ---- the cloud surface (M1.2 section 8, M1.4-A section 7) --------------
     //
     // On the generated route the cloud top sits at a FIXED ABSOLUTE ELEVATION,
     // so the road passes above and below it. Placing it at a fixed offset
     // below the road -- which is what this did until M1.2 -- made the clouds
     // follow the player, so the road could never dip beneath them.
     //
-    // The plane is still positioned in anchor-frame coordinates, so the
+    // The sheets are still positioned in anchor-frame coordinates, so the
     // absolute elevation is converted by DIFFERENCE: the road under the player
     // is at `beneath.position.y` in this frame and at `roadElevation` in
     // absolute terms, so the cloud surface is that far from the road.
     const roadElevation = this.simulation.roadElevationMetres;
-    const cloudPlaneY =
+    const cloudSurfaceY =
       roadElevation === null
         ? beneath.position.y + this.config.presentation.cloudLayerOffsetMetres
         : beneath.position.y +
           (this.config.presentation.cloudSurfaceElevationMetres - roadElevation);
-    this.cloudPlane.position.set(
-      this.cameraController.camera.position.x,
-      cloudPlaneY,
-      this.cameraController.camera.position.z,
-    );
+    const camera = this.cameraController.camera;
+    this.clouds.update(cloudSurfaceY, camera.position.x, camera.position.z, frameDeltaSeconds);
+    this.sky.update(camera);
 
     // Fog thickens with depth below the cloud surface rather than switching
-    // on, so visibility transitions are gradual (section 8) and the road's
+    // on, so visibility transitions are gradual (section 7) and the road's
     // edges stay readable -- which is what makes a cloud-covered section fair
     // to navigate rather than a blindfold.
-    this.updateCloudFog(this.cameraController.camera.position.y - cloudPlaneY);
+    this.updateCloudFog(camera.position.y - cloudSurfaceY);
+
+    if (this.config.graphics.effectsEnabled) {
+      this.effects.update({
+        speedMetresPerSecond: playerState.speedMetresPerSecond,
+        flying: playerState.flying,
+        braking: this.simulation.currentIntent.wantsBrake,
+        grounded,
+        characterPosition: { x, y, z },
+        deltaSeconds: frameDeltaSeconds,
+        camera,
+      });
+    }
 
     // After the camera update, so the billboard faces the camera's current
     // position rather than last frame's.
+    if (productionSpriteActive) {
+      this.characterSprite.update({
+        position: { x, y, z },
+        characterYawRadians: yaw,
+        movement: {
+          speedMetresPerSecond: playerState.speedMetresPerSecond,
+          grounded,
+          flying: playerState.flying,
+          braking: this.simulation.currentIntent.wantsBrake,
+          secondsSinceLanding: this.secondsSinceLanding,
+          walkSpeedMetresPerSecond: this.config.movement.walkSpeedMetresPerSecond,
+        },
+        deltaSeconds: frameDeltaSeconds,
+        camera,
+        contactShadow:
+          this.config.visual.effects.contactShadowEnabled && onRoad
+            ? { x: shadowX, y: shadowY, z: shadowZ }
+            : null,
+      });
+    }
     if (this.spriteExperiment !== null && spriteActive) {
       this.spriteExperiment.update({
         position: { x, y, z },
@@ -540,19 +854,25 @@ export class Renderer {
         walkSpeedMetresPerSecond: this.config.movement.walkSpeedMetresPerSecond,
         grounded: playerState.grounded,
         deltaSeconds: frameDeltaSeconds,
-        camera: this.cameraController.camera,
+        camera,
       });
     }
 
-    this.renderer.render(this.scene, this.cameraController.camera);
+    this.renderer.render(this.scene, camera);
   }
 
   dispose(): void {
     this.invalidateChunks();
     this.spriteExperiment?.dispose();
-    this.roadMaterial.dispose();
+    this.characterSprite.dispose();
+    this.clouds.dispose();
+    this.sky.dispose();
+    this.effects.dispose();
+    this.roadMaterials.dispose();
+    this.disposeRoadTextures();
     this.centrelineMaterial.dispose();
     this.collisionMaterial.dispose();
+    this.assetLoader?.dispose();
     this.renderer.dispose();
   }
 }

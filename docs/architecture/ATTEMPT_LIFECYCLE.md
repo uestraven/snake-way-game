@@ -164,10 +164,22 @@ lock is held for the page's lifetime, and — the property that matters — it i
 lease cannot do that promptly and an in-memory flag cannot do it at all, which
 is why section 14 forbids relying on the latter.
 
-A second tab's request does not resolve, so after a short deadline (250 ms,
-far longer than acquiring a free lock takes) it reports itself as an
-**observer**: it will not write, and it says "this pilgrimage is open in
+The request is made with **`ifAvailable: true`**, so the browser answers
+immediately: the callback receives the lock if it was free, or `null` if
+another tab holds it. A tab that receives `null` reports itself as an
+**observer** — it will not write, and it says "this pilgrimage is open in
 another tab".
+
+M1.3 instead raced the grant against a 250 ms deadline, on the reasoning that a
+free lock arrives far sooner than that. It does not always: the grant is
+delivered on the task queue, and during boot that queue is behind the bundle
+parse, the IndexedDB open and shader compilation, so a single tab could and did
+declare itself an observer and stop saving. `ifAvailable` answers the question
+directly rather than inferring it from a timer. See `M1_4_A.md` D-33.
+
+Note that `signal` and `ifAvailable` are **mutually exclusive** in the
+specification, so release works by resolving the promise the lock callback
+awaits rather than by aborting the request.
 
 ### 2. Revision ordering — the backstop that depends on nothing
 

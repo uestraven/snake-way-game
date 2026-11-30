@@ -1,0 +1,149 @@
+M1.4-A VISUAL COST REPORT
+=========================
+
+World: snake-way-0006, generation 4. Chunk 2000 m,
+sample spacing 2 m, road 11 m wide.
+
+1. ROAD GEOMETRY PER CHUNK, BY TESSELLATION STRIDE
+---------------------------------------------------
+
+stride   rows   vertices   triangles   position+normal+colour+uv bytes
+     1   1001      14014       20000      836.5 kB
+     2    501       7014       10000      418.6 kB
+     3    334       4676        6660      279.0 kB
+     4    251       3514        5000      209.6 kB
+     6    167       2338        3320      139.4 kB
+     8    126       1764        2500      105.1 kB
+
+Fourteen vertices per row: eight surface columns -- the two rim boundaries are
+DUPLICATED so the rim is a constant-coloured band rather than a gradient that
+fades the edge marker away (D-32) -- plus two per side wall and two underside.
+
+Geometry memory per tessellation row: M1.3 528 B, M1.4-A 856 B -- 62% more, for the
+UV attribute, an underside, and a rim that is a band rather than a gradient.
+
+2. CHUNK WINDOW COST, BY GRAPHICS PRESET
+-----------------------------------------
+
+preset   chunks   near/far stride   triangles   geometry memory
+low           4      3/8              22480   0.92 MB
+medium        5      2/6              43320   1.77 MB
+high          7      1/4             125000   5.11 MB
+
+3. TEXTURE MEMORY
+------------------
+
+road surface (technical, 256 px)        341 kB
+road scales (technical, 256 px)         341 kB
+road underside (technical, 128 px)       85 kB
+road total                              768 kB
+
+cloud, low     1 sheet(s) @  256 px   0.33 MB
+cloud, medium  3 sheet(s) @  512 px   4.00 MB
+cloud, high    4 sheet(s) @ 1024 px   21.33 MB
+
+The art agent is asked for a 1024 px cloud sheet and a 1024 px road surface.
+At the high preset that is 4 sheets x 5.6 MB = 22.4 MB of cloud texture, which
+is the figure to watch: if it proves too much, the fix is the preset (fewer
+sheets) rather than the artwork.
+
+4. UV PRECISION: WHY V IS CHUNK-LOCAL
+--------------------------------------
+
+tile    local V max   Float32 error (local)   Float32 error (absolute station)
+   8 m           250               0.1221 mm          64.00 m
+   4 m           500               0.1221 mm          64.00 m
+  16 m           125               0.1221 mm          64.00 m
+
+The right-hand column is the rejected design: V from the absolute station.
+At the end of the route one Float32 step would be several whole tiles, so the
+texture would quantise into immovable blocks. The local scheme is seven orders
+of magnitude finer, and is seamless because every tile length divides the chunk.
+
+5. SIMULATION STEP TIME (the budget the renderer must leave alone)
+-------------------------------------------------------------------
+
+steps measured      6000
+median              7.5 µs
+95th percentile     13.0 µs
+worst              5951.5 µs
+median as % of a 16.7 ms frame   0.045%
+
+The simulation is a rounding error in the frame budget, which is what makes a
+rendering milestone safe to attempt: essentially the whole frame is available
+to the renderer, and a preset that costs 10 ms still holds 60 fps.
+
+6. PRODUCTION ASSET MANIFEST
+-----------------------------
+
+declared assets            13
+missing (nothing exists)   9
+technical placeholder      4
+supplied, not integrated   0
+integrated                 0
+APPROVED                   0
+validation problems        0
+
+No asset is approved and none is integrated, which is the correct state for
+a milestone whose whole purpose is to prepare the pipeline. Nothing in the
+game is production artwork, and the manifest says so per asset.
+
+7. DISTANT ROAD: WHAT IS VISIBLE BUT NOT DRAWN (section 9)
+------------------------------------------------------------
+
+Section 9 asks for spatial-index limitations that prevent accurate distant
+rendering to be documented. The limitation is simply stated: THE RENDERER HAS
+NO SPATIAL INDEX. It draws a route-contiguous window of chunks around the
+player. Road that is near in SPACE but far along the ROUTE is therefore not
+drawn, however visible it ought to be.
+
+The route manifest does know about such places, and does not help here:
+ - it records approaches within about 205 m (the furthest reachable jump plus
+   a margin), which is far closer than the 3,600 m the fog allows;
+ - it is consumed by collision only;
+ - for this world it ships with ZERO stored pairs, because nothing on the
+   route comes within jump range of itself unintentionally.
+
+So the question worth measuring is a different one: within ONE formation, how
+much road is inside the visible distance but outside the drawn window? A
+formation cell is 20 km long and the medium preset draws 10 km of route, so a
+coil or switchback can fold its own far leg into view.
+
+visible distance (fog far)      3600 m
+drawn window, medium preset     10000 m of route
+formation cell length           20000 m
+
+The cells sampled are chosen BY FORMATION TYPE, not by spacing: the ones that
+can fold back on themselves are coils, hairpins, switchbacks and vertical
+stacks, and a sample spread evenly along the route would mostly find
+straightaways and prove nothing.
+
+cell  formation                       pairs   within fog & outside window   closest
+   60 fold (7 legs of 731 m, R=161 m     780                            90   2732 m
+   61 parallel legs (3 legs, R=39 m,     780                             0   none
+   62 parallel legs (3 legs, R=23 m,     780                             0   none
+   63 switchback (5 legs, R=13 m, 16     780                             0   none
+  612 vertical stack (3 decks, 24 m      780                             0   none
+  613 vertical stack (3 decks, 37 m      780                             0   none
+  614 vertical stack (3 decks, 24 m      780                             0   none
+  615 vertical stack (3 decks, 29 m      780                             0   none
+ 1060 switchback (5 legs, R=22 m, 35     780                             0   none
+ 1061 switchback (3 legs, R=18 m, 27     780                             0   none
+ 1062 fold (7 legs of 963 m, R=168 m     780                           213   1920 m
+ 1063 fold (5 legs of 789 m, R=141 m     780                             0   none
+
+Across the sample: 303 of 9,360 station pairs
+(3.2%) are inside the fog distance and outside the drawn window.
+The closest such pair in the sample is 1920 m apart.
+
+CONSEQUENCE, stated plainly: where Snake Way folds back on itself inside one
+formation, the far leg is within sight and is not drawn. The player sees empty
+cloud where road exists. This is a real visual limitation of M1.4-A, it is NOT
+fixed by this milestone, and section 9 forbids the tempting workaround -- a
+decorative distant road that is not the real geometry.
+
+The fix, when it is authorised, is a coarse visibility index built alongside
+the route manifest: for each chunk, the chunks within fog range regardless of
+route separation, drawn at the far stride. That is a manifest regeneration,
+which section 9 explicitly forbids in M1.4-A, so it is recorded here instead.
+

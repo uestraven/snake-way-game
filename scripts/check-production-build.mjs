@@ -64,6 +64,16 @@ const FORBIDDEN = [
   'go to next elevation',
   'dev-goto-vertical-',
   'setStamina',
+  // M1.4-A: the placeholder character atlas is developer-only. If any of
+  // these reaches a production bundle, the game could draw a labelled
+  // placeholder where production artwork belongs -- which section 15
+  // forbids.
+  'installSampleAtlas',
+  'buildSampleAtlases',
+  'PLACEHOLDER',
+  'placeholder:run-rear',
+  'placeholder:idle-directions',
+  'the sample atlas requires a canvas',
 ];
 
 /** Strings that MUST appear, so a trivially broken build cannot pass. */
@@ -74,6 +84,12 @@ const REQUIRED = [
   // reads this flag. If the string is absent, the enforcement was eliminated
   // and normal gameplay is no longer capped at 100 m/s.
   'developerExperimentAboveCap',
+  // M1.4-A: the production visual layer must survive the build. These three
+  // are the entry points to the road materials, the cloud ocean and the sky,
+  // and a build missing any of them would render an untextured void.
+  'technical:road-surface',
+  'cloud-sheet',
+  'sky-dome',
 ];
 
 function collectFiles(directory) {

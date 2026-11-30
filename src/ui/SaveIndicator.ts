@@ -34,6 +34,10 @@ export class SaveIndicator {
    * typecheck against Node's types where it is a `Timeout` object.
    */
   private fadeHandle: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private status: SaveStatus = 'idle';
+  private detail = '';
+  /** When the last successful save committed, for the HUD's status line. */
+  private lastSavedAt: Date | null = null;
 
   constructor(container: HTMLElement) {
     this.element = document.createElement('div');
@@ -43,7 +47,41 @@ export class SaveIndicator {
     container.appendChild(this.element);
   }
 
+  /**
+   * The current status as one HUD line (M1.4-A section 13).
+   *
+   * The indicator itself fades, deliberately: "saved" stops being news within
+   * a second or two. The HUD row does not fade, because section 13 lists save
+   * status among the things the gameplay HUD shows at all times — a player
+   * hours into a session needs to be able to CHECK, not to have happened to be
+   * looking when the flash appeared. Both read the same state.
+   */
+  describe(): string {
+    switch (this.status) {
+      case 'saving':
+        return 'saving…';
+      case 'saved':
+        return this.lastSavedAt === null
+          ? 'saved'
+          : `saved at ${this.lastSavedAt.toLocaleTimeString('en-GB')}`;
+      case 'failed':
+        return `FAILED — ${this.detail}`;
+      case 'blocked':
+        return `BLOCKED — ${this.detail}`;
+      case 'idle':
+      default:
+        return this.lastSavedAt === null
+          ? 'nothing saved yet this session'
+          : `last saved at ${this.lastSavedAt.toLocaleTimeString('en-GB')}`;
+    }
+  }
+
   set(status: SaveStatus, detail: string): void {
+    this.status = status;
+    this.detail = detail;
+    if (status === 'saved') {
+      this.lastSavedAt = new Date();
+    }
     if (this.fadeHandle !== null) {
       globalThis.clearTimeout(this.fadeHandle);
       this.fadeHandle = null;

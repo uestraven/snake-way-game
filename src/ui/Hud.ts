@@ -20,6 +20,7 @@ import { progressTowardCap } from '../core/Progression.js';
 import { flightAvailability } from '../player/StaminaAndFlight.js';
 import type { CameraSettings } from '../rendering/CameraController.js';
 import type { DirectionalSpriteDiagnostics } from '../rendering/DirectionalSpriteExperiment.js';
+import type { CharacterSpriteDiagnostics } from '../rendering/CharacterSprite.js';
 import type { RendererStats } from '../rendering/Renderer.js';
 import { float32UlpMetres } from '../core/FloatPrecision.js';
 
@@ -44,6 +45,13 @@ export interface HudInputs {
   /** The formation the player is currently on (M1 section 18). */
   readonly formationLabel: string;
   readonly spriteDiagnostics: DirectionalSpriteDiagnostics | null;
+  /** One line about the save, so section 13's HUD list is complete. */
+  readonly saveStatus: string;
+  /** Manifest status line (M1.4-A section 15). */
+  readonly assetStatus: string;
+  /** Production character sprite diagnostics, or null while placeholder. */
+  readonly characterSprite: CharacterSpriteDiagnostics | null;
+  readonly graphicsPreset: string;
 }
 
 function formatMetresAsKilometres(metres: number, fractionDigits = 3): string {
@@ -77,6 +85,11 @@ const GAMEPLAY_ROWS: readonly string[] = [
   'routeRemaining',
   'lifetimeRunning',
   'progression',
+  // M1.4-A section 13 lists save status among the five things the gameplay HUD
+  // shows. It was only in the pause menu and the save indicator before, so a
+  // player running for an hour had no in-game confirmation that anything was
+  // being kept.
+  'save',
 ];
 
 export class Hud {
@@ -85,6 +98,8 @@ export class Hud {
   private readonly title: HTMLElement;
   /** False shows only `GAMEPLAY_ROWS`; true shows everything. */
   private technical = false;
+  /** True hides the whole panel (F3). */
+  private hidden = false;
 
   constructor(container: HTMLElement) {
     this.root = document.createElement('div');
@@ -131,6 +146,10 @@ export class Hud {
       'formation',
       'manifest',
       'sprite',
+      'save',
+      'assets',
+      'characterSprite',
+      'graphics',
     ]) {
       const row = document.createElement('div');
       row.className = 'hud-row';
@@ -151,8 +170,33 @@ export class Hud {
     return this.technical;
   }
 
+  /**
+   * Hides the HUD entirely (M1.4-A section 13).
+   *
+   * A separate axis from the technical toggle, because they answer different
+   * questions: F2 asks "how much detail", F3 asks "any at all". The second one
+   * is what the owner needs to look at the view — this is a game about
+   * atmosphere and a pilgrimage, and a permanent panel of numbers is at odds
+   * with that. It is also how every screenshot of the scene gets taken without
+   * an overlay across it.
+   */
+  setVisible(visible: boolean): void {
+    this.hidden = !visible;
+    this.root.style.display = visible ? '' : 'none';
+  }
+
+  toggleVisible(): void {
+    this.setVisible(this.hidden);
+  }
+
+  get visible(): boolean {
+    return !this.hidden;
+  }
+
   private applyMode(): void {
-    this.title.textContent = this.technical ? 'SNAKE WAY — TECHNICAL READOUT (F2)' : 'SNAKE WAY';
+    this.title.textContent = this.technical
+      ? 'SNAKE WAY — TECHNICAL READOUT (F2, F3 hides)'
+      : 'SNAKE WAY';
     for (const [key, row] of this.rows) {
       row.style.display = this.technical || GAMEPLAY_ROWS.includes(key) ? '' : 'none';
     }
@@ -459,6 +503,33 @@ export class Hud {
       'rebases',
       'origin rebases',
       `${simulation.floatingOrigin.rebaseCount}   anchor chunk ${simulation.floatingOrigin.anchorChunkIndex}   chunks built ${simulation.route.builtChunkCount}`,
+    );
+    this.set('save', 'save', inputs.saveStatus);
+    this.set('assets', 'production assets', inputs.assetStatus);
+    const sprite2 = inputs.characterSprite;
+    this.set(
+      'characterSprite',
+      'character art',
+      sprite2 === null || !sprite2.hasArtwork
+        ? 'placeholder (no approved artwork integrated)'
+        : `${sprite2.atlasCount} atlas / ${sprite2.directionCount} dir   ${sprite2.drawnState}${
+            sprite2.stateSubstituted ? ` (for ${sprite2.requestedState})` : ''
+          } f${sprite2.frame}   dir error ${sprite2.directionErrorDegrees.toFixed(
+            1,
+          )}°${sprite2.directionCoarse ? ' COARSE' : ''}   ${sprite2.cyclesPerSecond.toFixed(
+            2,
+          )} cyc/s`,
+    );
+    this.set(
+      'graphics',
+      'graphics',
+      `${inputs.graphicsPreset}   clouds ${rendererStats.cloud.sheetCount} sheets @ ${
+        rendererStats.cloud.texturePixels
+      } px (${(rendererStats.cloud.textureBytes / 1024 / 1024).toFixed(
+        1,
+      )} MB)   geometries ${rendererStats.geometries}   textures ${
+        rendererStats.textures
+      }   programs ${rendererStats.programs}`,
     );
     this.set(
       'inputCleared',

@@ -37,6 +37,13 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0019](decisions/ADR-0019-indexeddb-native-no-dependency.md) — IndexedDB through the native API, with no dependency
 - [ADR-0020](decisions/ADR-0020-epoch-ordered-writes.md) — epoch-ordered writes, and the atomic failure transaction
 - [ADR-0021](decisions/ADR-0021-session-ownership.md) — session ownership through Web Locks, with the ordering rule as the guarantee
+- [ADR-0022](decisions/ADR-0022-chunk-local-arc-length-uv.md) — road texture coordinates are chunk-local, and tile lengths must divide the chunk
+- [ADR-0023](decisions/ADR-0023-layered-cloud-sheets.md) — the cloud ocean is layered alpha-cut sheets, not a volumetric field
+- [ADR-0024](decisions/ADR-0024-gradient-sky-with-painted-band.md) — a gradient sky shader with a painted horizon band over it
+- [ADR-0025](decisions/ADR-0025-multi-atlas-character-sprite.md) — the character sprite accepts several partial atlases
+
+Visual rendering, the asset pipeline and the isolation guarantees that keep
+graphics settings away from physics are in **`VISUAL_RENDERING.md`**.
 
 ---
 

@@ -86,17 +86,63 @@ export interface PersistenceSnapshot {
   menuVisible: boolean;
 }
 
+/** M1.4-A: visual state and measured frame timing. */
+export interface VisualSnapshot {
+  graphicsPreset: string;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  chunkMeshes: number;
+  cloudSheets: number;
+  cloudTexturePixels: number;
+  cloudTextureBytes: number;
+  skyDomeVisible: boolean;
+  skyHasOverlay: boolean;
+  hasCharacterArtwork: boolean;
+  characterAtlasCount: number;
+  characterDirectionCount: number;
+  characterDirectionErrorDegrees: number;
+  characterDrawnState: string;
+  characterStateSubstituted: boolean;
+  characterCyclesPerSecond: number;
+  assetStatus: string;
+  assetFailures: number;
+  skyCameraOffsetMetres: number;
+  fogNearMetres: number;
+  fogFarMetres: number;
+  hudVisible: boolean;
+  roadTestPattern: boolean;
+  frames: number;
+  simulationMedianMs: number;
+  simulationP95Ms: number;
+  renderMedianMs: number;
+  renderP95Ms: number;
+  frameIntervalMedianMs: number;
+  frameIntervalP95Ms: number;
+}
+
 declare global {
   interface Window {
     __snakeWay?: {
       snapshot: () => Snapshot;
       isPaused: () => boolean;
+      setPaused: (paused: boolean) => void;
       /** M1.2: sets stamina directly, so a test need not run for 16 minutes. */
       setStamina: (units: number) => void;
       /** M1.3: persistence state, read-only. */
       persistence: () => PersistenceSnapshot;
       /** M1.3: awaits every queued write. */
       drainSaves: () => Promise<void>;
+      /** M1.4-A: visual state and frame timing. */
+      visuals: () => VisualSnapshot;
+      setGraphicsPreset: (preset: 'low' | 'medium' | 'high') => void;
+      setRoadTestPattern: (enabled: boolean) => void;
+      setHudVisible: (visible: boolean) => void;
+      installSampleAtlas: () => Promise<void>;
+      /** The live simulation. Used only to reach developer navigation. */
+      simulation: { devJumpToStation: (stationMetres: number) => void };
     };
   }
 }
@@ -171,6 +217,17 @@ export async function persistence(page: Page): Promise<PersistenceSnapshot> {
 export async function drainSaves(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await window.__snakeWay?.drainSaves();
+  });
+}
+
+/** M1.4-A: the renderer's visual state and measured frame timing. */
+export async function visuals(page: Page): Promise<VisualSnapshot> {
+  return page.evaluate(() => {
+    const bridge = window.__snakeWay;
+    if (bridge === undefined) {
+      throw new Error('debug bridge missing');
+    }
+    return bridge.visuals();
   });
 }
 

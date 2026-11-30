@@ -65,6 +65,8 @@ not silently change the design to make the code easier.
 | --------- | ------------------------------------ | ---------------------------------------------- |
 | M0        | Foundation and technical feasibility | development complete, human validation pending |
 | M1        | Procedural Snake Way                 | development complete, human validation pending |
+|           | M1.1–M1.3 refinements, persistence   | development complete, human validation pending |
+|           | M1.4-A visual foundation             | development complete, human validation pending |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |
@@ -263,6 +265,7 @@ npm run report:shortcuts    # shortcut gap distribution
 npm run report:jumps        # measured jump capability
 npm run report:collision    # high-speed collision probe
 npm run report:performance  # sustained simulation profile
+npm run report:visual       # M1.4-A road/cloud/texture cost and UV precision
 ```
 
 Browser tests build with `VITE_ENABLE_DEVTOOLS=true`, because they assert

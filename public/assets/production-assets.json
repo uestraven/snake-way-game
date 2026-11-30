@@ -1,0 +1,344 @@
+{
+  "manifestVersion": 1,
+  "worldIdentityHash": "a027a568c1923e4e",
+  "assets": [
+    {
+      "id": "character-master-reference",
+      "filename": "art/goku-master-reference.png",
+      "kind": "reference",
+      "format": "png",
+      "widthPixels": 2048,
+      "heightPixels": 2048,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Never loaded by the engine. The agreed appearance of the character, for the art agent and the owner.",
+      "tiling": "clamp",
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "Establish Goku's canonical appearance, proportions, palette and line weight before any animation frames are drawn, so the frames do not have to be redrawn after review.",
+      "acceptanceCriteria": [
+        "Front, rear and three-quarter views on one sheet, at a consistent height.",
+        "Palette limited to the approved working colours plus skin and hair tones.",
+        "Line weight and cel-shading bands stated, so animation frames can match them.",
+        "No background: the sheet is for reference, not for compositing."
+      ]
+    },
+    {
+      "id": "character-idle-directions",
+      "filename": "art/goku-idle-directions.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 256,
+      "heightPixels": 1024,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Standing pose, selected by the angle between the character's heading and the camera.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 1,
+        "cycleSeconds": 1,
+        "framesPerRow": 1,
+        "states": ["idle"],
+        "directionDegrees": [0, 45, -45, 180]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "The four static directional views of the first requested package. Proves the direction-selection pipeline with real artwork and shows the owner how coarse four views look before sixteen are commissioned.",
+      "acceptanceCriteria": [
+        "Exactly four frames, stacked vertically, each 256x256, in the row order 0 degrees, +45, -45, 180.",
+        "0 degrees is the character seen from BEHIND; positive angles turn the character to its own LEFT.",
+        "Feet at (0.5, 0.94) of each frame; character occupies 0.72 of the frame height.",
+        "2 px of fully transparent margin inside every frame edge; no gutters between frames.",
+        "Drawn at a camera depression angle of 15 degrees, looking slightly down.",
+        "Transparent background, hard alpha edge, no drop shadow baked in."
+      ]
+    },
+    {
+      "id": "character-run-rear",
+      "filename": "art/goku-run-rear.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 2048,
+      "heightPixels": 256,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "The running cycle seen from behind, which is the view the player looks at for the entire journey.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 8,
+        "cycleSeconds": 0.55,
+        "framesPerRow": 8,
+        "states": ["run"],
+        "directionDegrees": [0]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "The one animation in the first requested package. The rear run is the single most-seen artwork in the game, so it is drawn and approved before any other animation is commissioned.",
+      "acceptanceCriteria": [
+        "Exactly eight frames left to right, each 256x256, forming a seamless loop: frame 8 must lead back into frame 1.",
+        "A full stride cycle: two footfalls, not one.",
+        "Feet anchor identical to character-idle-directions, so the two atlases are interchangeable without the character changing height.",
+        "Vertical bob kept under 4% of frame height; a larger bob reads as limping at speed.",
+        "2 px of fully transparent margin inside every frame edge; no gutters between frames."
+      ]
+    },
+    {
+      "id": "character-run-directions",
+      "filename": "art/goku-run-directions.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 2048,
+      "heightPixels": 2048,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "The running cycle in every direction, once four views have been approved.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 8,
+        "cycleSeconds": 0.55,
+        "framesPerRow": 8,
+        "states": ["run"],
+        "directionDegrees": [0, 45, 90, 135, 180, -135, -90, -45]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "The full-coverage run cycle. NOT requested yet: section 11 forbids commissioning hundreds of frames before the sample is integrated and approved.",
+      "acceptanceCriteria": [
+        "Eight directions at 45-degree spacing, in the declared row order.",
+        "Every direction loops seamlessly and all eight share one stride phase, so the direction can change mid-cycle without the feet jumping."
+      ]
+    },
+    {
+      "id": "character-airborne",
+      "filename": "art/goku-airborne.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 1024,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Jump rise, apex and fall, plus the landing pose.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "cycleSeconds": 0.8,
+        "framesPerRow": 4,
+        "states": ["airborne", "land"],
+        "directionDegrees": [0, 180]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "Make jump height and landing legible, which the primitive placeholder currently does with a projected shadow alone.",
+      "acceptanceCriteria": [
+        "Rise, apex, fall and land as four distinct poses, not an interpolation.",
+        "The land pose settles to standing height so it cuts cleanly to idle."
+      ]
+    },
+    {
+      "id": "character-flight",
+      "filename": "art/goku-flight.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 512,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Powered flight, the M1.2 movement state.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "cycleSeconds": 1.2,
+        "framesPerRow": 4,
+        "states": ["flight"],
+        "directionDegrees": [0, 180]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "Flight currently reuses the airborne pose. A distinct flight silhouette is how the player can tell at a glance that stamina is draining.",
+      "acceptanceCriteria": [
+        "A level flight pose, unmistakably different in silhouette from a jump.",
+        "Same feet anchor as every other atlas, even though the feet are not on the ground: the anchor is the character's reference point, not a contact point."
+      ]
+    },
+    {
+      "id": "character-brake",
+      "filename": "art/goku-brake.png",
+      "kind": "sprite-atlas",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 512,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Active braking, which M1.2 made a first-class movement state.",
+      "tiling": "clamp",
+      "animation": {
+        "frameCount": 4,
+        "cycleSeconds": 0.4,
+        "framesPerRow": 4,
+        "states": ["brake"],
+        "directionDegrees": [0, 180]
+      },
+      "anchor": {
+        "feetU": 0.5,
+        "feetV": 0.94,
+        "characterHeightFraction": 0.72
+      },
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "The owner's M1.2 feedback was that deceleration was hard to judge. A braced, leaning-back pose is the visual half of that answer.",
+      "acceptanceCriteria": [
+        "Weight visibly back, heels leading. Readable as deceleration in a single frame.",
+        "Loops without a snap, since braking can last several seconds from 300 m/s."
+      ]
+    },
+    {
+      "id": "road-surface",
+      "filename": "art/snake-way-surface.png",
+      "kind": "texture",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 1024,
+      "colourSpace": "srgb",
+      "transparency": false,
+      "usage": "Tiled across the road's walking surface. One repeat is 8 m along the road and the full road width across.",
+      "tiling": "repeat-both",
+      "integrationStatus": "technical-placeholder",
+      "approvalStatus": "not-submitted",
+      "purpose": "The pale ivory Snake Way surface. The engine currently generates a flat ivory with imperceptible grain; this replaces it with painted stone.",
+      "acceptanceCriteria": [
+        "Seamless in BOTH axes: the top edge must meet the bottom and the left the right.",
+        "Pale ivory overall. The road must still read as near-white against a lavender sky at 3 km.",
+        "No lane markings, no centre line, no directional features: the engine draws the centre stripe and the edge rims as geometry, and a painted stripe would double them.",
+        "No strong repeating landmark. One repeat is 8 m and the player will see 125,000 of them.",
+        "Variation concentrated at high frequency; large-scale blotches become visible tiling at distance."
+      ]
+    },
+    {
+      "id": "road-scales",
+      "filename": "art/snake-way-scales.png",
+      "kind": "texture",
+      "format": "png",
+      "widthPixels": 512,
+      "heightPixels": 512,
+      "colourSpace": "srgb",
+      "transparency": false,
+      "usage": "Tiled along both side walls of the road slab. One repeat is 4 m along the road and the full slab height.",
+      "tiling": "repeat-both",
+      "integrationStatus": "technical-placeholder",
+      "approvalStatus": "not-submitted",
+      "purpose": "Snake Way is a serpent. The side walls are where that reads, and they are what the player sees across a gap or during a fall.",
+      "acceptanceCriteria": [
+        "Seamless horizontally; vertically the top edge is the road's lip and the bottom is in shadow, so the two edges differ by design.",
+        "Overlapping scales in rows offset by half a scale. At 4 m per repeat and roughly 1 m per scale, four scales across one repeat.",
+        "Darker toward the bottom. The lip must stay the lightest part, because the lip is the edge the player has to see.",
+        "No eyes, no face, no seams implying a joint: this is the body, mid-serpent."
+      ]
+    },
+    {
+      "id": "road-underside",
+      "filename": "art/snake-way-underside.png",
+      "kind": "texture",
+      "format": "png",
+      "widthPixels": 512,
+      "heightPixels": 512,
+      "colourSpace": "srgb",
+      "transparency": false,
+      "usage": "Tiled across the underside of the road slab, seen from below during a fall and from the air during flight.",
+      "tiling": "repeat-both",
+      "integrationStatus": "technical-placeholder",
+      "approvalStatus": "not-submitted",
+      "purpose": "Give the slab a believable belly. Nothing lights it, so it is the one place the palette goes dark.",
+      "acceptanceCriteria": [
+        "Seamless in both axes.",
+        "Very dark and very low contrast; it should read as shadowed mass, not as detail.",
+        "Scale pattern may continue from road-scales, but flattened and far less distinct."
+      ]
+    },
+    {
+      "id": "cloud-sheet",
+      "filename": "art/golden-cloud-sheet.png",
+      "kind": "texture",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 1024,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Tiled across each horizontal cloud sheet. Three sheets are stacked at different scales and drift speeds; the alpha gaps are what the sheets below show through.",
+      "tiling": "repeat-both",
+      "integrationStatus": "technical-placeholder",
+      "approvalStatus": "not-submitted",
+      "purpose": "The golden cloud ocean. The engine currently generates seamless noise, which has the right structure and none of the painted character.",
+      "acceptanceCriteria": [
+        "Seamless in both axes.",
+        "ALPHA IS THE POINT: roughly 35-45% of the texture must be fully transparent, in large connected gaps. An opaque texture makes three stacked sheets look like three floors.",
+        "Golden highlights on the cloud tops, warmer shadow in the hollows.",
+        "Soft edges on the gaps. A hard alpha edge reads as torn paper.",
+        "No single dominant cloud shape: one repeat covers 900 m and will be seen thousands of times at once."
+      ]
+    },
+    {
+      "id": "sky-horizon-band",
+      "filename": "art/sky-horizon-band.png",
+      "kind": "sky",
+      "format": "png",
+      "widthPixels": 2048,
+      "heightPixels": 512,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Composited over the gradient sky shader at the horizon only, tiled around the full 360 degrees of azimuth.",
+      "tiling": "repeat-horizontal",
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "The gradient shader gets the colours right and cannot have painted distant cloud banks. This band supplies them for 1/16 the pixels of a full sky dome.",
+      "acceptanceCriteria": [
+        "Seamless horizontally: the left edge must meet the right, because it wraps the whole horizon.",
+        "Transparent at the top, fading in toward the bottom: the band must blend into the shader's gradient with no visible upper edge.",
+        "Distant cloud banks and haze only. No sun, no moon, no stars: there is no day/night cycle.",
+        "Warm pink at the horizon line, moving to gold low down."
+      ]
+    },
+    {
+      "id": "ui-journey-frame",
+      "filename": "art/ui-journey-frame.png",
+      "kind": "ui",
+      "format": "png",
+      "widthPixels": 1024,
+      "heightPixels": 256,
+      "colourSpace": "srgb",
+      "transparency": true,
+      "usage": "Frame behind the journey HUD, once the HUD stops being a technical readout.",
+      "tiling": "clamp",
+      "integrationStatus": "missing",
+      "approvalStatus": "not-submitted",
+      "purpose": "Listed for completeness. NOT requested in M1.4-A: section 13 forbids producing final UI artwork, and the HUD's own design is M10's.",
+      "acceptanceCriteria": [
+        "Not yet specified. The HUD layout must be approved before its frame is drawn."
+      ]
+    }
+  ]
+}

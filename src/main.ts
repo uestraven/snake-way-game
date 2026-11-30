@@ -20,7 +20,9 @@ import {
   DEFAULT_WORLD_SEED,
   ROUTE_LENGTH_METRES,
   WORLD_GENERATION_VERSION,
+  withGraphicsPreset,
   type GameConfig,
+  type GraphicsPresetName,
 } from './config/GameConfig.js';
 import { FixedTimestepLoop } from './core/GameLoop.js';
 import { InputManager } from './core/InputManager.js';
@@ -30,7 +32,14 @@ import { hashSeedString } from './core/Rng.js';
 import { steeringSensitivityAt } from './player/PlayerPhysics.js';
 import { formationForStation } from './world/Formations.js';
 import { loadRouteManifest } from './world/RouteManifestLoader.js';
+import { loadProductionManifest } from './assets/loadProductionManifest.js';
+import { AssetLoader, browserImageDecoder } from './rendering/AssetLoader.js';
 import { Renderer } from './rendering/Renderer.js';
+import {
+  describeVisualAssets,
+  integrateVisualAssets,
+  type VisualAssetReport,
+} from './rendering/VisualAssetIntegration.js';
 import { Hud } from './ui/Hud.js';
 import { GameMenus, type SaveSummary, type StorageReport } from './ui/Menus.js';
 import { SaveIndicator } from './ui/SaveIndicator.js';
@@ -71,6 +80,60 @@ export interface SnakeWayDebugBridge {
    * contain it.
    */
   setStamina(units: number): void;
+  /**
+   * Visual state and measured frame timing, for the M1.4-A browser tests.
+   *
+   * Read-only, except for the three setters below, which exist because the
+   * things section 17 asks to be tested -- a preset change, a UV test pattern,
+   * the character pipeline -- are not otherwise reachable from a test.
+   */
+  visuals(): {
+    readonly graphicsPreset: string;
+    readonly drawCalls: number;
+    readonly triangles: number;
+    readonly geometries: number;
+    readonly textures: number;
+    readonly programs: number;
+    readonly chunkMeshes: number;
+    readonly cloudSheets: number;
+    readonly cloudTexturePixels: number;
+    readonly cloudTextureBytes: number;
+    readonly skyDomeVisible: boolean;
+    readonly skyHasOverlay: boolean;
+    readonly hasCharacterArtwork: boolean;
+    readonly characterAtlasCount: number;
+    readonly characterDirectionCount: number;
+    readonly characterDirectionErrorDegrees: number;
+    readonly characterDrawnState: string;
+    readonly characterStateSubstituted: boolean;
+    readonly characterCyclesPerSecond: number;
+    readonly assetStatus: string;
+    readonly assetFailures: number;
+    readonly skyCameraOffsetMetres: number;
+    readonly fogNearMetres: number;
+    readonly fogFarMetres: number;
+    readonly hudVisible: boolean;
+    readonly roadTestPattern: boolean;
+    readonly frames: number;
+    readonly simulationMedianMs: number;
+    readonly simulationP95Ms: number;
+    readonly renderMedianMs: number;
+    readonly renderP95Ms: number;
+    readonly frameIntervalMedianMs: number;
+    readonly frameIntervalP95Ms: number;
+  };
+  setGraphicsPreset(preset: GraphicsPresetName): void;
+  setRoadTestPattern(enabled: boolean): void;
+  setHudVisible(visible: boolean): void;
+  /**
+   * Installs the labelled placeholder atlases through the PRODUCTION path.
+   *
+   * Developer-only, and the atlas is drawn with the word PLACEHOLDER on every
+   * frame. It exists so section 10's pipeline can be proved before any artwork
+   * is commissioned; it is not a substitute for artwork (section 15) and a
+   * production build does not contain it.
+   */
+  installSampleAtlas(): Promise<void>;
   /** Persistence state, for the M1.3 browser tests. Read-only. */
   persistence(): {
     readonly status: string;
@@ -272,12 +335,75 @@ function boot(): void {
   // readout (M1.2 section 22). Not developer-only: the technical rows report
   // production simulation state, and a player who wants to see their curvature
   // and braking distance is welcome to.
+  //
+  // F3 hides it entirely (M1.4-A section 13). F4 cycles the graphics preset,
+  // which is a player-facing setting until there is a settings menu to put it
+  // in; it changes only what is drawn (section 14).
   window.addEventListener('keydown', (event) => {
     if (event.code === 'F2') {
       event.preventDefault();
       hud.toggleTechnical();
+      return;
+    }
+    if (event.code === 'F3') {
+      event.preventDefault();
+      hud.toggleVisible();
+      return;
+    }
+    if (event.code === 'F4') {
+      event.preventDefault();
+      cycleGraphicsPreset();
     }
   });
+
+  // ---- graphics presets (M1.4-A section 14) --------------------------------
+  //
+  // `withGraphicsPreset` cannot reach the simulation, movement, route or
+  // player config: it returns a config whose every other field is the same
+  // object it was given. So a preset change cannot alter authoritative
+  // geometry or physics, and the integration test asserts the consequence by
+  // running identical inputs at all three presets and comparing outcomes.
+  const PRESET_ORDER: readonly GraphicsPresetName[] = ['low', 'medium', 'high'];
+  const cycleGraphicsPreset = (): void => {
+    const current = PRESET_ORDER.indexOf(config.graphics.preset);
+    const next = PRESET_ORDER[(current + 1) % PRESET_ORDER.length] ?? 'medium';
+    applyConfig(withGraphicsPreset(config, next));
+  };
+
+  // ---- production assets (M1.4-A sections 15 and 16) ----------------------
+  //
+  // The manifest is fetched, validated and reported. Nothing is fatal: with no
+  // manifest, or with one that fails validation, the game runs on technical
+  // placeholders and the HUD says so. Section 15 forbids silently substituting
+  // a placeholder for missing production artwork, so the status line
+  // distinguishes the two and the placeholder textures are named
+  // `technical:...` in the scene graph.
+  let visualAssetReport: VisualAssetReport | null = null;
+  let assetStatus = 'loading manifest...';
+  void (async () => {
+    const loaded = await loadProductionManifest('./assets/production-assets.json');
+    if (!loaded.ok) {
+      assetStatus = `manifest ${loaded.reason}: ${loaded.detail} — technical placeholders only`;
+      return;
+    }
+    if (loaded.problems.length > 0) {
+      // Report and carry on: a manifest problem is a specification bug for the
+      // art agent, not a reason to refuse to render.
+      assetStatus =
+        `manifest has ${loaded.problems.length} problem(s): ` +
+        loaded.problems
+          .slice(0, 3)
+          .map((problem) => `${problem.assetId}: ${problem.problem}`)
+          .join('; ');
+    }
+    const loader = new AssetLoader(loaded.manifest, {
+      baseUrl: './assets/',
+      decoder: browserImageDecoder,
+    });
+    renderer.setAssetLoader(loader);
+    visualAssetReport = await integrateVisualAssets(loaded.manifest, loader, renderer);
+    assetStatus = describeVisualAssets(visualAssetReport);
+  })();
 
   // ---- persistence (M1.3) --------------------------------------------------
   //
@@ -729,6 +855,63 @@ function boot(): void {
   let fpsAccumulator = 0;
   let fpsFrames = 0;
   let renderFps = 0;
+  /**
+   * Rolling frame-time statistics (M1.4-A section 14).
+   *
+   * A ring of the last 240 frames -- four seconds at 60 fps -- which is long
+   * enough to show a 95th percentile that means something and short enough to
+   * still describe what the game is doing now. The 95th percentile matters
+   * more than the mean here: a steady 8 ms with a 40 ms hitch every chunk
+   * boundary is a worse experience than a steady 12 ms, and the mean hides it.
+   */
+  const frameTiming = (() => {
+    const capacity = 240;
+    const simulationMs = new Float32Array(capacity);
+    const renderMs = new Float32Array(capacity);
+    /**
+     * Wall-clock interval between frames.
+     *
+     * The honest end-to-end number, and the reason it is recorded alongside
+     * the other two: `renderer.render` returns once the draw commands are
+     * SUBMITTED, not once the GPU has finished them, so the render figure is
+     * CPU cost and can look implausibly small. The frame interval includes
+     * everything -- GPU work, compositing, the browser -- so if the two
+     * disagree, the GPU is the bottleneck and the render figure is the one
+     * that is misleading.
+     */
+    const frameIntervalMs = new Float32Array(capacity);
+    let count = 0;
+    let next = 0;
+    const percentile = (source: Float32Array, fraction: number): number => {
+      if (count === 0) {
+        return 0;
+      }
+      const sorted = Array.from(source.slice(0, count)).sort((a, b) => a - b);
+      const index = Math.min(count - 1, Math.max(0, Math.round((count - 1) * fraction)));
+      return sorted[index] ?? 0;
+    };
+    return {
+      record(simulation: number, render: number, frameInterval: number): void {
+        simulationMs[next] = simulation;
+        renderMs[next] = render;
+        frameIntervalMs[next] = frameInterval;
+        next = (next + 1) % capacity;
+        count = Math.min(capacity, count + 1);
+      },
+      get stats() {
+        return {
+          frames: count,
+          simulationMedianMs: percentile(simulationMs, 0.5),
+          simulationP95Ms: percentile(simulationMs, 0.95),
+          renderMedianMs: percentile(renderMs, 0.5),
+          renderP95Ms: percentile(renderMs, 0.95),
+          frameIntervalMedianMs: percentile(frameIntervalMs, 0.5),
+          frameIntervalP95Ms: percentile(frameIntervalMs, 0.95),
+        };
+      },
+    };
+  })();
+
   let hudAccumulator = 0;
 
   const frame = (nowMs: number): void => {
@@ -737,7 +920,13 @@ function boot(): void {
 
     simulation.setInput(input.snapshot);
     const stepsBefore = loop.stats.totalSteps;
+    // Section 14 asks for simulation and render frame time separately, and
+    // they are measured rather than estimated: `performance.now()` around each
+    // half. Two timestamps per frame is negligible beside a draw call, and
+    // without them "the game runs well" would be an impression.
+    const simulationStartedMs = performance.now();
     loop.advance(frameDeltaSeconds, (fixedDeltaSeconds) => simulation.step(fixedDeltaSeconds));
+    const simulationMs = performance.now() - simulationStartedMs;
 
     // Persistence runs AFTER the fixed steps and before rendering, so a
     // snapshot is always taken at a step boundary (section 7). The time it is
@@ -748,7 +937,10 @@ function boot(): void {
       coordinator.afterFrame(simulatedThisFrame);
     }
 
+    const renderStartedMs = performance.now();
     renderer.render(loop.stats.interpolationAlpha, frameDeltaSeconds);
+    const renderMs = performance.now() - renderStartedMs;
+    frameTiming.record(simulationMs, renderMs, frameDeltaSeconds * 1000);
 
     fpsAccumulator += frameDeltaSeconds;
     fpsFrames += 1;
@@ -782,6 +974,10 @@ function boot(): void {
         cameraSettings: renderer.cameraSettings,
         fixtureLabel,
         spriteDiagnostics: renderer.spriteDiagnostics,
+        saveStatus: saveIndicator.describe(),
+        assetStatus,
+        characterSprite: renderer.hasCharacterArtwork ? renderer.characterSpriteDiagnostics : null,
+        graphicsPreset: config.graphics.preset,
       });
       refreshDevPanel();
     }
@@ -813,6 +1009,54 @@ function boot(): void {
         commitCount: manager.metrics.commitCount,
         menuVisible: menus.anyVisible,
       }),
+      visuals: () => {
+        const stats = renderer.stats;
+        const timing = frameTiming.stats;
+        const sprite = renderer.characterSpriteDiagnostics;
+        return {
+          graphicsPreset: config.graphics.preset,
+          drawCalls: stats.drawCalls,
+          triangles: stats.triangles,
+          geometries: stats.geometries,
+          textures: stats.textures,
+          programs: stats.programs,
+          chunkMeshes: stats.chunkVisualCount,
+          cloudSheets: stats.cloud.sheetCount,
+          cloudTexturePixels: stats.cloud.texturePixels,
+          cloudTextureBytes: stats.cloud.textureBytes,
+          skyDomeVisible: renderer.skyDomeVisible,
+          skyHasOverlay: renderer.skyHasOverlay,
+          hasCharacterArtwork: renderer.hasCharacterArtwork,
+          characterAtlasCount: sprite.atlasCount,
+          characterDirectionCount: sprite.directionCount,
+          characterDirectionErrorDegrees: sprite.directionErrorDegrees,
+          characterDrawnState: sprite.drawnState,
+          characterStateSubstituted: sprite.stateSubstituted,
+          characterCyclesPerSecond: sprite.cyclesPerSecond,
+          assetStatus,
+          assetFailures: renderer.assetFailures,
+          skyCameraOffsetMetres: renderer.skyCameraOffsetMetres,
+          fogNearMetres: renderer.fogPlanes.near,
+          fogFarMetres: renderer.fogPlanes.far,
+          hudVisible: hud.visible,
+          roadTestPattern: config.visual.roadTestPattern,
+          ...timing,
+        };
+      },
+      setGraphicsPreset: (preset: GraphicsPresetName) => {
+        applyConfig(withGraphicsPreset(config, preset));
+      },
+      setRoadTestPattern: (enabled: boolean) => {
+        applyConfig({
+          ...config,
+          visual: { ...config.visual, roadTestPattern: enabled },
+        });
+      },
+      setHudVisible: (visible: boolean) => hud.setVisible(visible),
+      installSampleAtlas: async () => {
+        const { buildSampleAtlases } = await import('./devtools/SampleAtlas.js');
+        renderer.setCharacterAtlases(buildSampleAtlases(config.visual.characterSprite.pixelated));
+      },
       drainSaves: () => coordinator.drain(),
       setStamina: (units: number) => {
         // A developer write, like every other: it stops this session saving.

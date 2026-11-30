@@ -9,6 +9,7 @@ const DEVELOPER_ONLY_MODULES = [
   'src/devtools/RouteFeatureAnalysis.ts',
   'src/devtools/JumpTestWorld.ts',
   'src/rendering/DirectionalSpriteExperiment.ts',
+  'src/devtools/SampleAtlas.ts',
 ];
 
 /**

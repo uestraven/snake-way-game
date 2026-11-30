@@ -1,0 +1,227 @@
+/**
+ * Directional sprite selection and animation state (M1.4-A sections 10, 12).
+ *
+ * Pure arithmetic, no `three` and no DOM, because this is where the character
+ * pipeline's real decisions live and they need testing without a browser.
+ *
+ * ## Why this is separate from the M0.1 experiment
+ *
+ * `DirectionalSpriteExperiment` is developer-only debug graphics that assumes a
+ * COMPLETE atlas: every direction, every state, drawn procedurally. Section 10
+ * requires the opposite of that assumption — "the first production integration
+ * must support a smaller art sample without requiring a complete atlas" — so
+ * selection has to answer a different question: given the directions that
+ * actually exist, which one is nearest, and how wrong is it?
+ *
+ * Reporting how wrong it is matters. With four directional views the worst-case
+ * error is 45°, which will look wrong, and the honest thing is for the HUD to
+ * say so during the sample integration rather than for the game to quietly
+ * present a character facing the wrong way.
+ */
+
+export type CharacterAnimationState =
+  'idle' | 'walk' | 'run' | 'brake' | 'airborne' | 'flight' | 'land';
+
+/** Direction 0 is "facing directly away from the camera" — the dominant view. */
+export interface DirectionChoice {
+  /** Index into the directions the atlas actually provides. */
+  readonly index: number;
+  /** The direction's own angle, radians, measured as described above. */
+  readonly angleRadians: number;
+  /** Signed error between the true relative facing and the chosen direction. */
+  readonly errorRadians: number;
+}
+
+/**
+ * The relative facing angle: where the character is pointing, as seen from the
+ * camera.
+ *
+ * Zero means facing directly away from the camera (the back view). Positive
+ * follows the same sense as yaw, so the left/right convention agrees with
+ * `Frames.ts` — increasing yaw is a LEFT turn, and a sprite set whose
+ * directions were ordered the other way would have the character lean into the
+ * wrong turn. That is a silent, plausible-looking defect, so the ordering is
+ * fixed here and stated in the asset specification.
+ */
+export function relativeFacingRadians(
+  characterYawRadians: number,
+  cameraToCharacterX: number,
+  cameraToCharacterZ: number,
+): number {
+  const length = Math.hypot(cameraToCharacterX, cameraToCharacterZ);
+  if (length === 0) {
+    return 0;
+  }
+  const viewX = cameraToCharacterX / length;
+  const viewZ = cameraToCharacterZ / length;
+  // The character's forward vector under the project's frame convention.
+  const forwardX = Math.cos(characterYawRadians);
+  const forwardZ = -Math.sin(characterYawRadians);
+  return Math.atan2(forwardX * viewZ - forwardZ * viewX, forwardX * viewX + forwardZ * viewZ);
+}
+
+/** Wraps an angle to (-π, π]. */
+export function wrapSigned(angleRadians: number): number {
+  return Math.atan2(Math.sin(angleRadians), Math.cos(angleRadians));
+}
+
+/**
+ * Chooses the nearest available direction.
+ *
+ * `availableAngles` are the directions the atlas supplies, in radians, and need
+ * not be evenly spaced — which is the point. A sample package of four views
+ * (back, two three-quarter views, front) is not an eighth of a sixteen-view
+ * atlas, and selection must not pretend the missing twelve exist.
+ */
+export function chooseDirection(
+  relativeRadians: number,
+  availableAngles: readonly number[],
+): DirectionChoice {
+  if (availableAngles.length === 0) {
+    throw new Error('a sprite atlas must declare at least one direction');
+  }
+  let bestIndex = 0;
+  let bestAngle = availableAngles[0] ?? 0;
+  let bestError = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < availableAngles.length; index += 1) {
+    const angle = availableAngles[index] ?? 0;
+    const error = wrapSigned(relativeRadians - angle);
+    if (Math.abs(error) < Math.abs(bestError)) {
+      bestIndex = index;
+      bestAngle = angle;
+      bestError = error;
+    }
+  }
+  return { index: bestIndex, angleRadians: bestAngle, errorRadians: bestError };
+}
+
+/** Evenly spaced directions, the layout a complete atlas uses. */
+export function evenlySpacedDirections(count: number): readonly number[] {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new Error(`direction count must be a positive integer, got ${count}`);
+  }
+  const angles: number[] = [];
+  for (let index = 0; index < count; index += 1) {
+    angles.push(wrapSigned((index / count) * Math.PI * 2));
+  }
+  return angles;
+}
+
+export interface MovementSnapshot {
+  readonly speedMetresPerSecond: number;
+  readonly grounded: boolean;
+  readonly flying: boolean;
+  readonly braking: boolean;
+  /** Seconds since the character last touched down; drives the landing pose. */
+  readonly secondsSinceLanding: number;
+  readonly walkSpeedMetresPerSecond: number;
+}
+
+export interface AnimationStateConfig {
+  /** How long the landing pose is held after touchdown, seconds. */
+  readonly landingHoldSeconds: number;
+  /** Speed below which the character reads as standing still, m/s. */
+  readonly idleSpeedMetresPerSecond: number;
+}
+
+/**
+ * Picks the animation state.
+ *
+ * Order matters and is deliberate: flight outranks airborne (both are off the
+ * ground, but flight is a different pose), airborne outranks everything
+ * grounded, and braking outranks running because the brake is the pose the
+ * player most needs to see confirmed — M1.2's owner feedback was that
+ * deceleration was hard to judge.
+ */
+export function chooseAnimationState(
+  movement: MovementSnapshot,
+  config: AnimationStateConfig,
+): CharacterAnimationState {
+  if (movement.flying) {
+    return 'flight';
+  }
+  if (!movement.grounded) {
+    return 'airborne';
+  }
+  if (movement.secondsSinceLanding < config.landingHoldSeconds) {
+    return 'land';
+  }
+  const speed = Math.abs(movement.speedMetresPerSecond);
+  if (movement.braking && speed > config.idleSpeedMetresPerSecond) {
+    return 'brake';
+  }
+  if (speed <= config.idleSpeedMetresPerSecond) {
+    return 'idle';
+  }
+  if (speed > movement.walkSpeedMetresPerSecond * 1.05) {
+    return 'run';
+  }
+  return 'walk';
+}
+
+export interface PlaybackRateConfig {
+  /** Cycles per second at the walk speed. */
+  readonly walkCyclesPerSecond: number;
+  /** Cycles per second at the walk speed, once running. */
+  readonly runCyclesPerSecond: number;
+  /**
+   * Hard ceiling on cycles per second.
+   *
+   * Section 12: "animation playback rate must not scale without bound with
+   * physical velocity". At 300 m/s a rate proportional to speed would be
+   * roughly 120 cycles per second — nearly two cycles per rendered frame,
+   * which is not an animation but a strobe, and on a journey measured in
+   * hundreds of hours it is a headache. The cap is the requirement.
+   */
+  readonly maximumCyclesPerSecond: number;
+  /** Cycles per second for the idle, airborne and flight states. */
+  readonly idleCyclesPerSecond: number;
+}
+
+/**
+ * Animation cycles per second for a state and speed, bounded.
+ *
+ * Grounded locomotion scales with speed up to the cap; everything else is a
+ * fixed, slow rate, because a flight pose that flickered faster the quicker
+ * you flew would read as a malfunction.
+ */
+export function playbackCyclesPerSecond(
+  state: CharacterAnimationState,
+  speedMetresPerSecond: number,
+  walkSpeedMetresPerSecond: number,
+  config: PlaybackRateConfig,
+): number {
+  if (state === 'walk' || state === 'run' || state === 'brake') {
+    const reference = Math.max(1e-6, walkSpeedMetresPerSecond);
+    const base = state === 'walk' ? config.walkCyclesPerSecond : config.runCyclesPerSecond;
+    // Square-root scaling, not linear. Linear made the run cycle visibly
+    // correct at 10 m/s and absurd at 100; the square root keeps the feet
+    // plausible across a 40x speed range before the cap takes over.
+    const scaled = base * Math.sqrt(Math.abs(speedMetresPerSecond) / reference);
+    return Math.min(config.maximumCyclesPerSecond, Math.max(0, scaled));
+  }
+  return config.idleCyclesPerSecond;
+}
+
+/**
+ * Advances an animation phase, wrapped to [0, 1).
+ *
+ * Returns the phase rather than mutating, so the caller owns the state and a
+ * test can drive it one step at a time.
+ */
+export function advancePhase(phase: number, cyclesPerSecond: number, deltaSeconds: number): number {
+  if (!Number.isFinite(deltaSeconds) || deltaSeconds <= 0) {
+    return phase;
+  }
+  const next = (phase + cyclesPerSecond * deltaSeconds) % 1;
+  return next < 0 ? next + 1 : next;
+}
+
+/** Frame index for a phase, for a state with `frameCount` frames. */
+export function frameForPhase(phase: number, frameCount: number): number {
+  if (frameCount <= 1) {
+    return 0;
+  }
+  const index = Math.floor(phase * frameCount);
+  return Math.min(frameCount - 1, Math.max(0, index));
+}

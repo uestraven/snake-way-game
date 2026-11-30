@@ -706,6 +706,292 @@ export interface RenderConfig {
   readonly meshSampleStride: number;
 }
 
+// ---------------------------------------------------------------------------
+// M1.4-A: visual configuration
+//
+// Everything below is READ ONLY BY `src/rendering/` AND `src/ui/`. Nothing in
+// `core`, `world` or `player` may import it, which is what makes section 14's
+// requirement -- "graphics settings must not change authoritative geometry or
+// physics" -- a structural property rather than a promise. A test asserts the
+// consequence: identical inputs produce identical simulation outcomes at every
+// graphics preset.
+// ---------------------------------------------------------------------------
+
+/**
+ * The M1.4-A working palette (section 5).
+ *
+ * These are the owner's proposed colours, held in one place so the art agent's
+ * eventual approved palette is a single edit. They are subject to visual
+ * approval and are NOT yet an approved art decision.
+ */
+export const WORKING_PALETTE = {
+  celestialLavender: 0xa88bc0,
+  distantSky: 0xd9a7bf,
+  goldenCloudHighlight: 0xffe4a0,
+  cloudShadow: 0xd5a35d,
+  snakeWaySurface: 0xe9d9b9,
+  roadDetailing: 0xb3a080,
+  gokuOrange: 0xec782e,
+  gokuBlue: 0x304b88,
+  atmosphericShadow: 0x40334f,
+} as const;
+
+/** Road surface, side and underside material parameters (section 6). */
+export interface RoadMaterialConfig {
+  /**
+   * Longitudinal length of one repeat of the surface texture, metres.
+   *
+   * MUST divide the chunk length, or the texture seams at every chunk
+   * boundary. `RoadUv.validateRoadUvConfig` enforces it at construction
+   * rather than leaving it to be noticed in a screenshot.
+   */
+  readonly surfaceTileLengthMetres: number;
+  readonly surfaceWidthRepeats: number;
+  readonly sideTileLengthMetres: number;
+  readonly sideHeightRepeats: number;
+  readonly undersideTileLengthMetres: number;
+  readonly undersideWidthRepeats: number;
+  /** Multiplies the road's own thickness for the underside's visual depth. */
+  readonly thicknessScale: number;
+  /** Minimum rendered slab thickness, metres, so a thin road still reads as solid. */
+  readonly minimumThicknessMetres: number;
+  readonly surfaceColour: number;
+  readonly sideColour: number;
+  readonly undersideColour: number;
+  /** Tint multiplied into the serpent-scale side detail. */
+  readonly scaleDetailColour: number;
+  /** Surface roughness, 0..1. Anime cel surfaces are matte. */
+  readonly roughness: number;
+}
+
+/** Layered cloud-ocean rendering (section 7). */
+export interface CloudRenderConfig {
+  /** Number of stacked cloud sheets. Dominates the cloud's draw cost. */
+  readonly layerCount: number;
+  /** Vertical spacing between sheets, metres. */
+  readonly layerSpacingMetres: number;
+  /** Half-extent of each sheet, metres. */
+  readonly halfExtentMetres: number;
+  /** Longitudinal/lateral size of one repeat of the cloud texture, metres. */
+  readonly tileMetres: number;
+  /** How much larger each successive layer's tiling is, so layers do not beat. */
+  readonly tileGrowth: number;
+  /** Drift speed of the topmost sheet, metres per second. */
+  readonly driftMetresPerSecond: number;
+  /** Opacity of the topmost sheet; deeper sheets are progressively fainter. */
+  readonly topOpacity: number;
+  readonly highlightColour: number;
+  readonly shadowColour: number;
+  /** Resolution of the procedural cloud texture, pixels. */
+  readonly texturePixels: number;
+}
+
+/** Sky rendering (section 8). */
+export interface SkyRenderConfig {
+  readonly zenithColour: number;
+  readonly horizonColour: number;
+  /** Golden light reflected up off the cloud ocean. */
+  readonly cloudGlowColour: number;
+  /** Radius of the sky dome, metres. Follows the camera, so this is arbitrary but must sit inside the far plane. */
+  readonly domeRadiusMetres: number;
+  /** How sharply the horizon band falls off. Higher is tighter. */
+  readonly horizonExponent: number;
+  /** How far below the horizon the golden glow reaches, as a fraction of the dome. */
+  readonly glowSpread: number;
+}
+
+/** Speed-dependent visual effects (section 12). Each is independently switchable. */
+export interface VisualEffectsConfig {
+  readonly windStreaksEnabled: boolean;
+  /** Speed at which wind streaks begin to appear, m/s. */
+  readonly windStreakOnsetMetresPerSecond: number;
+  readonly windStreakCount: number;
+  readonly windStreakColour: number;
+  readonly flightTrailEnabled: boolean;
+  readonly flightTrailColour: number;
+  readonly brakeEffectEnabled: boolean;
+  readonly brakeEffectColour: number;
+  readonly contactShadowEnabled: boolean;
+  readonly haloEnabled: boolean;
+}
+
+/** Character sprite pipeline (sections 10 and 12). */
+export interface CharacterSpriteConfig {
+  /** Height of the sprite quad as a multiple of the character's physical height. */
+  readonly quadHeightScale: number;
+  readonly landingHoldSeconds: number;
+  readonly idleSpeedMetresPerSecond: number;
+  readonly walkCyclesPerSecond: number;
+  readonly runCyclesPerSecond: number;
+  readonly maximumCyclesPerSecond: number;
+  readonly idleCyclesPerSecond: number;
+  /** Nearest-neighbour filtering, which suits hand-drawn cel artwork. */
+  readonly pixelated: boolean;
+  /**
+   * Direction error, degrees, above which the HUD reports the sprite set as
+   * too coarse. With the four-view sample the worst case is 45°, and saying so
+   * is more useful than hiding it.
+   */
+  readonly directionErrorWarningDegrees: number;
+}
+
+export interface VisualConfig {
+  readonly road: RoadMaterialConfig;
+  readonly clouds: CloudRenderConfig;
+  readonly sky: SkyRenderConfig;
+  readonly effects: VisualEffectsConfig;
+  readonly characterSprite: CharacterSpriteConfig;
+  /** Draw the procedural UV test pattern instead of the plain surface. */
+  readonly roadTestPattern: boolean;
+}
+
+export type GraphicsPresetName = 'low' | 'medium' | 'high';
+
+/**
+ * Settings a player may change (section 14).
+ *
+ * Provisional: the three presets exist so performance can be measured across a
+ * range, not because the range has been validated on a range of machines. Only
+ * one machine has run them.
+ */
+export interface GraphicsConfig {
+  readonly preset: GraphicsPresetName;
+  readonly cloudLayerCount: number;
+  readonly cloudTexturePixels: number;
+  /** Chunks drawn ahead; the dominant cost of distant road. */
+  readonly chunksAhead: number;
+  readonly chunksBehind: number;
+  /** Mesh sample stride for chunks near the player. */
+  readonly nearMeshSampleStride: number;
+  /** Mesh sample stride for chunks beyond `lodDistanceChunks`. */
+  readonly farMeshSampleStride: number;
+  /** Chunk distance at which the far stride takes over. */
+  readonly lodDistanceChunks: number;
+  readonly maximumPixelRatio: number;
+  readonly antialias: boolean;
+  readonly skyDomeEnabled: boolean;
+  readonly effectsEnabled: boolean;
+}
+
+export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfig>> = {
+  low: {
+    preset: 'low',
+    cloudLayerCount: 1,
+    cloudTexturePixels: 256,
+    chunksAhead: 2,
+    chunksBehind: 1,
+    nearMeshSampleStride: 3,
+    farMeshSampleStride: 8,
+    lodDistanceChunks: 1,
+    maximumPixelRatio: 1,
+    antialias: false,
+    skyDomeEnabled: false,
+    effectsEnabled: false,
+  },
+  medium: {
+    preset: 'medium',
+    cloudLayerCount: 3,
+    cloudTexturePixels: 512,
+    chunksAhead: 3,
+    chunksBehind: 1,
+    nearMeshSampleStride: 2,
+    farMeshSampleStride: 6,
+    lodDistanceChunks: 2,
+    maximumPixelRatio: 1.5,
+    antialias: true,
+    skyDomeEnabled: true,
+    effectsEnabled: true,
+  },
+  high: {
+    preset: 'high',
+    cloudLayerCount: 4,
+    cloudTexturePixels: 1024,
+    chunksAhead: 4,
+    chunksBehind: 2,
+    nearMeshSampleStride: 1,
+    farMeshSampleStride: 4,
+    lodDistanceChunks: 3,
+    maximumPixelRatio: 2,
+    antialias: true,
+    skyDomeEnabled: true,
+    effectsEnabled: true,
+  },
+};
+
+export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
+  road: {
+    // 8 m divides the 2,000 m chunk 250 times, and matches the tonal band
+    // length the technical material already used -- so the test pattern and
+    // the bands agree about where a repeat starts.
+    surfaceTileLengthMetres: 8,
+    surfaceWidthRepeats: 1,
+    // 4 m of scale detail per repeat: at the road's 11 m width that makes
+    // individual scales roughly a metre, which reads as scales rather than as
+    // noise at the camera's distance.
+    sideTileLengthMetres: 4,
+    sideHeightRepeats: 1,
+    undersideTileLengthMetres: 16,
+    undersideWidthRepeats: 1,
+    thicknessScale: 1,
+    minimumThicknessMetres: 1.2,
+    surfaceColour: WORKING_PALETTE.snakeWaySurface,
+    sideColour: WORKING_PALETTE.roadDetailing,
+    undersideColour: WORKING_PALETTE.atmosphericShadow,
+    scaleDetailColour: WORKING_PALETTE.roadDetailing,
+    roughness: 0.95,
+  },
+  clouds: {
+    layerCount: 3,
+    layerSpacingMetres: 55,
+    halfExtentMetres: 6000,
+    tileMetres: 900,
+    tileGrowth: 1.6,
+    driftMetresPerSecond: 3.5,
+    topOpacity: 0.92,
+    highlightColour: WORKING_PALETTE.goldenCloudHighlight,
+    shadowColour: WORKING_PALETTE.cloudShadow,
+    texturePixels: 512,
+  },
+  sky: {
+    zenithColour: WORKING_PALETTE.celestialLavender,
+    horizonColour: WORKING_PALETTE.distantSky,
+    cloudGlowColour: WORKING_PALETTE.goldenCloudHighlight,
+    // Inside the smallest far plane the speed-aware camera uses, so the dome
+    // is never clipped, and large enough that its curvature is invisible.
+    domeRadiusMetres: 9000,
+    horizonExponent: 2.6,
+    glowSpread: 0.35,
+  },
+  effects: {
+    windStreaksEnabled: true,
+    // Half the walk speed above the default run speed: streaks appear when the
+    // player is genuinely moving fast, not while jogging.
+    windStreakOnsetMetresPerSecond: 60,
+    windStreakCount: 24,
+    windStreakColour: 0xffffff,
+    flightTrailEnabled: true,
+    flightTrailColour: WORKING_PALETTE.goldenCloudHighlight,
+    brakeEffectEnabled: true,
+    brakeEffectColour: WORKING_PALETTE.cloudShadow,
+    contactShadowEnabled: true,
+    haloEnabled: false,
+  },
+  characterSprite: {
+    quadHeightScale: 1.25,
+    landingHoldSeconds: 0.18,
+    idleSpeedMetresPerSecond: 0.1,
+    walkCyclesPerSecond: 1.8,
+    runCyclesPerSecond: 2.6,
+    // Section 12's bound. Four cycles per second is a fast but readable run;
+    // beyond it the legs stop reading as legs.
+    maximumCyclesPerSecond: 4,
+    idleCyclesPerSecond: 0.5,
+    pixelated: false,
+    directionErrorWarningDegrees: 24,
+  },
+  roadTestPattern: false,
+};
+
 export interface GameConfig {
   readonly simulation: SimulationConfig;
   readonly movement: MovementConfig;
@@ -717,6 +1003,8 @@ export interface GameConfig {
   readonly camera: CameraConfig;
   readonly presentation: WorldPresentationConfig;
   readonly render: RenderConfig;
+  readonly visual: VisualConfig;
+  readonly graphics: GraphicsConfig;
 }
 
 export const DEFAULT_CONFIG: GameConfig = {
@@ -839,11 +1127,24 @@ export const DEFAULT_CONFIG: GameConfig = {
     cloudFogDepthMetres: 90,
     fallResetHeightMetres: -140,
     cloudPlaneHalfExtentMetres: 6000,
-    skyColour: 0xd7aee0,
-    cloudColour: 0xf0c25a,
-    roadColour: 0xc96a4a,
-    roadEdgeColour: 0x6d2d21,
-    roadRimColour: 0xe8a877,
+    // M1.4-A section 5: the working palette replaces M0's technical colours.
+    // The road was a terracotta red chosen only to be unmistakable against the
+    // sky; Snake Way is pale ivory.
+    skyColour: WORKING_PALETTE.celestialLavender,
+    cloudColour: WORKING_PALETTE.goldenCloudHighlight,
+    roadColour: WORKING_PALETTE.snakeWaySurface,
+    roadEdgeColour: WORKING_PALETTE.roadDetailing,
+    // The rim is a CONTRASTING band, not a lighter one.
+    //
+    // On the terracotta road of M0-M1.3 a lighter rim was the obvious choice.
+    // On pale ivory it is nearly invisible: the first M1.4-A palette used
+    // 0xd8c59c, which has a luminance contrast of 1.10 against the surface --
+    // a 10% difference marking the only hazard in the game. The road
+    // detailing colour gives 1.35 and is already in the approved working
+    // palette, and the lip then reads as the high-contrast line where ivory
+    // meets the darker side wall. A regression test asserts the contrast
+    // rather than the direction.
+    roadRimColour: WORKING_PALETTE.roadDetailing,
     roadRimWidthMetres: 0.9,
     roadBandLengthMetres: 8,
     roadBandContrast: 0.8,
@@ -857,6 +1158,11 @@ export const DEFAULT_CONFIG: GameConfig = {
     chunksAhead: 2,
     meshSampleStride: 2,
   },
+  visual: DEFAULT_VISUAL_CONFIG,
+  // Medium by default: it is the preset that was profiled as comfortable, and
+  // choosing automatically from the hardware would mean guessing from a
+  // renderer string. The player can change it.
+  graphics: GRAPHICS_PRESETS.medium,
 };
 
 /** Mutable copy helper for the developer panel. */
@@ -872,5 +1178,41 @@ export function cloneConfig(config: GameConfig): GameConfig {
     camera: { ...config.camera },
     presentation: { ...config.presentation },
     render: { ...config.render },
+    visual: {
+      ...config.visual,
+      road: { ...config.visual.road },
+      clouds: { ...config.visual.clouds },
+      sky: { ...config.visual.sky },
+      effects: { ...config.visual.effects },
+      characterSprite: { ...config.visual.characterSprite },
+    },
+    graphics: { ...config.graphics },
+  };
+}
+
+/**
+ * Applies a graphics preset, leaving every other part of the config alone.
+ *
+ * The signature is the enforcement: it returns a `GameConfig` whose
+ * simulation, movement, route, player and world fields are the SAME objects it
+ * was given. Section 14 requires graphics settings not to change authoritative
+ * geometry or physics, and a function that cannot reach those fields cannot
+ * change them.
+ */
+export function withGraphicsPreset(config: GameConfig, preset: GraphicsPresetName): GameConfig {
+  const graphics = GRAPHICS_PRESETS[preset];
+  return {
+    ...config,
+    graphics,
+    // The renderer's chunk window is a graphics setting, so the preset owns it.
+    // It affects what is DRAWN, never what exists: chunk geometry is a pure
+    // function of (seed, chunkIndex) and the simulation samples the route, not
+    // the meshes.
+    render: {
+      ...config.render,
+      chunksAhead: graphics.chunksAhead,
+      chunksBehind: graphics.chunksBehind,
+      meshSampleStride: graphics.nearMeshSampleStride,
+    },
   };
 }

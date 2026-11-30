@@ -16,6 +16,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { SessionOwnership } from '../../src/persistence/SessionOwnership.js';
 import { cloneConfig, DEFAULT_CONFIG, DEFAULT_WORLD_SEED } from '../../src/config/GameConfig.js';
 import { createGameState, type GameState } from '../../src/core/GameState.js';
 import {
@@ -816,5 +817,91 @@ describe('adversarial saves (section 24)', () => {
     }
     expect(state.player.speedMetresPerSecond).toBe(before);
     expect(Number.isNaN(state.player.speedMetresPerSecond)).toBe(false);
+  });
+});
+
+describe('session ownership, with a slow lock grant (D-33)', () => {
+  /**
+   * Installs a fake `navigator.locks` and returns a restore function.
+   *
+   * `grantAfterMs` is how long the browser takes to invoke the callback — the
+   * variable that broke this. The original implementation raced the grant
+   * against a 250 ms timer and declared itself an observer if the timer won,
+   * which is what a single tab did while its own 1.5 MB bundle was parsing.
+   */
+  function withFakeLocks(options: {
+    readonly grantAfterMs: number;
+    readonly available: boolean;
+  }): () => void {
+    const navigatorLike = globalThis.navigator as unknown as Record<string, unknown>;
+    const had = Object.prototype.hasOwnProperty.call(navigatorLike, 'locks');
+    const previous = navigatorLike['locks'];
+    navigatorLike['locks'] = {
+      request: (
+        name: string,
+        requestOptions: { readonly ifAvailable?: boolean; readonly signal?: AbortSignal },
+        callback: (lock: { name: string } | null) => Promise<void>,
+      ): Promise<void> => {
+        // The real API throws for this combination, so the fake does too: the
+        // first attempt at the fix passed both and sent every request to the
+        // catch branch.
+        if (requestOptions.ifAvailable === true && requestOptions.signal !== undefined) {
+          throw new TypeError('signal and ifAvailable are mutually exclusive');
+        }
+        return new Promise((resolve) => {
+          globalThis.setTimeout(() => {
+            void callback(options.available ? { name } : null).then(resolve, resolve);
+          }, options.grantAfterMs);
+        });
+      },
+    };
+    return () => {
+      if (had) {
+        navigatorLike['locks'] = previous;
+      } else {
+        delete navigatorLike['locks'];
+      }
+    };
+  }
+
+  it('claims ownership even when the grant takes far longer than the old deadline', async () => {
+    // 600 ms is well past the 250 ms the first implementation allowed, and
+    // well inside what a loading page can take.
+    const restore = withFakeLocks({ grantAfterMs: 600, available: true });
+    try {
+      const ownership = new SessionOwnership('slow-grant');
+      const state = await ownership.claim();
+      expect(state).toBe('owner');
+      ownership.release();
+    } finally {
+      restore();
+    }
+  });
+
+  it('reports an observer when the lock is genuinely held elsewhere', async () => {
+    const restore = withFakeLocks({ grantAfterMs: 5, available: false });
+    try {
+      const ownership = new SessionOwnership('held-elsewhere');
+      expect(await ownership.claim()).toBe('observer');
+    } finally {
+      restore();
+    }
+  });
+
+  it('reports `unsupported` rather than throwing when Web Locks is absent', async () => {
+    const navigatorLike = globalThis.navigator as unknown as Record<string, unknown>;
+    const had = Object.prototype.hasOwnProperty.call(navigatorLike, 'locks');
+    const previous = navigatorLike['locks'];
+    delete navigatorLike['locks'];
+    try {
+      const ownership = new SessionOwnership('no-locks');
+      // Writes are allowed in this case and correctness rests on the
+      // repository's ordering rule alone, which the UI says plainly.
+      expect(await ownership.claim()).toBe('unsupported');
+    } finally {
+      if (had) {
+        navigatorLike['locks'] = previous;
+      }
+    }
   });
 });

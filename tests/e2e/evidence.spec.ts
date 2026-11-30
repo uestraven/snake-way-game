@@ -484,3 +484,102 @@ test.describe('visual evidence', () => {
     await second.close();
   });
 });
+
+test.describe('M1.4-A visual evidence (section 18)', () => {
+  test('captures the visual foundation screenshots', async ({ page }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+
+    // 51. The road's UV test pattern, which is how UV mapping is validated by
+    //     eye as well as arithmetically: letters run across the road, numbers
+    //     along it, and one red tile border per 8 m repeat.
+    await page.evaluate(() => window.__snakeWay?.setRoadTestPattern(true));
+    await page.waitForTimeout(700);
+    await shoot(page, '51-m14a-road-uv-test-pattern');
+
+    // 52. The same stretch with the production-shaped material: pale ivory
+    //     surface, serpent-scale sides, bright rim along each physical edge.
+    await page.evaluate(() => window.__snakeWay?.setRoadTestPattern(false));
+    await page.waitForTimeout(700);
+    await shoot(page, '52-m14a-road-surface-and-sides');
+
+    // 53. The road's side wall, on the outside of a switchback, where a
+    //     following camera actually frames it.
+    //
+    //     Four attempts at a from-underneath photograph failed, and the
+    //     reasons are recorded rather than hidden because they are facts about
+    //     the game rather than about the test:
+    //
+    //       - flight collides with the road exactly as running does, so
+    //         holding Ctrl over the deck lands on it;
+    //       - flight cannot descend below the deck even clear of the edge --
+    //         `heightMetres` never goes below zero while flying, so there is no
+    //         altitude under Snake Way that a player can reach under power;
+    //       - a vertical-stack formation separates its decks by about 6.7 km of
+    //         route, past the 3.6 km fog distance, so the deck overhead is not
+    //         visible from the one below;
+    //       - during a fall the camera follows the character's heading, which
+    //         points away from the road, so the road leaves the frame.
+    //
+    //     So the underside is reachable only by falling, and it is not framed
+    //     when you do. Its geometry is asserted by test instead -- three
+    //     non-empty material groups, and the underside exactly one thickness
+    //     below the surface (`visualIsolation.test.ts`). What a player can
+    //     actually see of the slab is its side, which a switchback presents
+    //     broadside.
+    //     Station 1,270,500 m is 150 m before the tightest curve in that
+    //     switchback -- a 19.4 m radius, measured rather than guessed -- so the
+    //     road turns through itself just ahead and presents its outer wall
+    //     broadside to a following camera.
+    await page.evaluate(() => {
+      window.__snakeWay?.simulation.devJumpToStation(1_270_500);
+    });
+    await page.waitForTimeout(900);
+    await shoot(page, '53-m14a-road-side-wall');
+
+    // 54. The layered cloud ocean seen from above it.
+    await page.keyboard.down('Space');
+    await page.waitForTimeout(4000);
+    await page.keyboard.up('Space');
+    await page.waitForTimeout(600);
+    await shoot(page, '54-m14a-cloud-ocean-from-above');
+
+    // 55. The sky: lavender zenith, warm pink horizon, golden light off the
+    //     cloud ocean. HUD hidden, because this one is about the view.
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(false));
+    await page.waitForTimeout(400);
+    await shoot(page, '55-m14a-sky-and-horizon');
+    await page.evaluate(() => window.__snakeWay?.setHudVisible(true));
+
+    // 56. Distant road geometry with atmospheric haze, from altitude.
+    await page.waitForTimeout(400);
+    await shoot(page, '56-m14a-distant-road-and-haze');
+  });
+
+  test('captures the character placeholder and the minimal HUD', async ({ page }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await boot(page);
+
+    // 57. The directional character placeholder, running through the
+    //     PRODUCTION sprite path. Every frame is stamped PLACEHOLDER: this is
+    //     a pipeline demonstration, not artwork (R13, section 15).
+    await page.evaluate(async () => {
+      await window.__snakeWay?.installSampleAtlas();
+    });
+    await page.waitForTimeout(500);
+    await steerTowardCentre(page, 2500, true);
+    await shoot(page, '57-m14a-directional-character-placeholder');
+
+    // 58. The minimal gameplay HUD: speed, stamina, speed target, journey
+    //     distance and save status, with the technical rows hidden.
+    await shoot(page, '58-m14a-minimal-hud');
+
+    // 59. And with the HUD hidden entirely (F3), which is how the scene is
+    //     meant to be looked at.
+    await page.keyboard.press('F3');
+    await page.waitForTimeout(400);
+    await shoot(page, '59-m14a-hud-hidden');
+  });
+});
