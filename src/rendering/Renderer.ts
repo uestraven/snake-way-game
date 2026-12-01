@@ -682,6 +682,18 @@ export class Renderer {
     return this.proceduralClouds?.stats ?? null;
   }
 
+  /**
+   * Restores the exact cloud configuration the owner playtested (§3, AC02).
+   *
+   * Spelled out as a single call rather than left to the caller to reassemble
+   * from overrides, because the point of the baseline is that it cannot drift:
+   * a caller that had to list fifteen values would eventually list fourteen.
+   */
+  async restoreP1CloudBaseline(): Promise<void> {
+    const module = await import('../devtools/clouds/ProceduralCloudLayer.js');
+    await this.setProceduralClouds(module.P1_PLAYTEST_SETTINGS);
+  }
+
   get proceduralCloudSettings(): ProceduralCloudSettings | null {
     return this.proceduralClouds?.currentSettings ?? null;
   }

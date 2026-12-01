@@ -139,6 +139,23 @@ export function gradientAt(
   return { x: gx, y: gy, z: gz };
 }
 
+/**
+ * Radius of a sphere about the origin containing the whole lobe field.
+ *
+ * Measured from the lobes rather than assumed, because it is the conservative
+ * bound frustum culling depends on (M1.4-D2-O §4): an underestimate culls a
+ * formation that is partly on screen and pops it out at the frame edge. The
+ * formation's pivot is its recentred middle, so this is `max(|centre| +
+ * radius)` over the lobes.
+ */
+export function lobeBoundingRadius(lobes: readonly CloudLobe[]): number {
+  let worst = 0;
+  for (const lobe of lobes) {
+    worst = Math.max(worst, Math.hypot(lobe.x, lobe.y, lobe.z) + lobe.radius);
+  }
+  return worst;
+}
+
 /** Axis-aligned bounds of the field's support, with one cell of margin. */
 export function lobeBounds(
   lobes: readonly CloudLobe[],
@@ -989,6 +1006,12 @@ export interface CloudPlacement {
   readonly tint: number;
 }
 
+/** A placement tagged with which cloud layer it belongs to (§6). */
+export interface LayeredCloudPlacement extends CloudPlacement {
+  /** True for the valley-filling lower layer, false for the upper tops. */
+  readonly lower: boolean;
+}
+
 export interface CloudFieldOptions {
   readonly worldSeedWord: number;
   /** Size of one placement cell, metres. */
@@ -1021,6 +1044,15 @@ export function placeFormations(
   options: CloudFieldOptions,
   centreCellX: number,
   centreCellZ: number,
+  /**
+   * Distinguishes independent populations in the same cells (M1.4-D2-O §6).
+   *
+   * Mixed into every cell's stream, so the upper and lower cloud layers draw
+   * from unrelated sequences. Without it the two layers would share a stream
+   * and changing one layer's density would reshuffle the other's formations --
+   * which would make a density comparison compare two different skies.
+   */
+  purpose = 0,
 ): CloudPlacement[] {
   const placements: CloudPlacement[] = [];
   for (let dz = -options.cellRadius; dz <= options.cellRadius; dz += 1) {
@@ -1029,7 +1061,7 @@ export function placeFormations(
       const cellZ = centreCellZ + dz;
       // Two 32-bit combines, so (cellX, cellZ) maps to a well-mixed stream
       // and neighbouring cells share no structure.
-      const key = combine32(mix32(cellX | 0), mix32(cellZ | 0));
+      const key = combine32(combine32(mix32(cellX | 0), mix32(cellZ | 0)), mix32(purpose | 0));
       const rng = createRngFromWords(
         combine32(options.worldSeedWord, key),
         mix32(key ^ 0x5bf03635),

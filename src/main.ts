@@ -367,14 +367,32 @@ export interface SnakeWayDebugBridge {
     readonly variationStrength?: number;
     readonly bandSoftness?: number;
     readonly useExperimentalPalette?: boolean;
+    readonly cullingEnabled?: boolean;
+    readonly coverageVisualisation?: boolean;
+    readonly populationMultiplier?: number;
+    readonly lowerFormationsPerCell?: number;
+    readonly lowerVerticalOffsetMetres?: number;
+    readonly lowerMinScaleMetres?: number;
+    readonly lowerMaxScaleMetres?: number;
+    readonly footprintScale?: number;
     readonly atmosphereFadeMetres?: number;
   }): Promise<void>;
   proceduralClouds(): {
     readonly enabled: boolean;
+    readonly activeFormationCount: number;
     readonly formationCount: number;
     readonly nearFormationCount: number;
     readonly visibleFormationCount: number;
     readonly visibleTriangles: number;
+    readonly culledFormationCount: number;
+    readonly culledTriangles: number;
+    readonly submittedInstances: number;
+    readonly submittedTriangles: number;
+    readonly capacityRefusals: number;
+    readonly visibilityMilliseconds: number;
+    readonly uploadMilliseconds: number;
+    readonly cullingEnabled: boolean;
+    readonly populationMultiplier: number;
     readonly farFormationCount: number;
     readonly drawCalls: number;
     readonly triangles: number;
@@ -394,6 +412,8 @@ export interface SnakeWayDebugBridge {
     readonly formationsPerCell: number;
     readonly lodDistanceMetres: number;
   } | null;
+  /** M1.4-D2-O §3/AC02: restore the exact configuration the owner approved. */
+  restoreP1Baseline(): Promise<void>;
   /** M1.4-D2-R §9: hide the E04 sheets to isolate configuration A. */
   setCloudSheetsVisible(visible: boolean): void;
   cloudSheetsVisible(): boolean;
@@ -1475,6 +1495,9 @@ function boot(): void {
           formationsPerCell: settings.formationsPerCell,
           lodDistanceMetres: settings.lodDistanceMetres,
         };
+      },
+      restoreP1Baseline: async () => {
+        await renderer.restoreP1CloudBaseline();
       },
       setCloudSheetsVisible: (visible) => {
         renderer.setCloudSheetsVisible(visible);

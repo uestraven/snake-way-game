@@ -327,6 +327,7 @@ export class DevPanel {
     this.root.appendChild(this.buildSpeedControls());
     this.root.appendChild(this.buildProgressionControls());
     this.root.appendChild(this.buildRouteInspector());
+    this.root.appendChild(this.buildCloudControls());
     this.root.appendChild(this.buildTestWorldControls());
     this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
@@ -716,6 +717,163 @@ export class DevPanel {
     });
     staminaRow.appendChild(refill);
     wrapper.appendChild(staminaRow);
+
+    return wrapper;
+  }
+
+  /**
+   * Procedural cloud research controls (M1.4-D2-O §13).
+   *
+   * Every one of these is an experimental research setting and none is a
+   * player-facing option. They act on the developer-only cloud prototype
+   * through the renderer, which loads it by dynamic import, so none of this
+   * reaches a production bundle.
+   */
+  private buildCloudControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'golden sea (cloud research)';
+    wrapper.appendChild(header);
+
+    const apply = (
+      label: string,
+      options: Parameters<Renderer['setProceduralClouds']>[0],
+    ): void => {
+      this.options.onDeveloperStateChange?.(`cloud research: ${label}`);
+      void this.options.renderer.setProceduralClouds(options);
+    };
+
+    // Density presets, the §5 comparison set.
+    const densityRow = document.createElement('div');
+    densityRow.className = 'dev-row';
+    const baseline = document.createElement('button');
+    baseline.textContent = 'Restore approved P1';
+    baseline.dataset.testid = 'dev-cloud-p1';
+    baseline.addEventListener('click', () => {
+      this.options.onDeveloperStateChange?.('cloud research: restore approved P1 baseline');
+      void this.options.renderer.restoreP1CloudBaseline();
+    });
+    densityRow.appendChild(baseline);
+    for (const multiplier of [1, 1.5, 2, 2.5, 3] as const) {
+      const button = document.createElement('button');
+      button.textContent = `${multiplier}x`;
+      button.dataset.testid = `dev-cloud-density-${String(multiplier).replace('.', '-')}`;
+      button.addEventListener('click', () => {
+        apply(`population ${multiplier}x`, { enabled: true, populationMultiplier: multiplier });
+      });
+      densityRow.appendChild(button);
+    }
+    wrapper.appendChild(densityRow);
+
+    // Structure: the lower layer, spacing and footprint (§6, §7).
+    const structureRow = document.createElement('div');
+    structureRow.className = 'dev-row';
+    for (const lower of [0, 1, 2, 3] as const) {
+      const button = document.createElement('button');
+      button.textContent = `Lower ${lower}`;
+      button.dataset.testid = `dev-cloud-lower-${lower}`;
+      button.addEventListener('click', () => {
+        apply(`lower layer ${lower} per cell`, {
+          enabled: true,
+          lowerFormationsPerCell: lower,
+        });
+      });
+      structureRow.appendChild(button);
+    }
+    for (const [label, footprint] of [
+      ['Footprint 1.0', 1],
+      ['1.15', 1.15],
+      ['1.3', 1.3],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = `dev-cloud-footprint-${String(footprint).replace('.', '-')}`;
+      button.addEventListener('click', () => {
+        apply(`footprint ${footprint}x`, { enabled: true, footprintScale: footprint });
+      });
+      structureRow.appendChild(button);
+    }
+    wrapper.appendChild(structureRow);
+
+    const spacingRow = document.createElement('div');
+    spacingRow.className = 'dev-row';
+    for (const spacing of [300, 360, 440] as const) {
+      const button = document.createElement('button');
+      button.textContent = `Cells ${spacing} m`;
+      button.dataset.testid = `dev-cloud-cell-${spacing}`;
+      button.addEventListener('click', () => {
+        apply(`cell spacing ${spacing} m`, { enabled: true, cellSizeMetres: spacing });
+      });
+      spacingRow.appendChild(button);
+    }
+    for (const offset of [-330, -230, -150] as const) {
+      const button = document.createElement('button');
+      button.textContent = `Lower at ${offset} m`;
+      button.dataset.testid = `dev-cloud-loweroffset-${Math.abs(offset)}`;
+      button.addEventListener('click', () => {
+        apply(`lower layer at ${offset} m`, {
+          enabled: true,
+          lowerVerticalOffsetMetres: offset,
+        });
+      });
+      spacingRow.appendChild(button);
+    }
+    wrapper.appendChild(spacingRow);
+
+    // Diagnostics: culling, the coverage pass, LOD distance.
+    const diagnosticRow = document.createElement('div');
+    diagnosticRow.className = 'dev-row';
+    const culling = document.createElement('button');
+    culling.dataset.testid = 'dev-cloud-culling';
+    const syncCulling = (): void => {
+      const settings = this.options.renderer.proceduralCloudSettings;
+      culling.textContent = `Culling: ${settings === null ? 'n/a' : settings.cullingEnabled ? 'ON' : 'off'}`;
+    };
+    culling.addEventListener('click', () => {
+      const settings = this.options.renderer.proceduralCloudSettings;
+      apply('toggle frustum culling', {
+        enabled: true,
+        cullingEnabled: settings === null ? true : !settings.cullingEnabled,
+      });
+      // The renderer applies asynchronously on first enable, so the label is
+      // refreshed on the next panel tick rather than guessed at here.
+      window.setTimeout(syncCulling, 60);
+    });
+    syncCulling();
+    this.labelSyncs.push(syncCulling);
+    diagnosticRow.appendChild(culling);
+
+    const coverage = document.createElement('button');
+    coverage.dataset.testid = 'dev-cloud-coverage';
+    const syncCoverage = (): void => {
+      const settings = this.options.renderer.proceduralCloudSettings;
+      coverage.textContent = `Coverage view: ${
+        settings === null ? 'n/a' : settings.coverageVisualisation ? 'ON' : 'off'
+      }`;
+    };
+    coverage.addEventListener('click', () => {
+      const settings = this.options.renderer.proceduralCloudSettings;
+      apply('toggle the coverage pass', {
+        enabled: true,
+        coverageVisualisation: settings === null ? true : !settings.coverageVisualisation,
+      });
+      window.setTimeout(syncCoverage, 60);
+    });
+    syncCoverage();
+    this.labelSyncs.push(syncCoverage);
+    diagnosticRow.appendChild(coverage);
+
+    for (const distance of [700, 1400, 2600] as const) {
+      const button = document.createElement('button');
+      button.textContent = `LOD ${distance} m`;
+      button.dataset.testid = `dev-cloud-lod-${distance}`;
+      button.addEventListener('click', () => {
+        apply(`LOD distance ${distance} m`, { enabled: true, lodDistanceMetres: distance });
+      });
+      diagnosticRow.appendChild(button);
+    }
+    wrapper.appendChild(diagnosticRow);
 
     return wrapper;
   }

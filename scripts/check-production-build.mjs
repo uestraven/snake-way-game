@@ -56,6 +56,12 @@ const FORBIDDEN = [
   'dev-stamina-infinite',
   'Stamina: INFINITE',
   'Refill stamina',
+  // M1.4-D2-O developer cloud research controls. Panel labels and test ids
+  // only; the settings themselves live in the developer-only module.
+  'dev-cloud-',
+  'golden sea (cloud research)',
+  'Restore approved P1',
+  'Coverage view:',
   'procedural-cloud',
   'instanceVertical',
   'uDeepAmber',

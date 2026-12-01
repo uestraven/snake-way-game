@@ -74,12 +74,13 @@ import {
   buildCleanFormationLobes,
   classifyTopology,
   computeLowFrequencyVariation,
+  lobeBoundingRadius,
   computeOcclusion,
   extractSurfaceNet,
   placeFormations,
   type CloudFieldOptions,
   type CloudLobe,
-  type CloudPlacement,
+  type LayeredCloudPlacement,
   type TopologyReport,
 } from './CloudFormationField.js';
 import { createRngFromWords } from '../../core/Rng.js';
@@ -154,7 +155,86 @@ export interface ProceduralCloudSettings {
   readonly atmosphereFadeMetres: number;
   /** Colour distant formations fade toward. Matches the sky's nadir glow. */
   readonly atmosphereColour: number;
+  /**
+   * Skip formations whose bounds lie outside the view frustum (§4).
+   *
+   * A pure cost optimisation: it must never change the picture. Kept as a
+   * toggle so the two can be compared frame for frame, which is the only way
+   * to demonstrate that claim rather than assert it.
+   */
+  readonly cullingEnabled: boolean;
+  /**
+   * Draw cloud geometry in flat magenta (§8).
+   *
+   * A developer-only coverage pass. Cloud coverage CANNOT be measured by
+   * counting golden pixels, because the corrected atmospheric foundation is
+   * also golden -- that was the flaw in the earlier `goldenFraction` statistic.
+   * Painting the geometry an impossible colour makes cloud unambiguous, and
+   * leaves the road, the character and the sky identifiable too, so they can be
+   * excluded rather than guessed at.
+   */
+  readonly coverageVisualisation: boolean;
+  /** Scales `formationsPerCell` and the lower layer together (§5). */
+  readonly populationMultiplier: number;
+  /** Formations per cell in the lower, valley-filling layer (§6). */
+  readonly lowerFormationsPerCell: number;
+  /** Mean height of lower-layer centres relative to the cloud surface, metres. */
+  readonly lowerVerticalOffsetMetres: number;
+  readonly lowerMinScaleMetres: number;
+  readonly lowerMaxScaleMetres: number;
+  /** Multiplies every formation's footprint without changing the count (§7). */
+  readonly footprintScale: number;
 }
+
+/**
+ * The EXACT configuration the project owner playtested and approved (M1.4-D2-O
+ * §3, AC02).
+ *
+ * Frozen here so the approved look stays selectable no matter what the
+ * defaults become. The owner's verdict on this configuration was "almost
+ * perfect ... however, there needs to be more of them", so what follows in
+ * this milestone changes coverage and cost, not appearance -- and this
+ * constant is what any such change has to be comparable against.
+ *
+ * PALETTE: `useExperimentalPalette: true`, i.e. the five-tone experimental set
+ * (cream #FFFBD4, light golden #FFF19B, body #FFDD28, lower #F8C118, deep
+ * amber #D99B19) -- NOT the four-tone palette measured from E04. §3 asks for
+ * this to be recorded explicitly, because it is the one thing about the
+ * approved look that cannot be read off the geometry.
+ */
+export const P1_PLAYTEST_SETTINGS: ProceduralCloudSettings = {
+  enabled: true,
+  archetypeCount: 8,
+  nearResolution: 36,
+  farResolution: 16,
+  lodDistanceMetres: 1400,
+  cellSizeMetres: 360,
+  cellRadius: 6,
+  formationsPerCell: 3.0,
+  minScaleMetres: 70,
+  maxScaleMetres: 300,
+  verticalSpreadMetres: 32,
+  verticalOffsetMetres: -80,
+  rimStrength: 0.4,
+  occlusionStrength: 0.3,
+  variationStrength: 0.1,
+  bandSoftness: 0.07,
+  useExperimentalPalette: true,
+  atmosphereFadeMetres: 2600,
+  atmosphereColour: 0xffe4a0,
+  // Added after the playtest. Both are off in the approved baseline so that
+  // selecting it reproduces exactly what was approved: culling is a cost
+  // optimisation that must not change the picture, and the lower layer is new
+  // coverage that by definition does.
+  cullingEnabled: false,
+  coverageVisualisation: false,
+  populationMultiplier: 1,
+  lowerFormationsPerCell: 0,
+  lowerVerticalOffsetMetres: -230,
+  lowerMinScaleMetres: 140,
+  lowerMaxScaleMetres: 420,
+  footprintScale: 1,
+};
 
 export const DEFAULT_PROCEDURAL_CLOUD_SETTINGS: ProceduralCloudSettings = {
   enabled: false,
@@ -183,16 +263,77 @@ export const DEFAULT_PROCEDURAL_CLOUD_SETTINGS: ProceduralCloudSettings = {
   // toward below the horizon, so a formation at the limit of visibility and
   // the atmosphere behind it are the same colour and there is no seam.
   atmosphereColour: 0xffe4a0,
+  // Culling ON by default from M1.4-D2-O: it is free and invisible, and every
+  // density configuration below depends on it to stay affordable.
+  cullingEnabled: true,
+  coverageVisualisation: false,
+  // RECOMMENDED DENSITY (M1.4-D2-O §5-§7), candidate E of six measured.
+  //
+  // Coverage by the magenta geometry pass, downward landscape view / elevated
+  // overview, against submitted triangles with culling on:
+  //
+  //   P1 baseline 1.0x, no lower layer   27.7% / 39.1%    193k
+  //   2.0x population, no lower layer    45.0%            155k
+  //   3.0x population, no lower layer    58.2%            221k
+  //   A  2.0x + lower 2.0                94.5% / 81.1%    496k
+  //   B  2.5x + lower 3.0                95.4% / 82.3%    695k
+  //   C  2.0x + lower 2.0, 300 m cells   97.2% / 76.9%    634k
+  //   D  3.0x + lower 3.0                96.5% / 83.5%    835k
+  //   E  2.0x + lower 2.0, footprint 1.15 97.0% / 83.4%   523k   <- this
+  //
+  // Two things the measurements settled. First, POPULATION ALONE PLATEAUS:
+  // tripling it reaches only 58%, because more formations of the same size
+  // leave the same proportion of gaps. The valley-filling lower layer is what
+  // closes the ocean, and it is worth more than any amount of extra upper
+  // population. Second, a 15% footprint increase buys as much coverage as
+  // going from 2.0x to 3.0x population and costs a third as many triangles.
+  //
+  // The overview figure plateaus near 83% because that view legitimately
+  // contains sky above the horizon, which §8 excludes from the target; the
+  // downward landscape figure is the one against the 95-99% band.
+  populationMultiplier: 2,
+  lowerFormationsPerCell: 2,
+  lowerVerticalOffsetMetres: -230,
+  lowerMinScaleMetres: 140,
+  lowerMaxScaleMetres: 420,
+  footprintScale: 1.15,
 };
 
 export interface ProceduralCloudStats {
   readonly enabled: boolean;
+  /**
+   * The ACTIVE spatial population: every formation the cells have placed,
+   * whether or not it is drawn.
+   *
+   * Distinct from `submittedInstances` on purpose (§4). This number is a
+   * property of the world and the density settings; it does not change when
+   * the camera turns. An earlier version reported the submitted count here,
+   * which made a culled field look like a nearly empty one.
+   */
+  readonly activeFormationCount: number;
+  /** Formations submitted for drawing. Equals `activeFormationCount` when culling is off. */
   readonly formationCount: number;
   readonly nearFormationCount: number;
   /** §3: active formations whose bounding sphere intersects the view frustum. */
   readonly visibleFormationCount: number;
   /** §3: triangles belonging to in-frustum formations, exactly. */
   readonly visibleTriangles: number;
+  /** §4: formations whose bounds fell outside the frustum. */
+  readonly culledFormationCount: number;
+  /** §4: triangles those formations would have cost. */
+  readonly culledTriangles: number;
+  /** §4: instances actually written into the attribute buffers. */
+  readonly submittedInstances: number;
+  /** §4: triangles actually submitted this frame. */
+  readonly submittedTriangles: number;
+  /** §4: instances refused because an archetype buffer was full. */
+  readonly capacityRefusals: number;
+  /** §10: milliseconds spent deciding visibility and writing instances. */
+  readonly visibilityMilliseconds: number;
+  /** §10: milliseconds spent flagging the buffers for upload. */
+  readonly uploadMilliseconds: number;
+  readonly cullingEnabled: boolean;
+  readonly populationMultiplier: number;
   readonly farFormationCount: number;
   readonly drawCalls: number;
   readonly triangles: number;
@@ -292,6 +433,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uOcclusionStrength;
   uniform float uVariationStrength;
   uniform float uBandSoftness;
+  uniform float uCoverage;
   uniform float uRimStrength;
   uniform float uAtmosphereFade;
 
@@ -303,6 +445,15 @@ const FRAGMENT_SHADER = /* glsl */ `
   varying float vVariation;
 
   void main() {
+    // COVERAGE PASS (section 8). Flat magenta, before any shading: cloud
+    // coverage cannot be measured by counting golden pixels, because the
+    // corrected atmospheric foundation is golden too. An impossible colour
+    // makes cloud geometry unambiguous while leaving the road, the character
+    // and the sky identifiable, so they can be excluded rather than guessed.
+    if (uCoverage > 0.5) {
+      gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+      return;
+    }
     vec3 normal = normalize(vNormal);
 
     // FIVE banded tones, not a smooth gradient (section 2).
@@ -384,6 +535,8 @@ const FRAGMENT_SHADER = /* glsl */ `
 `;
 
 interface Archetype {
+  /** Conservative sphere radius in local units, measured from the lobes. */
+  readonly boundingRadius: number;
   readonly near: InstancedBufferGeometry;
   readonly far: InstancedBufferGeometry;
   readonly nearTriangles: number;
@@ -402,8 +555,31 @@ interface InstanceAttributes {
   readonly tint: InstancedBufferAttribute;
 }
 
-/** Instances one archetype can hold. Comfortably above the measured peak. */
-const INSTANCE_CAPACITY = 96;
+/**
+ * Instances one archetype can hold, per level of detail.
+ *
+ * Raised from 96 for M1.4-D2-O: the density configurations push the active
+ * population well past a thousand formations, and with culling on, a view
+ * looking along a dense bank can want far more instances of one archetype than
+ * the P1 field ever did. Refusals are counted in the stats rather than
+ * silently dropped, so running out is visible.
+ */
+const INSTANCE_CAPACITY = 384;
+
+/**
+ * Expansion applied to every culling bound.
+ *
+ * The archetype radius is already an upper bound on the local mesh, so this is
+ * margin on top of margin -- deliberately. It covers the vertical squash, the
+ * shader's rim term bleeding a pixel or two beyond the geometry, and any future
+ * change to the mesh that makes it slightly larger than its lobes imply. The
+ * cost of being 15% too generous is drawing a handful of formations just off
+ * screen; the cost of being 1% too tight is a visible pop.
+ */
+const BOUNDS_SAFETY_MARGIN = 1.15;
+
+/** Purpose word separating the lower layer's random stream from the upper. */
+const LOWER_LAYER_PURPOSE = 0x10e7;
 
 export class ProceduralCloudLayer {
   readonly root = new Group();
@@ -415,7 +591,7 @@ export class ProceduralCloudLayer {
   private fieldToAnchor: Frame = { x: 0, y: 0, z: 0, yawRadians: 0 };
   private centreCellX = Number.NaN;
   private centreCellZ = Number.NaN;
-  private placements: CloudPlacement[] = [];
+  private placements: LayeredCloudPlacement[] = [];
   private surfaceOffsetY: number | null = null;
   private buildMilliseconds = 0;
   private updateMilliseconds = 0;
@@ -439,6 +615,13 @@ export class ProceduralCloudLayer {
    * this makes it exact.
    */
   private visibleTriangles = 0;
+  private culledCount = 0;
+  private culledTriangles = 0;
+  private submittedInstances = 0;
+  private submittedTriangles = 0;
+  private capacityRefusals = 0;
+  private visibilityMilliseconds = 0;
+  private uploadMilliseconds = 0;
   private readonly frustum = new Frustum();
   private readonly viewProjection = new Matrix4();
   /** §4 bookkeeping: candidates drawn per archetype, and any left defective. */
@@ -480,6 +663,7 @@ export class ProceduralCloudLayer {
         uOcclusionStrength: { value: settings.occlusionStrength },
         uVariationStrength: { value: settings.variationStrength },
         uBandSoftness: { value: settings.bandSoftness },
+        uCoverage: { value: settings.coverageVisualisation ? 1 : 0 },
       },
     });
     this.material.name = 'procedural-cloud';
@@ -533,6 +717,7 @@ export class ProceduralCloudLayer {
         this.root.add(mesh);
       }
       this.archetypes.push({
+        boundingRadius: lobeBoundingRadius(lobes),
         near: near.geometry,
         far: far.geometry,
         nearTriangles: near.triangles,
@@ -598,7 +783,11 @@ export class ProceduralCloudLayer {
       settings.minScaleMetres !== this.settings.minScaleMetres ||
       settings.maxScaleMetres !== this.settings.maxScaleMetres ||
       settings.verticalSpreadMetres !== this.settings.verticalSpreadMetres ||
-      settings.verticalOffsetMetres !== this.settings.verticalOffsetMetres;
+      settings.verticalOffsetMetres !== this.settings.verticalOffsetMetres ||
+      settings.populationMultiplier !== this.settings.populationMultiplier ||
+      settings.lowerFormationsPerCell !== this.settings.lowerFormationsPerCell ||
+      settings.lowerMinScaleMetres !== this.settings.lowerMinScaleMetres ||
+      settings.lowerMaxScaleMetres !== this.settings.lowerMaxScaleMetres;
 
     this.settings = settings;
     this.root.visible = settings.enabled;
@@ -606,6 +795,7 @@ export class ProceduralCloudLayer {
     setUniform(this.material, 'uOcclusionStrength', settings.occlusionStrength);
     setUniform(this.material, 'uVariationStrength', settings.variationStrength);
     setUniform(this.material, 'uBandSoftness', settings.bandSoftness);
+    setUniform(this.material, 'uCoverage', settings.coverageVisualisation ? 1 : 0);
     const palette = settings.useExperimentalPalette ? E04_PALETTE : E04_MEASURED_PALETTE;
     for (const [name, hex] of [
       ['uCream', palette.cream],
@@ -703,24 +893,49 @@ export class ProceduralCloudLayer {
     if (cellX !== this.centreCellX || cellZ !== this.centreCellZ) {
       this.centreCellX = cellX;
       this.centreCellZ = cellZ;
+      const multiplier = Math.max(0, this.settings.populationMultiplier);
       const options: CloudFieldOptions = {
         worldSeedWord: this.worldSeedWord,
         cellSizeMetres: cellSize,
         cellRadius: Math.max(0, Math.floor(this.settings.cellRadius)),
-        formationsPerCell: Math.max(0, this.settings.formationsPerCell),
+        formationsPerCell: Math.max(0, this.settings.formationsPerCell) * multiplier,
         archetypeCount: Math.max(1, this.archetypes.length),
         minScaleMetres: this.settings.minScaleMetres,
         maxScaleMetres: this.settings.maxScaleMetres,
         verticalSpreadMetres: this.settings.verticalSpreadMetres,
       };
-      this.placements = placeFormations(options, cellX, cellZ);
+      const upper = placeFormations(options, cellX, cellZ).map((placement) => ({
+        ...placement,
+        lower: false,
+      }));
+      // The LOWER layer (§6): larger, flatter formations sitting well below the
+      // upper tops, whose job is to fill the valleys so that looking between
+      // two nearby cloud tops reveals more cloud beneath rather than empty
+      // golden space. A separate purpose word keeps its stream independent of
+      // the upper layer's, so changing one density does not reshuffle the
+      // other.
+      const lowerPerCell = Math.max(0, this.settings.lowerFormationsPerCell) * multiplier;
+      const lower =
+        lowerPerCell <= 0
+          ? []
+          : placeFormations(
+              {
+                ...options,
+                formationsPerCell: lowerPerCell,
+                minScaleMetres: this.settings.lowerMinScaleMetres,
+                maxScaleMetres: this.settings.lowerMaxScaleMetres,
+              },
+              cellX,
+              cellZ,
+              LOWER_LAYER_PURPOSE,
+            ).map((placement) => ({ ...placement, lower: true }));
+      this.placements = [...upper, ...lower];
     }
 
     // Assign every formation to a near or far mesh by its current distance,
     // then upload. Done every frame rather than only when the centre cell
     // changes, so a formation's level of detail cannot be stale by most of a
     // cell -- which would pop visibly as the camera crossed a boundary.
-    // The camera's frustum, in anchor-frame coordinates, for the §3 count.
     camera.updateMatrixWorld();
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProjection);
@@ -728,53 +943,95 @@ export class ProceduralCloudLayer {
     const fieldSin = Math.sin(this.fieldToAnchor.yawRadians);
     this.visibleCount = 0;
     this.visibleTriangles = 0;
+    this.culledCount = 0;
+    this.culledTriangles = 0;
+    this.submittedInstances = 0;
+    this.submittedTriangles = 0;
 
     const counts = new Int32Array(this.archetypes.length * 2);
     const lodSquared = this.settings.lodDistanceMetres * this.settings.lodDistanceMetres;
     this.nearCount = 0;
     this.farCount = 0;
+    const culling = this.settings.cullingEnabled;
+    const visibilityStarted = now();
+
     for (const placement of this.placements) {
       const archetype = this.archetypes[placement.archetype % this.archetypes.length];
       if (archetype === undefined) {
         continue;
       }
-      const y = surfaceInField + this.settings.verticalOffsetMetres + placement.y;
+      const offsetY = placement.lower
+        ? this.settings.lowerVerticalOffsetMetres
+        : this.settings.verticalOffsetMetres;
+      const y = surfaceInField + offsetY + placement.y;
+      const scale = placement.scaleMetres * Math.max(0.05, this.settings.footprintScale);
       const dx = placement.x - fieldCamera.x;
       const dy = y - fieldCamera.y;
       const dz = placement.z - fieldCamera.z;
-      const far = dx * dx + dy * dy + dz * dz > lodSquared;
+      // The lower layer always draws at the far tessellation: it is seen
+      // through gaps between upper formations and in silhouette, where the
+      // extra detail is not readable, and §6 permits simplified geometry
+      // there.
+      const far = placement.lower || dx * dx + dy * dy + dz * dz > lodSquared;
+      const triangles = far ? archetype.farTriangles : archetype.nearTriangles;
+
+      // VISIBILITY. The bounding sphere is built from the archetype's own
+      // measured extent, scaled by this instance's footprint and vertical
+      // squash, then expanded by a margin. Conservative by construction: the
+      // radius is an upper bound, so a formation that is partly on screen is
+      // never skipped. An underestimate here is the failure that matters --
+      // it pops a cloud bank out at the screen edge.
+      const anchorX = this.fieldToAnchor.x + placement.x * fieldCos + placement.z * fieldSin;
+      const anchorZ = this.fieldToAnchor.z - placement.x * fieldSin + placement.z * fieldCos;
+      const radius =
+        archetype.boundingRadius *
+        scale *
+        Math.max(1, placement.verticalScale) *
+        BOUNDS_SAFETY_MARGIN;
+      SCRATCH_SPHERE.center.set(anchorX, this.fieldToAnchor.y + y, anchorZ);
+      SCRATCH_SPHERE.radius = radius;
+      const inFrustum = this.frustum.intersectsSphere(SCRATCH_SPHERE);
+      if (inFrustum) {
+        this.visibleCount += 1;
+        this.visibleTriangles += triangles;
+      } else {
+        this.culledCount += 1;
+        this.culledTriangles += triangles;
+      }
+      // Culling decides only whether the instance is SUBMITTED. The formation
+      // stays in the active population, keeps its identity, and reappears
+      // unchanged when the camera turns back -- §4 forbids camera-dependent
+      // population generation, and the placements above are a pure function of
+      // the world seed and the cell indices.
+      if (culling && !inFrustum) {
+        continue;
+      }
+
       const slot = placement.archetype % this.archetypes.length;
       const countIndex = slot * 2 + (far ? 1 : 0);
       const instance = counts[countIndex] ?? 0;
       if (instance >= INSTANCE_CAPACITY) {
+        this.capacityRefusals += 1;
         continue;
       }
       counts[countIndex] = instance + 1;
       const attributes = far ? archetype.farAttributes : archetype.nearAttributes;
       attributes.offset.setXYZ(instance, placement.x, y, placement.z);
-      attributes.scale.setX(instance, placement.scaleMetres);
+      attributes.scale.setX(instance, scale);
       attributes.vertical.setX(instance, placement.verticalScale);
       attributes.yaw.setX(instance, placement.yawRadians);
       attributes.tint.setX(instance, placement.tint);
+      this.submittedInstances += 1;
+      this.submittedTriangles += triangles;
       if (far) {
         this.farCount += 1;
       } else {
         this.nearCount += 1;
       }
-
-      // Bounding sphere of this formation in anchor space. The local mesh
-      // spans about 1.5 units vertically and up to ~2.6 horizontally, so
-      // 1.6 x scale is a safe radius for the sphere test.
-      const anchorX = this.fieldToAnchor.x + placement.x * fieldCos + placement.z * fieldSin;
-      const anchorZ = this.fieldToAnchor.z - placement.x * fieldSin + placement.z * fieldCos;
-      SCRATCH_SPHERE.center.set(anchorX, this.fieldToAnchor.y + y, anchorZ);
-      SCRATCH_SPHERE.radius = placement.scaleMetres * 1.6;
-      if (this.frustum.intersectsSphere(SCRATCH_SPHERE)) {
-        this.visibleCount += 1;
-        this.visibleTriangles += far ? archetype.farTriangles : archetype.nearTriangles;
-      }
     }
+    this.visibilityMilliseconds = now() - visibilityStarted;
 
+    const uploadStarted = now();
     for (let index = 0; index < this.archetypes.length; index += 1) {
       const archetype = this.archetypes[index];
       if (archetype === undefined) {
@@ -794,6 +1051,7 @@ export class ProceduralCloudLayer {
       }
     }
 
+    this.uploadMilliseconds = now() - uploadStarted;
     this.updateMilliseconds = now() - started;
   }
 
@@ -830,10 +1088,20 @@ export class ProceduralCloudLayer {
     const cells = (Math.max(0, Math.floor(this.settings.cellRadius)) * 2 + 1) ** 2;
     return {
       enabled: this.settings.enabled,
+      activeFormationCount: this.settings.enabled ? this.placements.length : 0,
       formationCount: this.settings.enabled ? this.nearCount + this.farCount : 0,
       nearFormationCount: this.nearCount,
       visibleFormationCount: this.settings.enabled ? this.visibleCount : 0,
       visibleTriangles: this.settings.enabled ? this.visibleTriangles : 0,
+      culledFormationCount: this.settings.enabled ? this.culledCount : 0,
+      culledTriangles: this.settings.enabled ? this.culledTriangles : 0,
+      submittedInstances: this.settings.enabled ? this.submittedInstances : 0,
+      submittedTriangles: this.settings.enabled ? this.submittedTriangles : 0,
+      capacityRefusals: this.capacityRefusals,
+      visibilityMilliseconds: this.visibilityMilliseconds,
+      uploadMilliseconds: this.uploadMilliseconds,
+      cullingEnabled: this.settings.cullingEnabled,
+      populationMultiplier: this.settings.populationMultiplier,
       farFormationCount: this.farCount,
       drawCalls: this.settings.enabled ? drawCalls : 0,
       triangles: this.settings.enabled ? triangles : 0,
