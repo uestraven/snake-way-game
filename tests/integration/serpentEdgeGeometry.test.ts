@@ -244,6 +244,84 @@ describe('M1.5 §3/§4 the spikes sit on the edge and stand above it', () => {
     expect(closestToCentre).toBeGreaterThan(HALF_WIDTH - EDGE.spikeBaseWidthMetres);
   });
 
+  it('points every face normal AWAY from the spike, on both edges', () => {
+    // THE TEST THAT SHOULD HAVE EXISTED, and the one the owner had to do by
+    // eye instead: "you used the approved spikes on the left side but the
+    // right side still has the L-shaped spikes".
+    //
+    // The cause was a winding swap applied on `side > 0` in the belief that a
+    // reversed lateral axis reverses the corner order. It does not -- only
+    // the base centre moves with the side -- so the swap inverted every
+    // normal on the right-hand edge. The flank material is `FrontSide`, so
+    // those faces were back-face culled and the camera saw the lit interior
+    // of the far faces: hollow, inside-out teeth that read exactly like the
+    // flat plates the per-face normals were introduced to fix.
+    //
+    // Checking apex height, triangle count or vertex count could not catch
+    // it; all three were correct throughout. What distinguishes a tooth from
+    // an inside-out tooth is only the direction of its normals, so that is
+    // what is asserted -- for every face of every spike, on both edges.
+    const route = makeRoute();
+    const chunk = route.getChunk(0);
+    const geometry = buildRoadGeometry(chunk, optionsFor(0));
+    const stats = geometry.userData['edgeSpikes'] as SpikeStats;
+    const position = geometry.getAttribute('position');
+    const normal = geometry.getAttribute('normal');
+    const firstSpikeVertex = position.count - stats.vertexCount;
+    expect(stats.spikeCount).toBeGreaterThan(100);
+
+    let worstDot = Number.POSITIVE_INFINITY;
+    for (let spike = 0; spike < stats.spikeCount; spike += 1) {
+      const base = firstSpikeVertex + spike * 12;
+      // The spike's base centre: the mean of its eight base vertices, which
+      // are the first two of each face's triple.
+      let bx = 0;
+      let by = 0;
+      let bz = 0;
+      for (let face = 0; face < 4; face += 1) {
+        for (const offset of [0, 1]) {
+          bx += position.getX(base + face * 3 + offset);
+          by += position.getY(base + face * 3 + offset);
+          bz += position.getZ(base + face * 3 + offset);
+        }
+      }
+      bx /= 8;
+      by /= 8;
+      bz /= 8;
+
+      for (let face = 0; face < 4; face += 1) {
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
+        for (let vertex = 0; vertex < 3; vertex += 1) {
+          cx += position.getX(base + face * 3 + vertex);
+          cy += position.getY(base + face * 3 + vertex);
+          cz += position.getZ(base + face * 3 + vertex);
+        }
+        cx /= 3;
+        cy /= 3;
+        cz /= 3;
+        const ox = cx - bx;
+        const oy = cy - by;
+        const oz = cz - bz;
+        const outLength = Math.hypot(ox, oy, oz);
+        expect(outLength, `spike ${spike} face ${face} is degenerate`).toBeGreaterThan(1e-6);
+        const dot =
+          (normal.getX(base + face * 3) * ox +
+            normal.getY(base + face * 3) * oy +
+            normal.getZ(base + face * 3) * oz) /
+          outLength;
+        worstDot = Math.min(worstDot, dot);
+      }
+    }
+    // Strictly positive, with real margin. The measured value is 0.632 for
+    // the two long faces and 0.959 for the two short ones -- the difference
+    // is just the faces' slopes -- and an inverted face reads as the exact
+    // negative of those, so 0.5 sits nowhere near either case and cannot be
+    // tripped by tessellation or grade.
+    expect(worstDot).toBeGreaterThan(0.5);
+  });
+
   it('scales with the configured height', () => {
     const route = makeRoute();
     const low = buildChunk(route, 0, {

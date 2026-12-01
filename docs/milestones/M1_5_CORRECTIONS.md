@@ -508,3 +508,64 @@ gameplay approval pending.** Only the project owner may resolve that.
 5. **Scene fog is still lavender** — ADR-0030's open risk, inherited.
 6. **The teeth and lip are not colliders and are not intended to become
    colliders** (§9 of the original brief).
+
+
+---
+
+## 12. Defect: the right-hand edge's teeth were inside-out
+
+Reported by the owner after the correction pass: *"it seems like you used the
+approved spikes on the left side but the right side still has the L-shaped
+spikes."*
+
+Correct, and the cause was a single wrong assumption in the tooth builder.
+
+The face loop swapped its winding when `side > 0`, with the comment *"the
+order flips per side because the lateral axis flips with it."* That is false.
+`corners` is built from fixed plus-or-minus multiples of the local forward and
+lateral axes; **only the base centre moves with the side.** So the corner
+ordering is identical on both edges, and the swap did not correct anything —
+it inverted every normal on the right-hand edge.
+
+Measured, before the fix, as the dot product of each face normal against the
+direction from the spike's axis to that face:
+
+| | face 0 | face 1 | face 2 | face 3 |
+| --- | --- | --- | --- | --- |
+| left edge (`side -1`) | +0.632 | +0.959 | +0.632 | +0.959 |
+| right edge (`side +1`) | **−0.632** | **−0.959** | **−0.632** | **−0.959** |
+
+An exact negation: every face on the right edge pointed inward.
+
+**Why it looked like the old L-shape specifically.** The flank material is
+`FrontSide`, so a triangle whose normal points inward is back-face culled.
+The right edge's outer faces were therefore not drawn at all, and the camera
+saw straight through each hollow tooth to the lit interior of its far faces.
+Inside-out teeth read as flat plates with a foot — which is exactly the
+appearance the per-face normals were introduced to fix on the left edge.
+
+**The fix.** The outward direction is now *measured* rather than assumed —
+from the spike's own axis to the midpoint of the base edge each face stands on
+— and the winding and the normal are flipped **together** to agree with it. A
+normal corrected without its winding would shade correctly and still be
+culled; a winding corrected without its normal would draw and still be lit
+from inside.
+
+This is also robust in a way the old code was not. The local frame is
+**left-handed** in `(forward, lateral, up)` — at yaw 0, pitch 0 the cross
+product `forward × lateral` is `−up` — and assuming otherwise is precisely
+what produced the defect. Deriving the orientation from a measurement means
+it is correct on either edge, on grade, on bank, and whatever handedness a
+future frame change introduces.
+
+**Regression coverage.** `serpentEdgeGeometry.test.ts` now asserts that every
+face of every spike on both edges has a normal pointing away from the spike,
+across a whole chunk. Nothing that already existed could have caught this:
+apex height, triangle count and vertex count were all correct throughout. The
+only thing distinguishing a tooth from an inside-out tooth is the direction of
+its normals, so that is now what is tested.
+
+Evidence: `333-m15-edge-right`, `333-m15-edge-left` — both edges from a metre
+away, reading identically as solid pyramids with distinct per-face shading.
+
+Test count 793 → 794.

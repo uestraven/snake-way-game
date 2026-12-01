@@ -1090,12 +1090,37 @@ function appendEdgeSpikes(args: {
       for (let face = 0; face < 4; face += 1) {
         const a = corners[face] ?? [0, 0, 0];
         const b = corners[(face + 1) % 4] ?? [0, 0, 0];
-        // Wound so the normal points away from the spike's axis. The order
-        // flips per side because the lateral axis flips with it.
-        const first = side > 0 ? a : b;
-        const second = side > 0 ? b : a;
-        const e1 = [second[0] - first[0], second[1] - first[1], second[2] - first[2]] as const;
-        const e2 = [apex[0] - first[0], apex[1] - first[1], apex[2] - first[2]] as const;
+
+        // ORIENTATION IS DERIVED, NOT ASSUMED PER SIDE.
+        //
+        // This previously swapped the winding on `side > 0`, on the belief
+        // that the lateral axis reversing meant the corner order reversed
+        // with it. It does not: `corners` is built from fixed +/- multiples
+        // of the local forward and lateral axes, and only the base CENTRE
+        // moves with the side. So the swap did not correct anything -- it
+        // inverted every normal on the right-hand edge.
+        //
+        // The consequence was visible and the owner reported it: the flank
+        // material is `FrontSide`, so the right edge's outer faces were
+        // back-face culled and the camera saw the lit interior of the far
+        // faces instead. Hollow, inside-out teeth read exactly as the flat
+        // "L-shaped" plates the left edge used to have before the per-face
+        // normals went in.
+        //
+        // So the outward direction is MEASURED -- from the spike's own axis
+        // to the midpoint of the base edge this face stands on -- and both
+        // the winding and the normal are flipped together to agree with it.
+        // That is correct for either side, on grade, on bank, and whatever
+        // handedness the local frame turns out to have, which is what makes
+        // it worth the extra arithmetic: the frame here is left-handed in
+        // (forward, lateral, up), and assuming otherwise is what produced
+        // the defect.
+        const outX = (a[0] + b[0]) / 2 - cx;
+        const outY = (a[1] + b[1]) / 2 - cy;
+        const outZ = (a[2] + b[2]) / 2 - cz;
+
+        const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]] as const;
+        const e2 = [apex[0] - a[0], apex[1] - a[1], apex[2] - a[2]] as const;
         let fnx = e1[1] * e2[2] - e1[2] * e2[1];
         let fny = e1[2] * e2[0] - e1[0] * e2[2];
         let fnz = e1[0] * e2[1] - e1[1] * e2[0];
@@ -1109,6 +1134,18 @@ function appendEdgeSpikes(args: {
           fny = upY;
           fnz = upZ;
         }
+        // Flip the pair together: a normal without its winding would shade
+        // correctly and still be culled, and a winding without its normal
+        // would draw and still be lit from inside.
+        const facesOutward = fnx * outX + fny * outY + fnz * outZ >= 0;
+        const first = facesOutward ? a : b;
+        const second = facesOutward ? b : a;
+        if (!facesOutward) {
+          fnx = -fnx;
+          fny = -fny;
+          fnz = -fnz;
+        }
+
         const base = positions.length / 3;
         for (const [vertex, shade] of [
           [first, edge.spikeBaseShade],
