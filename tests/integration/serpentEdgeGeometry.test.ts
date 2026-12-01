@@ -64,7 +64,9 @@ function buildChunk(
   const apexHeights: number[] = [];
   const spikeVertices = stats.vertexCount;
   const firstSpikeVertex = position.count - spikeVertices;
-  for (let vertex = firstSpikeVertex + 4; vertex < position.count; vertex += 5) {
+  // Twelve vertices per spike, three per face, with the apex third in each
+  // face triple -- so the first face's apex is at offset 2.
+  for (let vertex = firstSpikeVertex + 2; vertex < position.count; vertex += 12) {
     apexHeights.push(position.getY(vertex));
   }
   return { stats, apexHeights };
@@ -162,14 +164,19 @@ describe('M1.5 §6 cost and level of detail', () => {
     expect(far.stats.spikeCount).toBe(0);
   });
 
-  it('costs four triangles and five vertices per spike', () => {
-    // The base quad is omitted because it is flush against the serpent's rim
-    // and never visible. Asserted so a future change that adds it is a
-    // deliberate decision rather than an accident.
+  it('costs four triangles and twelve vertices per spike', () => {
+    // Twelve, not five: each of the four faces carries its own vertices so it
+    // can carry its own normal. A pyramid's faces meet at hard creases, so a
+    // shared vertex would need four different normals -- and sharing them is
+    // what made the spikes read as flat plates with a foot rather than teeth.
+    //
+    // The base quad is still omitted: it is sunk below the roadway surface and
+    // never visible. Asserted so a future change that adds it is a deliberate
+    // decision rather than an accident.
     const route = makeRoute();
     const { stats } = buildChunk(route, 0);
     expect(stats.triangleCount).toBe(stats.spikeCount * 4);
-    expect(stats.vertexCount).toBe(stats.spikeCount * 5);
+    expect(stats.vertexCount).toBe(stats.spikeCount * 12);
   });
 
   it('reports a cost proportional to the spacing', () => {

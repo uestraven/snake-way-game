@@ -818,66 +818,95 @@ function appendEdgeSpikes(args: {
       const cy = y - embed;
       const cz = z + lateralZ * baseLateral;
 
-      // Four base corners and an apex. The apex leans slightly outward, which
-      // is how the anime reference reads -- the teeth splay away from the
-      // roadway rather than standing plumb.
-      const outwardLean = side * halfWidthAcross * 0.35;
+      // Four base corners and an apex, directly above the base centre.
+      //
+      // NO OUTWARD LEAN. The apex used to be offset laterally, which made the
+      // two long faces different shapes and gave each tooth a lopsided read;
+      // the reference teeth are symmetric.
       const corners: [number, number, number][] = [
         [
-          cx - forwardX * halfLength - lateralX * halfWidthAcross * side,
+          cx - forwardX * halfLength - lateralX * halfWidthAcross,
           cy - forwardY * halfLength,
-          cz - forwardZ * halfLength - lateralZ * halfWidthAcross * side,
+          cz - forwardZ * halfLength - lateralZ * halfWidthAcross,
         ],
         [
-          cx + forwardX * halfLength - lateralX * halfWidthAcross * side,
+          cx + forwardX * halfLength - lateralX * halfWidthAcross,
           cy + forwardY * halfLength,
-          cz + forwardZ * halfLength - lateralZ * halfWidthAcross * side,
+          cz + forwardZ * halfLength - lateralZ * halfWidthAcross,
         ],
         [
-          cx + forwardX * halfLength + lateralX * halfWidthAcross * side,
+          cx + forwardX * halfLength + lateralX * halfWidthAcross,
           cy + forwardY * halfLength,
-          cz + forwardZ * halfLength + lateralZ * halfWidthAcross * side,
+          cz + forwardZ * halfLength + lateralZ * halfWidthAcross,
         ],
         [
-          cx - forwardX * halfLength + lateralX * halfWidthAcross * side,
+          cx - forwardX * halfLength + lateralX * halfWidthAcross,
           cy - forwardY * halfLength,
-          cz - forwardZ * halfLength + lateralZ * halfWidthAcross * side,
+          cz - forwardZ * halfLength + lateralZ * halfWidthAcross,
         ],
       ];
       // Height is measured from the SURFACE, not from the sunk base, so
       // changing the embed depth does not change how tall the spikes look.
       const apexRise = height + embed;
       const apex: [number, number, number] = [
-        cx + upX * apexRise + lateralX * outwardLean,
+        cx + upX * apexRise,
         cy + upY * apexRise,
-        cz + upZ * apexRise + lateralZ * outwardLean,
+        cz + upZ * apexRise,
       ];
 
-      const base = positions.length / 3;
-      for (const corner of corners) {
-        positions.push(corner[0], corner[1], corner[2]);
-        normals.push(upX, upY, upZ);
-        colours.push(edge.spikeBaseShade, edge.spikeBaseShade, edge.spikeBaseShade);
-        // Sampled from the scale texture's space so the spikes carry E02's
-        // pattern, at the same density as the flank beside them.
-        uvs.push(0.5, (station % 1) * 0.5);
-      }
-      positions.push(apex[0], apex[1], apex[2]);
-      normals.push(upX, upY, upZ);
-      colours.push(edge.spikeTipShade, edge.spikeTipShade, edge.spikeTipShade);
-      uvs.push(0.5, (station % 1) * 0.5 + 0.25);
-      const apexIndex = base + 4;
-
-      // Four side faces, wound outward. The base quad is omitted: it is flush
-      // against the serpent's rim and never visible, and omitting it is a
-      // fifth of the triangles saved on every spike.
-      for (let corner = 0; corner < 4; corner += 1) {
-        const next = (corner + 1) % 4;
-        if (side > 0) {
-          indices.push(base + corner, base + next, apexIndex);
+      // EACH FACE GETS ITS OWN VERTICES AND ITS OWN TRUE NORMAL.
+      //
+      // This is the fix for a shape defect the owner reported as the spikes
+      // having "a bit of an L-shape". Every vertex previously carried the road
+      // SURFACE normal, so all four faces were shaded as though they were
+      // horizontal: a pyramid lit as if flat reads as a plate with a foot
+      // rather than as a tooth, and two adjacent faces at different angles
+      // came out the same brightness and merged into one shape.
+      //
+      // Sharing vertices between faces cannot be made to work here -- a
+      // pyramid's faces meet at hard creases, so a shared vertex would need
+      // four different normals. Twelve vertices per spike instead of five is
+      // the price of the creases being visible, and the creases are the shape.
+      //
+      // It also delivers §3.3's "subtle colour variation between spike faces"
+      // for free, from the lighting rather than from an invented second
+      // colour: the texture stays the sole colour authority (M1.4-D1 D-30).
+      for (let face = 0; face < 4; face += 1) {
+        const a = corners[face] ?? [0, 0, 0];
+        const b = corners[(face + 1) % 4] ?? [0, 0, 0];
+        // Wound so the normal points away from the spike's axis. The order
+        // flips per side because the lateral axis flips with it.
+        const first = side > 0 ? a : b;
+        const second = side > 0 ? b : a;
+        const e1 = [second[0] - first[0], second[1] - first[1], second[2] - first[2]] as const;
+        const e2 = [apex[0] - first[0], apex[1] - first[1], apex[2] - first[2]] as const;
+        let fnx = e1[1] * e2[2] - e1[2] * e2[1];
+        let fny = e1[2] * e2[0] - e1[0] * e2[2];
+        let fnz = e1[0] * e2[1] - e1[1] * e2[0];
+        const length = Math.hypot(fnx, fny, fnz);
+        if (length > 1e-9) {
+          fnx /= length;
+          fny /= length;
+          fnz /= length;
         } else {
-          indices.push(base + next, base + corner, apexIndex);
+          fnx = upX;
+          fny = upY;
+          fnz = upZ;
         }
+        const base = positions.length / 3;
+        for (const [vertex, shade] of [
+          [first, edge.spikeBaseShade],
+          [second, edge.spikeBaseShade],
+          [apex, edge.spikeTipShade],
+        ] as const) {
+          positions.push(vertex[0], vertex[1], vertex[2]);
+          normals.push(fnx, fny, fnz);
+          colours.push(shade, shade, shade);
+          // Sampled from the scale texture's space so the teeth carry E02's
+          // pattern at the same density as the flank beside them.
+          uvs.push(0.5, (station % 1) * 0.5);
+        }
+        indices.push(base, base + 1, base + 2);
       }
       spikeCount += 1;
     }
