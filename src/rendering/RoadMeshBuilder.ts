@@ -798,11 +798,20 @@ function appendEdgeSpikes(args: {
     const [upX, upY, upZ] = surfaceNormal(yaw, pitch);
 
     for (const side of [-1, 1] as const) {
-      // Base centre sits ON the outer edge, so the spikes read as part of the
-      // serpent's rim rather than as objects standing on the roadway. The
-      // navigable boundary is unchanged: it is `|lateral| > halfWidth`, which
-      // this does not touch (§4, §9).
-      const baseLateral = side * hw;
+      // The base sits ENTIRELY INBOARD of the edge: its outer face is flush
+      // with `halfWidth` and the whole footprint is on the roadway.
+      //
+      // It was centred ON the edge, which put half of every base out over the
+      // drop. Measured: the base spanned 5.375 m to 5.625 m against a 5.5 m
+      // half-width, so half of it had no road underneath -- and since the base
+      // quad is not emitted, that overhanging half showed its open underside
+      // and the sky through it. The owner read that as the spikes floating,
+      // which is exactly what it looked like, even though the base was already
+      // 2 cm BELOW the surface where it met the road.
+      //
+      // The navigable boundary is unchanged either way: it is
+      // `|lateral| > halfWidth`, which no geometry here touches (§4, §9).
+      const baseLateral = side * Math.max(0, hw - halfWidthAcross);
       const cx = x + lateralX * baseLateral;
       // Sunk slightly INTO the surface, not raised above it: the spikes are
       // part of the path, so the base belongs below the walking plane.
