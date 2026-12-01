@@ -165,9 +165,6 @@ export function evaluateEdgeDeflection(options: {
     impact: null,
   });
 
-  if (!config.enabled) {
-    return unchanged('disabled');
-  }
   if (Math.abs(lateralMetres) <= halfWidthMetres) {
     return unchanged('no-crossing');
   }
@@ -217,6 +214,31 @@ export function evaluateEdgeDeflection(options: {
     incomingTangentialMetresPerSecond: tangential,
     incomingOutwardMetresPerSecond: outward,
   };
+
+  // DISABLED IS CHECKED HERE, NOT FIRST.
+  //
+  // It was first, which was cheaper and worse: the function returned before
+  // building the impact record, so a player who turned the protection off and
+  // then fell off an edge was told "no crossing" by the developer panel. The
+  // one question the diagnostic exists to answer -- "why did I just fall?" --
+  // had the answer "because you switched this off", and that answer was being
+  // thrown away.
+  //
+  // The behaviour is identical: a disabled crossing falls. The arithmetic
+  // above it only runs when a crossing has actually happened, which is rare,
+  // so there is nothing to save by skipping it.
+  if (!config.enabled) {
+    return {
+      held: false,
+      impulseApplied: false,
+      reason: 'disabled',
+      lateralMetres,
+      speedMetresPerSecond: speed,
+      headingOffsetRadians,
+      suppressionSeconds: suppressionRemainingSeconds,
+      impact,
+    };
+  }
 
   // STRICTLY less than the threshold (§7.2). 15.0 itself is not protected.
   if (impactAngleDegrees >= config.impactAngleThresholdDegrees - ANGLE_EPSILON_DEGREES) {

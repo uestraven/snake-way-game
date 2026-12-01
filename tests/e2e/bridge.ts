@@ -299,12 +299,87 @@ declare global {
         characterScreenHeightPixels: number | null;
         viewportHeightPixels: number;
       };
-      /** The live simulation. Used only to reach developer navigation. */
-      simulation: { devJumpToStation: (stationMetres: number) => void };
+      /** M1.5 §13: the serpent edge spikes. */
+      serpentEdge: () => {
+        enabled: boolean;
+        spikeHeightMetres: number;
+        spikeSpacingMetres: number;
+        spikeBaseLengthMetres: number;
+        spikeBaseWidthMetres: number;
+        baseEmbedMetres: number;
+      };
+      setSerpentEdge: (options: {
+        enabled?: boolean;
+        spikeHeightMetres?: number;
+        spikeSpacingMetres?: number;
+        spikeBaseLengthMetres?: number;
+      }) => void;
+      /** M1.5 §13: Glancing Edge Deflection, with the last measured impact. */
+      edgeDeflection: () => {
+        enabled: boolean;
+        impactAngleThresholdDegrees: number;
+        tangentialRetention: number;
+        inwardDeflectionRatio: number;
+        suppressionSeconds: number;
+        maxConsecutiveDeflections: number;
+        deflectionsSpent: number;
+        suppressionRemainingSeconds: number;
+        lastImpact: {
+          edge: string;
+          impactAngleDegrees: number;
+          incomingSpeedMetresPerSecond: number;
+          held: boolean;
+          impulseApplied: boolean;
+          reason: string;
+          ticksAgo: number;
+        } | null;
+      };
+      setEdgeDeflection: (options: {
+        enabled?: boolean;
+        impactAngleThresholdDegrees?: number;
+        maxConsecutiveDeflections?: number;
+      }) => void;
+      /**
+       * The live simulation. Used to reach developer navigation, and — for the
+       * M1.5 impact matrix — to place the character on a precise approach,
+       * which no amount of key-holding can do repeatably.
+       */
+      simulation: {
+        devJumpToStation: (stationMetres: number) => void;
+        resetPrototype: () => void;
+        /** One fixed step, for driving an exact impact with the loop paused. */
+        step: (fixedDeltaSeconds: number) => void;
+        state: {
+          tick: number;
+          player: {
+            sectionIndex: number;
+            stationMetres: number;
+            lateralMetres: number;
+            speedMetresPerSecond: number;
+            headingOffsetRadians: number;
+            grounded: boolean;
+          };
+        };
+        world: {
+          routeOf: (sectionIndex: number) => {
+            halfWidthAtStation: (stationMetres: number) => number;
+          };
+        };
+      };
+      /** M1.5 §18: the renderer, for the edge-spike geometry totals. */
+      renderer: {
+        edgeSpikeStats: {
+          spikeCount: number;
+          triangleCount: number;
+          vertexCount: number;
+          detailedChunks: number;
+          chunkCount: number;
+        };
+      };
       /** The live config, for asserting that visuals cannot change physics. */
       getConfig: () => {
         character: { heightMetres: number; radiusMetres: number };
-        route: { roadWidthMetres: number };
+        route: { roadWidthMetres: number; chunkLengthMetres: number };
         // M1.4-C3 §17 freezes gravity and jump height. Exposed here so a test
         // can assert they are untouched rather than take it on trust.
         movement: {

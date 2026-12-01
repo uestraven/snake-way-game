@@ -341,6 +341,30 @@ describe('M1.5 §15 edge cases', () => {
     });
     expect(outcome.reason).toBe('disabled');
     expect(outcome.held).toBe(false);
+    // And it still REPORTS the impact it refused to act on. The diagnostic
+    // exists to answer "why did I just fall?", and "you switched this off,
+    // and it was a 5 degree glance that would otherwise have been held" is
+    // the most useful form of that answer. An earlier version returned before
+    // measuring anything, so the panel said "no crossing" to a player who had
+    // visibly just left the road.
+    expect(outcome.impact).not.toBeNull();
+    expect(outcome.impact?.impactAngleDegrees).toBeCloseTo(5, 6);
+    expect(outcome.impact?.edge).toBe('right');
+  });
+
+  it('reports no impact for a crossing that is not outward', () => {
+    // The companion case, asserted so the change above is not mistaken for
+    // "always build an impact". A player drifting back inside has not hit
+    // anything, and giving it an angle would put a meaningless number on the
+    // panel -- which is worse than an empty line.
+    const outcome = impactAt({
+      angleDegrees: -5,
+      speed: 50,
+      edge: 'right',
+      config: CONFIG,
+    });
+    expect(outcome.reason).toBe('not-moving-outward');
+    expect(outcome.impact).toBeNull();
   });
 
   it('is independent of the size of the step that produced the crossing', () => {

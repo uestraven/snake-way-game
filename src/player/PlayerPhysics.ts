@@ -91,6 +91,19 @@ export interface PhysicsStepResult {
    * character during a long flight without paying for a second spatial query.
    */
   readonly nearestSurface: SurfaceHit | null;
+  /**
+   * The last edge-lip evaluation that found a crossing this step (M1.5 §13).
+   *
+   * A diagnostic, not a gameplay signal: the physics has already applied
+   * whatever it decided. It is surfaced so the developer panel can show WHY a
+   * contact held or fell -- the impact angle and the reason -- which is the
+   * part a tuning session needs and the part a screenshot cannot show.
+   *
+   * `undefined` when no substep this step crossed a boundary. A step with
+   * several crossings reports the last, because that is the one whose outcome
+   * the player is now living with.
+   */
+  readonly edgeDeflection?: DeflectionOutcome;
 }
 
 function approach(current: number, target: number, maxDelta: number): number {
@@ -632,6 +645,11 @@ function integrateGroundedSubstep(
       landed: false,
       tookOff: true,
       nearestSurface: null,
+      // Reported for the DEPARTURE too, not just the save. "Why did I fall off
+      // there?" is answered by `angle-too-steep` plus the measured angle, and
+      // that is exactly the question a tuning session asks. The outcome is not
+      // applied -- the character is already airborne.
+      edgeDeflection: deflection,
     };
   }
 
@@ -1071,6 +1089,7 @@ export function stepPlayer(
   let landed = false;
   let tookOff = false;
   let nearestSurface: SurfaceHit | null = null;
+  let edgeDeflection: DeflectionOutcome | undefined;
 
   for (let i = 0; i < substeps; i += 1) {
     const outcome = player.grounded
@@ -1082,6 +1101,9 @@ export function stepPlayer(
     tookOff = tookOff || outcome.tookOff;
     if (outcome.nearestSurface !== null) {
       nearestSurface = outcome.nearestSurface;
+    }
+    if (outcome.edgeDeflection !== undefined) {
+      edgeDeflection = outcome.edgeDeflection;
     }
   }
 
@@ -1194,5 +1216,6 @@ export function stepPlayer(
     landed,
     tookOff,
     nearestSurface,
+    ...(edgeDeflection === undefined ? {} : { edgeDeflection }),
   };
 }

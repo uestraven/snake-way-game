@@ -67,7 +67,12 @@ import type {
 } from './DirectionalSpriteExperiment.js';
 import { MovementEffects } from './MovementEffects.js';
 import { createPlayerView, type PlayerViewParts } from './PlayerView.js';
-import { createRoadMaterials, createRoadMesh, type RoadMaterials } from './RoadMeshBuilder.js';
+import {
+  createRoadMaterials,
+  createRoadMesh,
+  type EdgeSpikeStats,
+  type RoadMaterials,
+} from './RoadMeshBuilder.js';
 import { validateRoadUvConfig } from './RoadUv.js';
 import { SkyDome } from './SkyDome.js';
 import {
@@ -839,6 +844,47 @@ export class Renderer {
       textures: info.memory.textures,
       programs: info.programs?.length ?? 0,
       cloud: this.clouds.stats,
+    };
+  }
+
+  /**
+   * Edge-spike totals across every live chunk mesh (M1.5 §13, §18).
+   *
+   * Summed from the geometry's own `userData` rather than recomputed, so the
+   * figure reports what was actually built -- including the distant chunks
+   * that carry no spikes at all. `detailedChunks` is the part that makes the
+   * level-of-detail rule observable: if it ever equals the chunk count, the
+   * LOD omission has stopped working and the cost is being paid everywhere.
+   */
+  get edgeSpikeStats(): {
+    readonly spikeCount: number;
+    readonly triangleCount: number;
+    readonly vertexCount: number;
+    readonly detailedChunks: number;
+    readonly chunkCount: number;
+  } {
+    let spikeCount = 0;
+    let triangleCount = 0;
+    let vertexCount = 0;
+    let detailedChunks = 0;
+    for (const visual of this.chunkVisuals.values()) {
+      const stats = visual.road.geometry.userData['edgeSpikes'] as EdgeSpikeStats | undefined;
+      if (stats === undefined) {
+        continue;
+      }
+      spikeCount += stats.spikeCount;
+      triangleCount += stats.triangleCount;
+      vertexCount += stats.vertexCount;
+      if (stats.detailed) {
+        detailedChunks += 1;
+      }
+    }
+    return {
+      spikeCount,
+      triangleCount,
+      vertexCount,
+      detailedChunks,
+      chunkCount: this.chunkVisuals.size,
     };
   }
 

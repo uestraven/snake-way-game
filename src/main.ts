@@ -437,6 +437,51 @@ export interface SnakeWayDebugBridge {
     readonly spikeBaseWidthMetres: number;
     readonly baseEmbedMetres: number;
   };
+  /**
+   * M1.5 §13: Glancing Edge Deflection — the GAMEPLAY half of the serpent edge.
+   *
+   * Separate from `setSerpentEdge` on purpose, because the two halves are
+   * deliberately independent: the spikes are decoration on the authoritative
+   * boundary (§9), so turning the geometry off must not change the physics and
+   * turning the protection off must not change the geometry. A single combined
+   * setter would invite exactly the coupling §9 forbids.
+   */
+  setEdgeDeflection(options: {
+    readonly enabled?: boolean;
+    readonly impactAngleThresholdDegrees?: number;
+    readonly tangentialRetention?: number;
+    readonly inwardDeflectionRatio?: number;
+    readonly safeClearanceMetres?: number;
+    readonly suppressionSeconds?: number;
+    readonly maxConsecutiveDeflections?: number;
+    readonly contactResetLateralFraction?: number;
+  }): void;
+  edgeDeflection(): {
+    readonly enabled: boolean;
+    readonly impactAngleThresholdDegrees: number;
+    readonly tangentialRetention: number;
+    readonly inwardDeflectionRatio: number;
+    readonly suppressionSeconds: number;
+    readonly maxConsecutiveDeflections: number;
+    /** Deflections already spent in the current contact episode. */
+    readonly deflectionsSpent: number;
+    readonly suppressionRemainingSeconds: number;
+    /**
+     * The most recent edge crossing, or null if none since load.
+     *
+     * `ticksAgo` is what keeps this honest: without it a stale 3-degree save
+     * from a minute ago reads as though it just happened.
+     */
+    readonly lastImpact: {
+      readonly edge: 'left' | 'right';
+      readonly impactAngleDegrees: number;
+      readonly incomingSpeedMetresPerSecond: number;
+      readonly held: boolean;
+      readonly impulseApplied: boolean;
+      readonly reason: string;
+      readonly ticksAgo: number;
+    } | null;
+  };
   setLighting(name: 'production' | 'neutral' | 'balanced'): void;
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
@@ -1489,6 +1534,39 @@ function boot(): void {
         });
       },
       serpentEdge: () => ({ ...config.visual.serpentEdge }),
+      setEdgeDeflection: (options) => {
+        applyConfig({
+          ...config,
+          edgeDeflection: { ...config.edgeDeflection, ...options },
+        });
+      },
+      edgeDeflection: () => {
+        const deflection = config.edgeDeflection;
+        const player = simulation.state.player;
+        const last = simulation.lastEdgeDeflection;
+        return {
+          enabled: deflection.enabled,
+          impactAngleThresholdDegrees: deflection.impactAngleThresholdDegrees,
+          tangentialRetention: deflection.tangentialRetention,
+          inwardDeflectionRatio: deflection.inwardDeflectionRatio,
+          suppressionSeconds: deflection.suppressionSeconds,
+          maxConsecutiveDeflections: deflection.maxConsecutiveDeflections,
+          deflectionsSpent: player.edgeDeflectionCount,
+          suppressionRemainingSeconds: player.edgeDeflectionSuppressionSeconds,
+          lastImpact:
+            last === null || last.outcome.impact === null
+              ? null
+              : {
+                  edge: last.outcome.impact.edge,
+                  impactAngleDegrees: last.outcome.impact.impactAngleDegrees,
+                  incomingSpeedMetresPerSecond: last.outcome.impact.incomingSpeedMetresPerSecond,
+                  held: last.outcome.held,
+                  impulseApplied: last.outcome.impulseApplied,
+                  reason: last.outcome.reason,
+                  ticksAgo: simulation.state.tick - last.tick,
+                },
+        };
+      },
       setRoadMaterials: (options) => {
         // Rendering-only: `visual.road` is read by src/rendering/ alone, and
         // the structural test in visualIsolation.test.ts fails if core, world

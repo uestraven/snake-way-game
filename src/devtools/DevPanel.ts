@@ -291,6 +291,8 @@ export class DevPanel {
   private fixtureReadout!: HTMLElement;
   private speedReadout!: HTMLElement;
   private routeReadout?: HTMLElement;
+  /** M1.5 §13 serpent-edge diagnostics. */
+  private edgeReadout?: HTMLElement;
   private worldReadout!: HTMLElement;
   private lastSpeedRequest: number | null = null;
   private readonly planet: PlanetPlaceholder;
@@ -328,6 +330,7 @@ export class DevPanel {
     this.root.appendChild(this.buildProgressionControls());
     this.root.appendChild(this.buildRouteInspector());
     this.root.appendChild(this.buildCloudControls());
+    this.root.appendChild(this.buildSerpentEdgeControls());
     this.root.appendChild(this.buildTestWorldControls());
     this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
@@ -897,6 +900,190 @@ export class DevPanel {
     wrapper.appendChild(diagnosticRow);
 
     return wrapper;
+  }
+
+  /**
+   * The serpent edge: spike geometry and Glancing Edge Deflection (M1.5 §13).
+   *
+   * The two halves are presented as two rows and driven by two independent
+   * setters, which is the point rather than a layout accident. §9 requires the
+   * spikes to be decoration on the authoritative boundary, so it must be
+   * possible to run the geometry with the protection off (to prove the spikes
+   * are not colliders) and the protection with the geometry off (to prove the
+   * physics does not read the visual LOD). A combined control could not express
+   * either test.
+   */
+  private buildSerpentEdgeControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'serpent edge (spikes and glancing deflection)';
+    wrapper.appendChild(header);
+
+    // The panel drives the configuration directly rather than through
+    // `window.__snakeWay`: the bridge is defined in `main.ts`, which imports
+    // this module, so reaching back through it would be a cycle. These are the
+    // same two setters the bridge itself calls.
+    const setEdge = (
+      label: string,
+      options: Partial<GameConfig['visual']['serpentEdge']>,
+    ): void => {
+      const config = this.options.getConfig();
+      this.options.onDeveloperStateChange?.(`serpent edge: ${label}`);
+      this.options.setConfig({
+        ...config,
+        visual: { ...config.visual, serpentEdge: { ...config.visual.serpentEdge, ...options } },
+      });
+    };
+    const setDeflection = (label: string, options: Partial<GameConfig['edgeDeflection']>): void => {
+      const config = this.options.getConfig();
+      this.options.onDeveloperStateChange?.(`serpent edge: ${label}`);
+      this.options.setConfig({
+        ...config,
+        edgeDeflection: { ...config.edgeDeflection, ...options },
+      });
+    };
+
+    // ---- visual: the spike geometry (§3-§6) --------------------------------
+    const visualRow = document.createElement('div');
+    visualRow.className = 'dev-row';
+
+    const spikes = document.createElement('button');
+    spikes.dataset.testid = 'dev-edge-spikes';
+    const syncSpikes = (): void => {
+      const edge = this.options.getConfig().visual.serpentEdge;
+      spikes.textContent = `Spikes: ${edge.enabled ? 'ON' : 'off'}`;
+    };
+    spikes.addEventListener('click', () => {
+      const edge = this.options.getConfig().visual.serpentEdge;
+      setEdge('toggle spike geometry', { enabled: !edge.enabled });
+      syncSpikes();
+    });
+    syncSpikes();
+    this.labelSyncs.push(syncSpikes);
+    visualRow.appendChild(spikes);
+
+    // The §16 comparison set. Height and base move together because the two
+    // are what the owner chose between; spacing stays at the production value
+    // so a comparison changes one thing.
+    for (const [label, height, base] of [
+      ['Small', 0.3, 0.6],
+      ['Medium', 0.5, 1],
+      ['Large', 0.8, 1.6],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = `dev-edge-size-${label.toLowerCase()}`;
+      button.addEventListener('click', () => {
+        setEdge(`${label.toLowerCase()} spikes (${height} m on ${base} m)`, {
+          enabled: true,
+          spikeHeightMetres: height,
+          spikeBaseLengthMetres: base,
+        });
+        syncSpikes();
+      });
+      visualRow.appendChild(button);
+    }
+    wrapper.appendChild(visualRow);
+
+    // ---- gameplay: the deflection rule (§7-§12) ----------------------------
+    const gameplayRow = document.createElement('div');
+    gameplayRow.className = 'dev-row';
+
+    const protection = document.createElement('button');
+    protection.dataset.testid = 'dev-edge-protection';
+    const syncProtection = (): void => {
+      protection.textContent = `Deflection: ${
+        this.options.getConfig().edgeDeflection.enabled ? 'ON' : 'off'
+      }`;
+    };
+    protection.addEventListener('click', () => {
+      const enabled = this.options.getConfig().edgeDeflection.enabled;
+      setDeflection('toggle glancing deflection', { enabled: !enabled });
+      syncProtection();
+    });
+    syncProtection();
+    this.labelSyncs.push(syncProtection);
+    gameplayRow.appendChild(protection);
+
+    // The threshold sweep. 15 is the approved value; the others bracket it so
+    // the owner can feel what a looser or stricter edge plays like without
+    // the approved number being silently replaced.
+    for (const degrees of [5, 10, 15, 25] as const) {
+      const button = document.createElement('button');
+      button.textContent = `${degrees}°`;
+      button.dataset.testid = `dev-edge-threshold-${degrees}`;
+      button.addEventListener('click', () => {
+        setDeflection(`threshold ${degrees} degrees`, {
+          enabled: true,
+          impactAngleThresholdDegrees: degrees,
+        });
+        syncProtection();
+      });
+      gameplayRow.appendChild(button);
+    }
+    for (const budget of [1, 2, 3] as const) {
+      const button = document.createElement('button');
+      button.textContent = `Budget ${budget}`;
+      button.dataset.testid = `dev-edge-budget-${budget}`;
+      button.addEventListener('click', () => {
+        setDeflection(`budget ${budget}`, {
+          enabled: true,
+          maxConsecutiveDeflections: budget,
+        });
+        syncProtection();
+      });
+      gameplayRow.appendChild(button);
+    }
+    wrapper.appendChild(gameplayRow);
+
+    // ---- diagnostics -------------------------------------------------------
+    this.edgeReadout = document.createElement('pre');
+    this.edgeReadout.className = 'dev-pre';
+    this.edgeReadout.dataset.testid = 'dev-edge';
+    wrapper.appendChild(this.edgeReadout);
+
+    return wrapper;
+  }
+
+  /**
+   * Redraws the serpent-edge diagnostics.
+   *
+   * Called from `refreshLive` rather than `refresh`, because the last impact
+   * and the spent budget change during play and a panel that only updated on
+   * a configuration change would show a stale angle for the whole session.
+   */
+  private refreshEdgeReadout(): void {
+    const readout = this.edgeReadout;
+    if (readout === undefined) {
+      return;
+    }
+    const config = this.options.getConfig();
+    const edge = config.visual.serpentEdge;
+    const deflection = config.edgeDeflection;
+    const geometry = this.options.renderer.edgeSpikeStats;
+    const player = this.options.simulation.state.player;
+    const last = this.options.simulation.lastEdgeDeflection;
+    const lines = [
+      `spikes      ${edge.enabled ? 'on' : 'OFF'}  ${edge.spikeHeightMetres.toFixed(2)} m tall,` +
+        ` ${edge.spikeBaseLengthMetres.toFixed(2)} m base,` +
+        ` ${edge.spikeSpacingMetres.toFixed(2)} m spacing`,
+      `geometry    ${geometry.spikeCount} spikes, ${geometry.triangleCount} triangles across` +
+        ` ${geometry.detailedChunks}/${geometry.chunkCount} detailed chunks`,
+      `deflection  ${deflection.enabled ? 'on' : 'OFF'}  below` +
+        ` ${deflection.impactAngleThresholdDegrees.toFixed(1)}° to the tangent,` +
+        ` budget ${deflection.maxConsecutiveDeflections}`,
+      `episode     ${player.edgeDeflectionCount} spent,` +
+        ` suppression ${player.edgeDeflectionSuppressionSeconds.toFixed(3)} s`,
+      last === null || last.outcome.impact === null
+        ? 'last impact none since load'
+        : `last impact ${last.outcome.impact.impactAngleDegrees.toFixed(2)}° on the` +
+          ` ${last.outcome.impact.edge} edge at` +
+          ` ${last.outcome.impact.incomingSpeedMetresPerSecond.toFixed(1)} m/s ->` +
+          ` ${last.outcome.reason} (${last.outcome.held ? 'held' : 'fell'},` +
+          ` ${this.options.simulation.state.tick - last.tick} ticks ago)`,
+    ];
+    readout.textContent = lines.join('\n');
   }
 
   /** Handcrafted test worlds (M0.2 §7, §9). */
@@ -1609,6 +1796,7 @@ export class DevPanel {
     this.refreshPalaceSilhouette();
     if (this.isVisible) {
       this.refreshRouteReadout();
+      this.refreshEdgeReadout();
     }
   }
 

@@ -12,6 +12,7 @@ import { EMPTY_INPUT, type InputSnapshot } from './InputManager.js';
 import { intentFromInput, type MovementIntent } from '../player/PlayerController.js';
 import { experienceFromEligibleMetres, maxRunSpeedForExperience } from './Progression.js';
 import { stepPlayer, type PhysicsWorld } from '../player/PlayerPhysics.js';
+import type { DeflectionOutcome } from '../player/EdgeDeflection.js';
 import { FloatingOrigin, type RebaseEvent } from '../world/FloatingOrigin.js';
 import {
   lateralDirection,
@@ -94,6 +95,14 @@ export class Simulation {
   private rebaseQueue: Frame[] = [];
   private snapRequested = true;
   private lastSubsteps = 1;
+  /**
+   * The most recent edge-lip evaluation, and the tick it happened on (M1.5).
+   *
+   * Latched rather than consumed, because the developer panel reads at frame
+   * rate and the event happens on one fixed step. The tick is kept alongside
+   * so the panel can say "12 ticks ago" rather than implying it is current.
+   */
+  private lastEdgeDeflectionValue: { outcome: DeflectionOutcome; tick: number } | null = null;
   private anchorSectionIndex = 0;
   /**
    * The world seed, hashed, for queries that need the generator directly.
@@ -198,6 +207,11 @@ export class Simulation {
     return this.lastSubsteps;
   }
 
+  /** The most recent edge-lip evaluation, with its tick. Developer diagnostic. */
+  get lastEdgeDeflection(): { readonly outcome: DeflectionOutcome; readonly tick: number } | null {
+    return this.lastEdgeDeflectionValue;
+  }
+
   /**
    * Adapter giving the physics exactly what it needs from the world, bound to
    * the current anchor.
@@ -278,6 +292,9 @@ export class Simulation {
       fixedDeltaSeconds,
     );
     this.lastSubsteps = result.substeps;
+    if (result.edgeDeflection !== undefined) {
+      this.lastEdgeDeflectionValue = { outcome: result.edgeDeflection, tick: this.state.tick };
+    }
     this.state.tick += 1;
 
     // Running progression. Only eligible grounded running metres count, so
