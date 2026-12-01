@@ -1178,8 +1178,28 @@ export interface SerpentEdgeConfig {
   readonly spikeBaseLengthMetres: number;
   /** Extent across the road, metres. */
   readonly spikeBaseWidthMetres: number;
-  /** Continuous low lip beneath the spikes, metres. Carries the silhouette at distance. */
-  readonly lipHeightMetres: number;
+  /**
+   * How far each spike's base is sunk into the roadway surface, metres.
+   *
+   * REPLACES §3.1's "supporting lip height", which this originally implemented
+   * as a vertical OFFSET -- and that was wrong in a way the owner spotted
+   * immediately: it lifted every spike 8 cm clear of the road with nothing
+   * underneath, so they floated instead of belonging to the path. §3.2 asks
+   * for "consistent attachment to the serpent's outer edge" and that is the
+   * opposite of a gap.
+   *
+   * A small negative offset instead, so the base sits just below the surface
+   * and the spike grows out of the roadway rather than resting on it. Sinking
+   * rather than exactly meeting it also avoids a hairline gap wherever the
+   * surface tessellation and the spike base disagree by a fraction of a
+   * millimetre.
+   *
+   * A true continuous lip -- separate geometry running the length of the edge
+   * -- is NOT implemented. It would be the right way to carry the silhouette
+   * at distances where individual spikes are subpixel, and is recorded as
+   * outstanding rather than quietly dropped.
+   */
+  readonly baseEmbedMetres: number;
   /**
    * Achromatic shade applied to the spike faces.
    *
@@ -1661,7 +1681,7 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     spikeSpacingMetres: 0.9,
     spikeBaseLengthMetres: 0.75,
     spikeBaseWidthMetres: 0.25,
-    lipHeightMetres: 0.08,
+    baseEmbedMetres: 0.02,
     spikeTipShade: 1.05,
     spikeBaseShade: 0.82,
     detailStrideLimit: 2,

@@ -773,7 +773,7 @@ function appendEdgeSpikes(args: {
   const halfLength = edge.spikeBaseLengthMetres / 2;
   const halfWidthAcross = edge.spikeBaseWidthMetres / 2;
   const height = edge.spikeHeightMetres;
-  const lip = edge.lipHeightMetres;
+  const embed = edge.baseEmbedMetres;
   const hw = options.halfWidthMetres;
 
   let spikeCount = 0;
@@ -804,7 +804,9 @@ function appendEdgeSpikes(args: {
       // this does not touch (§4, §9).
       const baseLateral = side * hw;
       const cx = x + lateralX * baseLateral;
-      const cy = y + lip;
+      // Sunk slightly INTO the surface, not raised above it: the spikes are
+      // part of the path, so the base belongs below the walking plane.
+      const cy = y - embed;
       const cz = z + lateralZ * baseLateral;
 
       // Four base corners and an apex. The apex leans slightly outward, which
@@ -833,10 +835,13 @@ function appendEdgeSpikes(args: {
           cz - forwardZ * halfLength + lateralZ * halfWidthAcross * side,
         ],
       ];
+      // Height is measured from the SURFACE, not from the sunk base, so
+      // changing the embed depth does not change how tall the spikes look.
+      const apexRise = height + embed;
       const apex: [number, number, number] = [
-        cx + upX * height + lateralX * outwardLean,
-        cy + upY * height,
-        cz + upZ * height + lateralZ * outwardLean,
+        cx + upX * apexRise + lateralX * outwardLean,
+        cy + upY * apexRise,
+        cz + upZ * apexRise + lateralZ * outwardLean,
       ];
 
       const base = positions.length / 3;
