@@ -389,6 +389,24 @@ export interface FlightConfig {
   readonly enabled: boolean;
   /** Horizontal speed ceiling in powered flight, m/s. */
   readonly maxSpeedMetresPerSecond: number;
+  /**
+   * Horizontal ceiling while Shift is held in powered flight, m/s.
+   *
+   * 277.78 m/s, which is 1,000 km/h exactly -- the figure the project owner
+   * asked for. Shift already raised the flight ceiling from 72 to 120 m/s;
+   * this replaces the upper value rather than adding a third tier.
+   *
+   * AUTHORISED EXCEPTION to a scope freeze. M1.4-C3 §9, M1.4-D1 §28 and
+   * M1.4-D2 §31 all deferred accelerated flight to M2. The owner asked for it
+   * explicitly during M1.4-D2, which overrides those freezes; it is recorded
+   * here so the deviation is visible rather than inferred from a diff.
+   *
+   * Note what this does NOT change: stamina. Accelerated flight costs the
+   * same per second as ordinary flight, so at present it is strictly better.
+   * The original request mentioned increased consumption and the owner's
+   * instruction here did not, so no drain figure has been invented.
+   */
+  readonly acceleratedMaxSpeedMetresPerSecond: number;
   /** Vertical speed while ascending or descending under power, m/s. */
   readonly verticalSpeedMetresPerSecond: number;
   /** Horizontal acceleration under power, m/s^2. */
@@ -1528,6 +1546,8 @@ export const DEFAULT_CONFIG: GameConfig = {
     // flight NOT to be the optimal way to travel. Measured consequences are in
     // `docs/evidence/flight-balance.txt`.
     maxSpeedMetresPerSecond: 120,
+    // 1,000 km/h, by owner request during M1.4-D2.
+    acceleratedMaxSpeedMetresPerSecond: 1000 / 3.6,
     verticalSpeedMetresPerSecond: 40,
     accelerationMetresPerSecondSquared: 35,
     // Far more authority than grounded steering at the same speed, because

@@ -444,7 +444,7 @@ export class Hud {
     this.set(
       'flightDetail',
       'flight (developer)',
-      `${player.flying ? 'powered' : 'idle'}   ceiling ${flightConfig.maxSpeedMetresPerSecond} m/s   altitude cap ${flightConfig.maxAltitudeAboveRoadMetres} m   ${flightSeconds.toFixed(
+      `${player.flying ? (player.flightAccelerated ? 'ACCELERATED' : 'powered') : 'idle'}   ceiling ${(player.flightAccelerated ? flightConfig.acceleratedMaxSpeedMetresPerSecond : flightConfig.maxSpeedMetresPerSecond).toFixed(0)} m/s   altitude cap ${flightConfig.maxAltitudeAboveRoadMetres} m   ${flightSeconds.toFixed(
         1,
       )} s of flight left   flown ${(distances.poweredFlightMetres / 1000).toFixed(
         3,

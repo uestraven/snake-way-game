@@ -637,8 +637,13 @@ function integrateAirborneSubstep(
     : movement.airborneSteeringRadiansPerSecond;
   yaw -= intent.steer * steerRate * deltaSeconds;
   if (flyingUnderPower) {
-    const ceiling = intent.wantsRun
-      ? flight.maxSpeedMetresPerSecond
+    // Shift accelerates powered flight to 1,000 km/h (owner request, M1.4-D2).
+    // Recorded on the player state as well as used here, because the A07 ki
+    // field is drawn from the authoritative state rather than from the input.
+    const accelerated = intent.wantsRun;
+    player.flightAccelerated = accelerated;
+    const ceiling = accelerated
+      ? flight.acceleratedMaxSpeedMetresPerSecond
       : flight.maxSpeedMetresPerSecond * 0.6;
     if (intent.throttle > 0) {
       horizontalSpeed = Math.min(
@@ -966,6 +971,7 @@ export function stepPlayer(
     // keeps its momentum and starts falling; nothing teleports and nothing
     // stops.
     player.flying = false;
+    player.flightAccelerated = false;
   }
 
   // `grounded` is the authority on which chart applies. If a caller (or a
@@ -1055,6 +1061,7 @@ export function stepPlayer(
     // character does not stop in mid-air -- it falls, with whatever velocity
     // it had.
     player.flying = false;
+    player.flightAccelerated = false;
     player.movementState = 'airborne';
   }
 
@@ -1106,6 +1113,7 @@ export function stepPlayer(
     // `flightAvailability` enforces by refusing activation once it is set.
     player.attemptFailed = true;
     player.flying = false;
+    player.flightAccelerated = false;
     if (!player.grounded) {
       distances.failedJumps += 1;
     }

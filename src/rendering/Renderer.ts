@@ -1207,12 +1207,13 @@ export class Renderer {
           verticalSpeedMetresPerSecond: playerState.airborneCartesian
             ? playerState.airVelocityY
             : playerState.verticalSpeedMetresPerSecond,
-          // §9: no authoritative accelerated-flight state exists; that
-          // mechanic is deferred to M2. In ordinary gameplay this is always
-          // false, so A07 is never shown while the player is not accelerating
-          // -- which §9 explicitly requires. Only the developer preview can
-          // select it, via `forcedState`.
-          flightAccelerated: false,
+          // The AUTHORITATIVE accelerated-flight state, added by owner
+          // request during M1.4-D2. It was hardcoded false while the mechanic
+          // was deferred; now that Shift genuinely raises the flight ceiling
+          // to 1,000 km/h, the ki field is drawn for a state the simulation
+          // actually holds -- which is what §9 required of it, rather than
+          // being driven from the input in the renderer.
+          flightAccelerated: playerState.flightAccelerated,
         },
         deltaSeconds: simulatedDeltaSeconds,
         camera,

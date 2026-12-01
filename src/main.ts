@@ -229,6 +229,8 @@ export interface SnakeWayDebugBridge {
     readonly forcedState: string | null;
     readonly verticalSpeedMetresPerSecond: number;
     readonly altitudeMetres: number;
+    readonly flightSpeedMetresPerSecond: number;
+    readonly flightAccelerated: boolean;
     /** The active atlas, so the aura comparison can be told apart on sight. */
     readonly atlasId: string;
   };
@@ -1620,6 +1622,13 @@ function boot(): void {
             ? player.airVelocityY
             : player.verticalSpeedMetresPerSecond,
           altitudeMetres: player.heightMetres,
+          // Horizontal flight speed. `speedMetresPerSecond` is the GROUNDED
+          // field and reads zero in flight, and station progress is no use
+          // either because powered flight moves through free Cartesian space
+          // rather than along the route. This is the only honest measure of
+          // how fast flight is actually going.
+          flightSpeedMetresPerSecond: Math.hypot(player.airVelocityX, player.airVelocityZ),
+          flightAccelerated: player.flightAccelerated,
           atlasId: renderer.activeCharacterAtlasId,
         };
       },

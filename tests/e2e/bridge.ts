@@ -205,6 +205,8 @@ declare global {
         forcedState: string | null;
         verticalSpeedMetresPerSecond: number;
         altitudeMetres: number;
+        flightSpeedMetresPerSecond: number;
+        flightAccelerated: boolean;
         atlasId: string;
       };
       setSpriteTuning: (options: {

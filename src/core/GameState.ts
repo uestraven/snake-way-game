@@ -126,6 +126,12 @@ export interface PlayerState {
   /** True while powered flight is active (M1.2 section 14). */
   flying: boolean;
   /**
+   * Powered flight with Shift held: the 1,000 km/h ceiling, and the state the
+   * A07 ki field is drawn for. Authoritative, so the renderer reads it rather
+   * than guessing from the input.
+   */
+  flightAccelerated: boolean;
+  /**
    * True once the attempt has been finalised as a failure.
    *
    * Section 15 requires airborne falling and finalised failure to be clearly
@@ -250,6 +256,7 @@ export function createPlayerState(): PlayerState {
     // Full. A new attempt starts rested.
     staminaUnits: 100,
     flying: false,
+    flightAccelerated: false,
     attemptFailed: false,
     flightHorizontalMetres: 0,
     takeoffStationMetres: 0,
