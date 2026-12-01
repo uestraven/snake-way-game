@@ -58,6 +58,8 @@ const FORBIDDEN = [
   'Refill stamina',
   // M1.4-D2-O developer cloud research controls. Panel labels and test ids
   // only; the settings themselves live in the developer-only module.
+  // M1.5 developer edge-spike controls.
+  'setSerpentEdge',
   'dev-cloud-',
   'golden sea (cloud research)',
   'Restore approved P1',

@@ -417,6 +417,26 @@ export interface SnakeWayDebugBridge {
   /** M1.4-D2-R §9: hide the E04 sheets to isolate configuration A. */
   setCloudSheetsVisible(visible: boolean): void;
   cloudSheetsVisible(): boolean;
+  /** M1.5 §13: the serpent edge spikes. Developer-only. */
+  setSerpentEdge(options: {
+    readonly enabled?: boolean;
+    readonly spikeHeightMetres?: number;
+    readonly spikeSpacingMetres?: number;
+    readonly spikeBaseLengthMetres?: number;
+    readonly spikeBaseWidthMetres?: number;
+    readonly baseEmbedMetres?: number;
+    readonly spikeTipShade?: number;
+    readonly spikeBaseShade?: number;
+    readonly detailStrideLimit?: number;
+  }): void;
+  serpentEdge(): {
+    readonly enabled: boolean;
+    readonly spikeHeightMetres: number;
+    readonly spikeSpacingMetres: number;
+    readonly spikeBaseLengthMetres: number;
+    readonly spikeBaseWidthMetres: number;
+    readonly baseEmbedMetres: number;
+  };
   setLighting(name: 'production' | 'neutral' | 'balanced'): void;
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
@@ -1459,6 +1479,16 @@ function boot(): void {
                 };
         applyConfig({ ...config, camera });
       },
+      setSerpentEdge: (options) => {
+        applyConfig({
+          ...config,
+          visual: {
+            ...config.visual,
+            serpentEdge: { ...config.visual.serpentEdge, ...options },
+          },
+        });
+      },
+      serpentEdge: () => ({ ...config.visual.serpentEdge }),
       setRoadMaterials: (options) => {
         // Rendering-only: `visual.road` is read by src/rendering/ alone, and
         // the structural test in visualIsolation.test.ts fails if core, world

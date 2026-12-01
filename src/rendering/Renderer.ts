@@ -865,6 +865,12 @@ export class Renderer {
       this.invalidateChunks();
     }
 
+    // M1.5: the edge spikes are baked into the chunk geometry, so any change
+    // to them has to rebuild the chunks that carry them.
+    if (previous.visual.serpentEdge !== config.visual.serpentEdge) {
+      this.invalidateChunks();
+    }
+
     if (previous.graphics.textureAnisotropy !== config.graphics.textureAnisotropy) {
       this.applyRoadTextureFiltering();
     }
