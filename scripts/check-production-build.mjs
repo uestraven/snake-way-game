@@ -40,6 +40,19 @@ const FORBIDDEN = [
   'dev-progression-',
   'planet-debug-sphere',
   'not part of Snake Way',
+  // M1.4-D2-R: the procedural cloud prototype. These are strings from INSIDE
+  // the prototype -- the shader's uniform and attribute names and the material
+  // name -- so they exist only in its own chunk.
+  //
+  // Deliberately NOT listed: `setProceduralClouds`. That is a method on
+  // `Renderer`, which is production code, and its name survives minification
+  // exactly as `setSpriteExperimentEnabled` does. The precedent is already
+  // here: the sprite experiment forbids its CONTENT ('sprite-experiment'), not
+  // its entry point. What must not ship is the prototype's chunk, and these
+  // strings are how that is detected.
+  'procedural-cloud',
+  'instanceVertical',
+  'uDeepAmber',
   // M1: the configurations that opt OUT of the production speed cap must not
   // reach a production bundle. The cap's enforcement must, so the flag's own
   // name is in REQUIRED below, not here.

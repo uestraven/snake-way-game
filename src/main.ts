@@ -345,6 +345,55 @@ export interface SnakeWayDebugBridge {
     readonly driftMetresPerSecond: number;
     readonly layerRepeatsMetres: readonly number[];
   };
+  /** M1.4-D2-R §5: the developer-only procedural 3D cloud prototype. */
+  setProceduralClouds(options: {
+    readonly enabled?: boolean;
+    readonly archetypeCount?: number;
+    readonly nearResolution?: number;
+    readonly farResolution?: number;
+    readonly lodDistanceMetres?: number;
+    readonly cellSizeMetres?: number;
+    readonly cellRadius?: number;
+    readonly formationsPerCell?: number;
+    readonly minScaleMetres?: number;
+    readonly maxScaleMetres?: number;
+    readonly verticalSpreadMetres?: number;
+    readonly verticalOffsetMetres?: number;
+    readonly rimStrength?: number;
+    readonly occlusionStrength?: number;
+    readonly variationStrength?: number;
+    readonly bandSoftness?: number;
+    readonly useExperimentalPalette?: boolean;
+    readonly atmosphereFadeMetres?: number;
+  }): Promise<void>;
+  proceduralClouds(): {
+    readonly enabled: boolean;
+    readonly formationCount: number;
+    readonly nearFormationCount: number;
+    readonly visibleFormationCount: number;
+    readonly visibleTriangles: number;
+    readonly farFormationCount: number;
+    readonly drawCalls: number;
+    readonly triangles: number;
+    readonly archetypeTriangles: readonly number[];
+    readonly archetypeAttempts: readonly number[];
+    readonly defectiveArchetypes: number;
+    readonly openEdges: number;
+    readonly nonManifoldEdges: number;
+    readonly degenerateTriangles: number;
+    readonly disconnectedArchetypes: number;
+    readonly buildMilliseconds: number;
+    readonly updateMilliseconds: number;
+    readonly cellsPopulated: number;
+    readonly geometryBytes: number;
+    readonly cellSizeMetres: number;
+    readonly cellRadius: number;
+    readonly formationsPerCell: number;
+    readonly lodDistanceMetres: number;
+  } | null;
+  /** M1.4-D2-R §9: hide the E04 sheets to isolate configuration A. */
+  setCloudSheetsVisible(visible: boolean): void;
+  cloudSheetsVisible(): boolean;
   setLighting(name: 'production' | 'neutral' | 'balanced'): void;
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
@@ -1407,6 +1456,27 @@ function boot(): void {
         };
         applyConfig(next);
       },
+      setProceduralClouds: async (options) => {
+        await renderer.setProceduralClouds(options);
+      },
+      proceduralClouds: () => {
+        const stats = renderer.proceduralCloudStats;
+        const settings = renderer.proceduralCloudSettings;
+        if (stats === null || settings === null) {
+          return null;
+        }
+        return {
+          ...stats,
+          cellSizeMetres: settings.cellSizeMetres,
+          cellRadius: settings.cellRadius,
+          formationsPerCell: settings.formationsPerCell,
+          lodDistanceMetres: settings.lodDistanceMetres,
+        };
+      },
+      setCloudSheetsVisible: (visible) => {
+        renderer.setCloudSheetsVisible(visible);
+      },
+      cloudSheetsVisible: () => renderer.cloudSheetsVisible,
       setClouds: (options) => {
         applyConfig({
           ...config,

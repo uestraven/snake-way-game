@@ -74,7 +74,7 @@ not silently change the design to make the code easier.
 |           | M1.4-D1 road materials, serpent body | development complete, human validation pending |
 |           | M1.4-D2 golden cloud ocean (E04)     | development complete, visuals rejected by owner |
 |           | M1.4-D2-R §4 golden foundation       | development complete, human validation pending |
-|           | M1.4-D2-R §5–§7 cloud prototypes     | not started, premise changed — see M1_4_D2_R.md |
+|           | M1.4-D2-R P1 procedural cloud geometry | research complete, human evaluation pending   |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |

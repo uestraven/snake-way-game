@@ -1345,7 +1345,20 @@ export const GRAPHICS_PRESETS: Readonly<Record<GraphicsPresetName, GraphicsConfi
     lodDistanceChunks: 1,
     maximumPixelRatio: 1,
     antialias: false,
-    skyDomeEnabled: false,
+    // TRUE at every preset since M1.4-D2-R.
+    //
+    // This was false, and it meant the purple void ADR-0030 removed was still
+    // present at the low preset: with no dome there is nothing to draw but the
+    // flat lavender `scene.background`, in every direction including downward.
+    // Caught by the cross-preset sky check the Golden Sea brief asked for.
+    //
+    // The saving it was making is not real. The dome is a 24x16 sphere -- 736
+    // triangles -- with an unlit gradient shader, no texture and no lighting,
+    // drawn once per frame at a fixed cost that does not scale with anything.
+    // It was almost certainly disabled here on the assumption that a 9000 m
+    // dome was expensive, during the period when it was in fact being clipped
+    // away entirely and costing nothing because it was never drawn.
+    skyDomeEnabled: true,
     effectsEnabled: false,
     textureAnisotropy: 1,
     bodySegments: 8,

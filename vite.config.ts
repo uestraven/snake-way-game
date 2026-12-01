@@ -11,6 +11,10 @@ const DEVELOPER_ONLY_MODULES = [
   'src/rendering/DirectionalSpriteExperiment.ts',
   'src/devtools/SampleAtlas.ts',
   'src/devtools/CharacterInspection.ts',
+  // M1.4-D2-R: the procedural cloud research prototype and its pure geometry
+  // generator. Both are isolated research per §14 and must never ship.
+  'src/devtools/clouds/ProceduralCloudLayer.ts',
+  'src/devtools/clouds/CloudFormationField.ts',
 ];
 
 /**

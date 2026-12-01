@@ -46,6 +46,7 @@ Architecture decision records: `docs/architecture/decisions/`
 - [ADR-0028](decisions/ADR-0028-airborne-state-from-vertical-velocity.md) — airborne poses are chosen by the sign of the simulation's vertical velocity, with a dead band at the apex
 - [ADR-0029](decisions/ADR-0029-independent-aura-over-composited.md) — the accelerated-flight ki field is a separate quad behind the character
 - [ADR-0030](decisions/ADR-0030-sky-dome-inside-the-far-plane.md) — the sky dome's radius is bounded by the camera's far plane, because `depthTest: false` does not prevent frustum clipping
+- [ADR-0031](decisions/ADR-0031-procedural-cloud-formations.md) — *proposed*: stylised cloud formations are a surface-net isosurface over rounded density lobes, banded-shaded from E04's measured palette
 
 Visual rendering, the asset pipeline and the isolation guarantees that keep
 graphics settings away from physics are in **`VISUAL_RENDERING.md`**.

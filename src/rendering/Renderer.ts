@@ -48,6 +48,11 @@ import {
   type CharacterSpriteDiagnostics,
 } from './CharacterSprite.js';
 import { CloudLayers, type CloudLayerStats } from './CloudLayers.js';
+import type {
+  ProceduralCloudLayer,
+  ProceduralCloudSettings,
+  ProceduralCloudStats,
+} from '../devtools/clouds/ProceduralCloudLayer.js';
 import {
   createCentrelineMaterial,
   createCentrelineObject,
@@ -161,6 +166,10 @@ export class Renderer {
   /** Colours reused each frame so the cloud fog allocates nothing. */
   private readonly cloudInteriorColour: Color;
   private readonly cloudFogColour: Color;
+  /** M1.4-D2-R: the developer-only procedural cloud prototype. Null until asked for. */
+  private proceduralClouds: ProceduralCloudLayer | null = null;
+  /** Overrides requested before the prototype was first enabled. */
+  private proceduralCloudOverrides: Partial<ProceduralCloudSettings> = {};
   private spriteExperiment: DirectionalSpriteExperiment | null = null;
   private showCentreline = false;
   private showCollision = false;
@@ -637,6 +646,63 @@ export class Renderer {
     return this.characterSprite.hasArtwork;
   }
 
+  /**
+   * Developer-only (M1.4-D2-R §5): the procedural 3D cloud prototype.
+   *
+   * Dynamically imported inside the caller's `DEVTOOLS_ENABLED` branch, so the
+   * isosurface extractor and its shader form a chunk a production build never
+   * pulls in.
+   */
+  async setProceduralClouds(overrides: Partial<ProceduralCloudSettings>): Promise<void> {
+    if (this.proceduralClouds === null) {
+      if (overrides.enabled !== true) {
+        // Never asked for and not wanted: build nothing. The overrides are
+        // kept so a later `{ enabled: true }` picks them up.
+        this.proceduralCloudOverrides = { ...this.proceduralCloudOverrides, ...overrides };
+        return;
+      }
+      const module = await import('../devtools/clouds/ProceduralCloudLayer.js');
+      // The defaults live in the developer-only module, so they are merged
+      // HERE rather than duplicated into the caller: `main.ts` is not
+      // developer-only and a copy of the defaults there would both drift and
+      // put the prototype's tuning into a production bundle.
+      const settings: ProceduralCloudSettings = {
+        ...module.DEFAULT_PROCEDURAL_CLOUD_SETTINGS,
+        ...this.proceduralCloudOverrides,
+        ...overrides,
+      };
+      this.proceduralClouds = new module.ProceduralCloudLayer(this.simulation.seedWord, settings);
+      this.scene.add(this.proceduralClouds.root);
+      return;
+    }
+    this.proceduralClouds.setSettings({ ...this.proceduralClouds.currentSettings, ...overrides });
+  }
+
+  get proceduralCloudStats(): ProceduralCloudStats | null {
+    return this.proceduralClouds?.stats ?? null;
+  }
+
+  get proceduralCloudSettings(): ProceduralCloudSettings | null {
+    return this.proceduralClouds?.currentSettings ?? null;
+  }
+
+  /**
+   * Hides the E04 sheets without unloading them (M1.4-D2-R §9).
+   *
+   * Configuration A is the procedural formations against the corrected golden
+   * atmosphere ALONE; configuration B adds the distant sheets back. Hiding
+   * rather than reconfiguring means the sheets keep their installed production
+   * texture, so switching back cannot silently restore a placeholder -- the
+   * defect `assetRetention.spec.ts` exists to catch.
+   */
+  setCloudSheetsVisible(visible: boolean): void {
+    this.clouds.root.visible = visible;
+  }
+
+  get cloudSheetsVisible(): boolean {
+    return this.clouds.root.visible;
+  }
+
   get skyHasOverlay(): boolean {
     return this.sky.hasHorizonOverlay;
   }
@@ -1049,6 +1115,9 @@ export class Renderer {
     let rebased = false;
     for (const frame of this.simulation.drainRebaseTransforms()) {
       this.cameraController.applyRebaseTransform(frame);
+      // The procedural cloud field carries the rebase on a single frame, so
+      // formations stay put in the world rather than sliding with the origin.
+      this.proceduralClouds?.applyRebaseTransform(frame);
       rebased = true;
     }
     if (rebased) {
@@ -1171,6 +1240,7 @@ export class Renderer {
           (this.config.presentation.cloudSurfaceElevationMetres - roadElevation);
     const camera = this.cameraController.camera;
     this.clouds.update(cloudSurfaceY, camera.position.x, camera.position.z, frameDeltaSeconds);
+    this.proceduralClouds?.update(camera, cloudSurfaceY);
     this.sky.update(camera);
 
     // Fog thickens with depth below the cloud surface rather than switching
@@ -1252,6 +1322,12 @@ export class Renderer {
   }
 
   dispose(): void {
+    if (this.proceduralClouds !== null) {
+      this.scene.remove(this.proceduralClouds.root);
+      this.proceduralClouds.dispose();
+      this.proceduralClouds = null;
+    }
+
     this.invalidateChunks();
     this.spriteExperiment?.dispose();
     this.characterSprite.dispose();

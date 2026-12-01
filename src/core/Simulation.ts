@@ -150,6 +150,11 @@ export class Simulation {
     return this.world.routeOf(this.state.player.sectionIndex);
   }
 
+  /** The world seed as a 32-bit word, for anything that derives its own streams from it. */
+  get seedWord(): number {
+    return this.worldSeedWord;
+  }
+
   get anchor(): WorldAnchor {
     return {
       sectionIndex: this.anchorSectionIndex,
