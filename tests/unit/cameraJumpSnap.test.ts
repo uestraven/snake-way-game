@@ -101,6 +101,7 @@ function flyArc(
         roadPitchRadians: 0,
         roadYawRadians: 0,
         grounded: !airborne,
+        stationMetres: x,
       },
       // The look-ahead point stays on the ROAD, at y = 0. That is the whole
       // reason the airborne blend drops to zero: once the character is 10 m

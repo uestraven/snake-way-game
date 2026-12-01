@@ -55,6 +55,7 @@ function settledDistance(config: CameraConfig, speedMetresPerSecond: number): nu
         roadPitchRadians: 0,
         roadYawRadians: 0,
         grounded: true,
+        stationMetres: x,
       },
       { x: x + 30, y: 0, z: 0 },
       STEP,

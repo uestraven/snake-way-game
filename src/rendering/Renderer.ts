@@ -1188,11 +1188,13 @@ export class Renderer {
     const world = this.simulation.world;
     const route = this.simulation.route;
     const anchor = this.simulation.anchor;
-    const beneath = world.sampleAtStation(
-      playerState.sectionIndex,
-      playerState.stationMetres,
-      anchor,
-    );
+    // Also at the interpolated station: the ground shadow sits directly under
+    // the character, so sampling it a whole simulation step away makes it
+    // shimmer against a character that is moving smoothly. Same cause as the
+    // look-ahead jitter below, same fix.
+    const beneathStation =
+      previous.stationMetres + (current.stationMetres - previous.stationMetres) * alpha;
+    const beneath = world.sampleAtStation(playerState.sectionIndex, beneathStation, anchor);
     const lateral = lateralDirection(beneath.yawRadians);
     const grounded = playerState.grounded;
     const onRoad =
@@ -1236,9 +1238,24 @@ export class Renderer {
     }
 
     const speed = Math.abs(playerState.speedMetresPerSecond);
+    // Sampled at the INTERPOLATED station, not the authoritative one.
+    //
+    // This is the fix for a vibration the owner reported at top speed. The
+    // camera was given an interpolated character pose but a look-ahead point
+    // sampled at `playerState.stationMetres`, which advances only on a
+    // simulation step -- 5 m at 300 m/s and a 60 Hz fixed step. Render frames
+    // do not align with simulation steps, so the look-ahead point snapped
+    // forward irregularly while the character moved smoothly, and the camera
+    // aims at a BLEND of the two. The blended target therefore jittered every
+    // frame by a fraction of a step of travel, which reads as the whole screen
+    // vibrating because the aim is what the whole screen is relative to.
+    //
+    // The error is proportional to speed, which is why it only shows up fast.
+    const interpolatedStation =
+      previous.stationMetres + (current.stationMetres - previous.stationMetres) * alpha;
     const lookAheadSample = world.sampleAtStation(
       playerState.sectionIndex,
-      playerState.stationMetres + this.cameraController.lookAheadMetresFor(speed),
+      interpolatedStation + this.cameraController.lookAheadMetresFor(speed),
       anchor,
     );
     const lookAheadPoint: Vector3Like = lookAheadSample.position;

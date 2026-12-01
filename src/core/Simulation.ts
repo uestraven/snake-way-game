@@ -48,9 +48,20 @@ export interface RenderPose {
    * the character while it is falling.
    */
   readonly grounded: boolean;
+  /**
+   * Route station of this pose, metres.
+   *
+   * Carried so the renderer can sample the road at an INTERPOLATED station
+   * rather than at the authoritative one. Without it the camera received an
+   * interpolated character pose but a look-ahead point sampled at the current
+   * simulation step, and the two disagreed by a whole step of travel -- 5 m at
+   * 300 m/s -- which made the aim wobble every frame.
+   */
+  readonly stationMetres: number;
 }
 
 const ZERO_POSE: RenderPose = {
+  stationMetres: 0,
   x: 0,
   y: 0,
   z: 0,
@@ -573,6 +584,7 @@ export class Simulation {
         roadPitchRadians: reference.pitchRadians,
         roadYawRadians: reference.yawRadians,
         grounded: false,
+        stationMetres: player.stationMetres,
       };
     } else {
       const sample = this.world.sampleAtStation(player.sectionIndex, player.stationMetres, anchor);
@@ -585,6 +597,7 @@ export class Simulation {
         roadPitchRadians: sample.pitchRadians,
         roadYawRadians: sample.yawRadians,
         grounded: player.grounded,
+        stationMetres: player.stationMetres,
       };
     }
 
