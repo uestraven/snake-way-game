@@ -326,6 +326,23 @@ export interface SnakeWayDebugBridge {
    * own colour. `balanced` keeps E02's cool blue-gray while retaining warm
    * celestial illumination.
    */
+  /** M1.4-D2 §24: cloud inspection. Rendering only. */
+  setClouds(options: {
+    readonly useProductionTexture?: boolean;
+    readonly tileMetres?: number;
+    readonly topOpacity?: number;
+    readonly driftMetresPerSecond?: number;
+    readonly layerSpacingMetres?: number;
+  }): void;
+  clouds(): {
+    readonly textureSource: string;
+    readonly tileMetres: number;
+    readonly tileGrowth: number;
+    readonly layerCount: number;
+    readonly topOpacity: number;
+    readonly driftMetresPerSecond: number;
+    readonly layerRepeatsMetres: readonly number[];
+  };
   setLighting(name: 'production' | 'neutral' | 'balanced'): void;
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
@@ -1387,6 +1404,29 @@ function boot(): void {
           },
         };
         applyConfig(next);
+      },
+      setClouds: (options) => {
+        applyConfig({
+          ...config,
+          visual: { ...config.visual, clouds: { ...config.visual.clouds, ...options } },
+        });
+      },
+      clouds: () => {
+        const cloud = config.visual.clouds;
+        const layers = config.graphics.cloudLayerCount;
+        const repeats: number[] = [];
+        for (let index = 0; index < layers; index += 1) {
+          repeats.push(cloud.tileMetres * cloud.tileGrowth ** index);
+        }
+        return {
+          textureSource: renderer.cloudTextureSource,
+          tileMetres: cloud.tileMetres,
+          tileGrowth: cloud.tileGrowth,
+          layerCount: layers,
+          topOpacity: cloud.topOpacity,
+          driftMetresPerSecond: cloud.driftMetresPerSecond,
+          layerRepeatsMetres: repeats,
+        };
       },
       setLighting: (name) => {
         manager.suspendForDeveloperUse('lighting configuration inspection');

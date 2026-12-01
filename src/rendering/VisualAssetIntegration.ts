@@ -27,6 +27,7 @@ export const ROAD_SURFACE_ASSET = 'road-surface';
 export const ROAD_SCALES_ASSET = 'road-scales';
 export const ROAD_UNDERSIDE_ASSET = 'road-underside';
 export const SKY_BAND_ASSET = 'sky-horizon-band';
+export const CLOUD_SHEET_ASSET = 'cloud-sheet';
 
 /**
  * Character atlas ids, in the order they are offered to the sprite.
@@ -115,6 +116,13 @@ export async function integrateVisualAssets(
   const skyBand = await textureFor(SKY_BAND_ASSET);
   if (skyBand !== null) {
     renderer.setSkyOverlay(skyBand);
+  }
+
+  // E04 (M1.4-D2). Installed before the character atlases so the environment
+  // is complete by the time anything is drawn over it.
+  const cloudSheet = await textureFor(CLOUD_SHEET_ASSET);
+  if (cloudSheet !== null) {
+    renderer.setCloudTexture(cloudSheet);
   }
 
   const atlases: CharacterAtlas[] = [];

@@ -106,6 +106,7 @@ const FORBIDDEN = [
   // M1.4-D1 developer-only road material inspection.
   'setRoadMaterials:',
   'setLighting:',
+  'setClouds:',
   'lighting configuration inspection',
 ];
 

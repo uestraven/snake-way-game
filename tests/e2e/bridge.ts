@@ -244,6 +244,22 @@ declare global {
         bodySegments?: number;
         ventralArcFraction?: number;
       }) => void;
+      setClouds: (options: {
+        useProductionTexture?: boolean;
+        tileMetres?: number;
+        topOpacity?: number;
+        driftMetresPerSecond?: number;
+        layerSpacingMetres?: number;
+      }) => void;
+      clouds: () => {
+        textureSource: string;
+        tileMetres: number;
+        tileGrowth: number;
+        layerCount: number;
+        topOpacity: number;
+        driftMetresPerSecond: number;
+        layerRepeatsMetres: number[];
+      };
       setLighting: (name: 'production' | 'neutral' | 'balanced') => void;
       roadMaterials: () => {
         surfaceTileLengthMetres: number;

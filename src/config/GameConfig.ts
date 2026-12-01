@@ -930,6 +930,15 @@ export interface CloudRenderConfig {
   readonly driftMetresPerSecond: number;
   /** Opacity of the topmost sheet; deeper sheets are progressively fainter. */
   readonly topOpacity: number;
+  /**
+   * Draw E04 rather than the procedural placeholder (M1.4-D2 §24).
+   *
+   * True in production. False is the developer comparison the brief asks for:
+   * "previous procedural cloud comparison". Switching this also switches the
+   * blending mode back to the additive stacking the placeholder was tuned
+   * for, so the comparison is honest about what the placeholder looked like.
+   */
+  readonly useProductionTexture: boolean;
   readonly highlightColour: number;
   readonly shadowColour: number;
   /** Resolution of the procedural cloud texture, pixels. */
@@ -1381,6 +1390,7 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     tileGrowth: 1.6,
     driftMetresPerSecond: 3.5,
     topOpacity: 0.92,
+    useProductionTexture: true,
     highlightColour: WORKING_PALETTE.goldenCloudHighlight,
     shadowColour: WORKING_PALETTE.cloudShadow,
     texturePixels: 512,

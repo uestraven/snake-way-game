@@ -82,12 +82,20 @@ export class CloudLayers {
   private readonly config: CloudRenderConfig;
   private readonly layerCount: number;
   private readonly texturePixels: number;
+  /** E04, when installed. Null means the procedural placeholder is drawn. */
+  private readonly productionTexture: Texture | null;
   private elapsedSeconds = 0;
 
-  constructor(config: CloudRenderConfig, layerCount: number, texturePixels: number) {
+  constructor(
+    config: CloudRenderConfig,
+    layerCount: number,
+    texturePixels: number,
+    production: Texture | null = null,
+  ) {
     this.config = config;
     this.layerCount = Math.max(1, Math.floor(layerCount));
     this.texturePixels = Math.max(64, Math.floor(texturePixels));
+    this.productionTexture = production;
     this.root.name = 'cloud-layers';
 
     const geometry = new PlaneGeometry(config.halfExtentMetres * 2, config.halfExtentMetres * 2);
@@ -96,12 +104,25 @@ export class CloudLayers {
       // Each sheet gets its own seed, so the layers are different cloud rather
       // than the same cloud at two heights — which would read as a double
       // image and defeat the parallax.
-      const texture = createCloudSheetTexture(
-        config.highlightColour,
-        config.shadowColour,
-        this.texturePixels,
-        0x9f31 + index * 0x1d37,
-      );
+      // E04 when it is installed, the procedural sheet otherwise (M1.4-D2 §7).
+      //
+      // The production texture is SHARED across layers, which is safe because
+      // each layer sets its own `repeat` and `offset` -- three.js keeps those
+      // on the Texture, so a shared texture would have them fight. Hence a
+      // clone per layer: same image data, independent sampler state.
+      const texture =
+        production === null
+          ? createCloudSheetTexture(
+              config.highlightColour,
+              config.shadowColour,
+              this.texturePixels,
+              0x9f31 + index * 0x1d37,
+            )
+          : production.clone();
+      if (production !== null) {
+        // A clone shares the image but needs its own upload flag set once.
+        texture.needsUpdate = true;
+      }
       const tileMetres = config.tileMetres * config.tileGrowth ** index;
       const repeats = (config.halfExtentMetres * 2) / tileMetres;
       texture.repeat.set(repeats, repeats);
@@ -118,7 +139,20 @@ export class CloudLayers {
         // gaps brighten rather than darken. Golden cloud lit from above gets
         // brighter where it is thicker, which is the opposite of what plain
         // alpha stacking does.
-        blending: index === 0 ? NormalBlending : AdditiveBlending,
+        // BLENDING DEPENDS ON WHAT IS BEING DRAWN (§11).
+        //
+        // The procedural sheets are dim noise, and additive stacking made
+        // overlapping gaps brighten, which is how golden cloud lit from above
+        // behaves. E04 is not dim: 48.26% of it is fully opaque at a mean
+        // #FAE361. Added together, three layers of that saturate to white and
+        // the painted shadows disappear -- the "excessive alpha clipping" and
+        // white-halo failure §7 lists.
+        //
+        // So production artwork blends normally on every layer and the
+        // procedural placeholder keeps the additive behaviour it was tuned
+        // for. Switching on the artwork rather than on a config flag means
+        // the placeholder comparison still looks like the placeholder did.
+        blending: production !== null || index === 0 ? NormalBlending : AdditiveBlending,
       });
       material.name = `cloud-sheet-${index}`;
 
@@ -188,6 +222,11 @@ export class CloudLayers {
         offsetZ - cameraZ / sheet.tileMetres,
       );
     }
+  }
+
+  /** Which texture the sheets are drawing: the delivery or the placeholder. */
+  get textureSource(): 'production' | 'placeholder' {
+    return this.productionTexture === null ? 'placeholder' : 'production';
   }
 
   dispose(): void {

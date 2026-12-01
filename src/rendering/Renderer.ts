@@ -124,6 +124,8 @@ export class Renderer {
   private roadMaterials: RoadMaterials;
   private roadTextures: Texture[] = [];
   private roadAnisotropy = { requested: 1, supported: 1, applied: 1 };
+  /** E04, kept so a cloud-config change can reinstall it. */
+  private productionCloudTexture: Texture | null = null;
   private readonly hemisphere: HemisphereLight;
   private readonly sun: DirectionalLight;
   private warmLighting = { sky: 0xffffff, ground: 0xffffff, sun: 0xffffff };
@@ -467,6 +469,36 @@ export class Renderer {
     return this.roadAnisotropy;
   }
 
+  /**
+   * Installs the E04 golden cloud ocean, rebuilding the sheets (M1.4-D2 §7).
+   *
+   * The sheets are rebuilt rather than re-mapped because each one clones the
+   * source texture to get its own repeat and offset, and the blending mode
+   * also depends on whether production artwork is present -- E04 is bright
+   * enough that the placeholder's additive stacking would saturate it.
+   */
+  setCloudTexture(texture: Texture | null): void {
+    this.productionCloudTexture = texture;
+    this.rebuildClouds();
+  }
+
+  /** Whether the sheets are drawing E04 or the procedural placeholder. */
+  get cloudTextureSource(): 'production' | 'placeholder' {
+    return this.clouds.textureSource;
+  }
+
+  private rebuildClouds(): void {
+    this.scene.remove(this.clouds.root);
+    this.clouds.dispose();
+    this.clouds = new CloudLayers(
+      this.config.visual.clouds,
+      this.config.graphics.cloudLayerCount,
+      this.config.graphics.cloudTexturePixels,
+      this.config.visual.clouds.useProductionTexture ? this.productionCloudTexture : null,
+    );
+    this.scene.add(this.clouds.root);
+  }
+
   /** Installs the art agent's painted horizon band, or removes it with null. */
   setSkyOverlay(texture: Texture | null): void {
     this.sky.setHorizonOverlay(texture);
@@ -732,14 +764,10 @@ export class Renderer {
       previous.graphics.cloudTexturePixels !== config.graphics.cloudTexturePixels ||
       previous.visual.clouds !== config.visual.clouds
     ) {
-      this.scene.remove(this.clouds.root);
-      this.clouds.dispose();
-      this.clouds = new CloudLayers(
-        config.visual.clouds,
-        config.graphics.cloudLayerCount,
-        config.graphics.cloudTexturePixels,
-      );
-      this.scene.add(this.clouds.root);
+      // Through `rebuildClouds`, so E04 is reinstalled. Rebuilding inline here
+      // is what dropped E01 and E02 on a road config change in M1.4-D1, and
+      // the cloud path had exactly the same shape.
+      this.rebuildClouds();
     }
 
     if (previous.visual.characterSprite !== config.visual.characterSprite) {

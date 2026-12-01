@@ -442,24 +442,28 @@
     },
     {
       "id": "cloud-sheet",
-      "filename": "art/golden-cloud-sheet.png",
+      "filename": "art/golden-cloud-ocean.png",
       "kind": "texture",
       "format": "png",
       "widthPixels": 1024,
       "heightPixels": 1024,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "Tiled across each horizontal cloud sheet. Three sheets are stacked at different scales and drift speeds; the alpha gaps are what the sheets below show through.",
+      "usage": "The golden cloud ocean, tiled across the drifting horizontal cloud sheets. Each layer samples it at its own physical repeat distance and its own drift phase, so the layers do not read as one cloud at three heights.",
       "tiling": "repeat-both",
-      "integrationStatus": "technical-placeholder",
-      "approvalStatus": "not-submitted",
-      "purpose": "The golden cloud ocean. The engine currently generates seamless noise, which has the right structure and none of the painted character.",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
+      "purpose": "Environment package E04, delivered and integrated in M1.4-D2. Brilliant golden-yellow billowing cloud with cream highlights and warm amber shadows. Replaces the procedurally generated placeholder sheets. Supplied as golden-cloud-ocean(4).png and stored under the production name. In-game approval pending.",
       "acceptanceCriteria": [
-        "Seamless in both axes.",
-        "ALPHA IS THE POINT: roughly 35-45% of the texture must be fully transparent, in large connected gaps. An opaque texture makes three stacked sheets look like three floors.",
-        "Golden highlights on the cloud tops, warmer shadow in the hollows.",
-        "Soft edges on the gaps. A hard alpha edge reads as torn paper.",
-        "No single dominant cloud shape: one repeat covers 900 m and will be seen thousands of times at once."
+        "VERIFIED 1024x1024 8-bit RGBA PNG with an embedded sRGB profile (iCCP), 889,185 bytes.",
+        "VERIFIED power-of-two in both dimensions, which mipmapped RepeatWrapping needs.",
+        "VERIFIED a genuine alpha channel, not a flattened image.",
+        "MEASURED alpha distribution, matching the delivery's own figures to the digit: 38.07% fully transparent, 48.26% fully opaque, 13.67% partial, mean alpha 55.21%. The 38.07% transparent figure is inside the specification's 35-45% band.",
+        "MEASURED mean colour of the opaque cloud #FAE361, red minus blue +153 -- brilliant golden-yellow, which is the direction section 5 requires and is carried by the ARTWORK rather than by global lighting.",
+        "VERIFIED the RGB padding in transparent regions is a uniform pale gold (251, 239, 141) across all 399,210 fully transparent pixels, NOT black. This is the right choice and the reason there are no dark edge halos: bilinear filtering and mipmap reduction blend toward gold rather than toward black.",
+        "NOT SEAMLESS, measured. Opposing-edge maximum deltas match the delivery's report exactly: red 2/2, green 8/7, blue 14/24, ALPHA 38/34 (horizontal/vertical). An alpha step of 38 at a tile boundary is visible as a line where the tile repeats. Mitigated at the renderer by per-layer repeat distances and independent drift phases, which disguise the seam rather than remove it. A seamless redelivery would be the real fix.",
+        "PENDING the owner's choice of physical repeat per layer.",
+        "PENDING the owner in-game visual approval."
       ]
     },
     {
