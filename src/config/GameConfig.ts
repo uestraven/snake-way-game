@@ -811,6 +811,26 @@ export const LIGHTING_CONFIGURATIONS = {
 
 export type LightingConfigurationName = keyof typeof LIGHTING_CONFIGURATIONS;
 
+/**
+ * The lighting configuration the game starts in.
+ *
+ * `balanced` -- configuration C -- as of M1.4-D2. The revised M1.4-D1 brief
+ * §13 instructed "adopt Configuration C as the provisional production
+ * lighting configuration" and I implemented the three configurations but left
+ * the default on `production`, so every screenshot taken without explicitly
+ * selecting C was lit the old way. That is why the ivory roadway kept reading
+ * brown.
+ *
+ * MEASURED, at a matched camera: E01 renders #BFA088 under configuration A
+ * and #D4BA9A under C, against a delivered #EDDAB4. C is not a perfect match
+ * -- the road is lit and shaded and §2 does not ask for one -- but A is a
+ * muddy brown and C is ivory.
+ *
+ * Provisional, and still subject to the owner's visual approval: A and B
+ * remain reachable as developer comparisons.
+ */
+export const DEFAULT_LIGHTING_CONFIGURATION: LightingConfigurationName = 'balanced';
+
 export const WORKING_PALETTE = {
   celestialLavender: 0xa88bc0,
   distantSky: 0xd9a7bf,
@@ -1386,7 +1406,20 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     layerCount: 3,
     layerSpacingMetres: 55,
     halfExtentMetres: 6000,
-    tileMetres: 900,
+    // 500 m, MEASURED rather than chosen (M1.4-D2 §9).
+    //
+    // The owner's inspection reported "large lavender and beige gaps". They
+    // are a calibration problem, not an architecture problem: at a matched
+    // cloud-level camera the share of the upper frame showing a purple gap
+    // is 13.5% at 250 m, 4.5% at 500 m, 23.7% at the previous 900 m and
+    // 18.1% at 2,000 m, with golden coverage 72.5 / 84.2 / 65.2 / 70.6%.
+    //
+    // Why 500 m wins: E04 is 38.07% fully transparent, so a single tile
+    // cannot cover the sky. Coverage comes from tiles OVERLAPPING, and with
+    // three layers at 500 / 800 / 1,280 m more tiles fall inside the view
+    // frustum and their gaps stop coinciding. At 900 m the visible tiles are
+    // few and large, so their holes line up and stay holes.
+    tileMetres: 500,
     tileGrowth: 1.6,
     driftMetresPerSecond: 3.5,
     topOpacity: 0.92,

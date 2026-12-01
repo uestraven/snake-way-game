@@ -33,6 +33,7 @@ import {
   type Texture,
 } from 'three';
 import {
+  DEFAULT_LIGHTING_CONFIGURATION,
   LIGHTING_CONFIGURATIONS,
   type GameConfig,
   type LightingConfigurationName,
@@ -129,7 +130,7 @@ export class Renderer {
   private readonly hemisphere: HemisphereLight;
   private readonly sun: DirectionalLight;
   private warmLighting = { sky: 0xffffff, ground: 0xffffff, sun: 0xffffff };
-  private lightingName: LightingConfigurationName = 'production';
+  private lightingName: LightingConfigurationName = DEFAULT_LIGHTING_CONFIGURATION;
   /**
    * The production road textures that are installed, kept so a material
    * rebuild can put them back.
@@ -228,6 +229,10 @@ export class Renderer {
       ground: this.hemisphere.groundColor.getHex(),
       sun: this.sun.color.getHex(),
     };
+    // The lights are constructed from the warm palette so `production` can be
+    // restored exactly, then the configured default is applied. Without this
+    // the scene booted on configuration A whatever the default said.
+    this.setLighting(DEFAULT_LIGHTING_CONFIGURATION);
 
     this.cloudInteriorColour = new Color(config.visual.clouds.highlightColour);
     this.cloudFogColour = new Color(presentation.skyColour);
