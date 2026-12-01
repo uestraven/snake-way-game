@@ -1676,10 +1676,22 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
   },
   serpentEdge: {
     enabled: true,
-    // §3.1's initial experimental values, against the nominal 11 m roadway.
-    spikeHeightMetres: 0.45,
+    // OWNER-SELECTED after reviewing the §16 height comparison (screenshots
+    // 300-309): "the spikes on the left look perfect. spikeHeightMetres: 0.5,
+    // spikeBaseLengthMetres: 1".
+    //
+    // Note what the pair implies, because it is deliberate rather than an
+    // oversight: a 1.0 m base against the 0.9 m spacing means adjacent teeth
+    // OVERLAP by 0.1 m instead of merely touching. The valleys between them
+    // therefore never reach the roadway, which is what makes the rim read as
+    // one continuous sawtooth rather than a row of separate spikes -- and a
+    // continuous sawtooth is what the anime reference shows.
+    //
+    // 0.5 m height on a 1.0 m base gives h/base 0.5: broader and flatter teeth
+    // than the equilateral proportion I had recommended. The owner saw both.
+    spikeHeightMetres: 0.5,
     spikeSpacingMetres: 0.9,
-    spikeBaseLengthMetres: 0.75,
+    spikeBaseLengthMetres: 1,
     spikeBaseWidthMetres: 0.25,
     baseEmbedMetres: 0.02,
     spikeTipShade: 1.05,
