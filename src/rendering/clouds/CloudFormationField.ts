@@ -957,6 +957,51 @@ export interface CleanFormationResult {
  * Deterministic: the candidate sequence comes from the supplied generator, so
  * the same seed always yields the same accepted archetype.
  */
+/**
+ * The attempt index that yields a topologically clean archetype, per archetype,
+ * for the production world seed (M1.4-D2-P §5).
+ *
+ * This is the startup optimisation, and it is worth explaining why it takes
+ * this form rather than the shipped-geometry form §5 lists first.
+ *
+ * MEASURED breakdown of the 458 ms archetype build: 236 ms of it is the
+ * rejection loop, which extracts every candidate at BOTH resolutions purely to
+ * test its topology and then throws the meshes away. Only the accepted
+ * candidate's geometry is kept. So more than half the cost is spent
+ * DISCOVERING which candidate to use -- and that answer is deterministic, eight
+ * small integers, which is a far cheaper thing to precompute than 767 KB of
+ * vertex attributes.
+ *
+ * Caching it preserves everything §5 requires by construction, because the
+ * geometry is still generated at runtime from the same lobes: identical
+ * silhouettes, normals, occlusion, shading attributes, both LOD meshes, and
+ * determinism. Nothing is baked, so nothing can drift from the approved look.
+ *
+ * Keyed to the production seed word because the accepted indices depend on it.
+ * Any other seed falls back to full rejection, so a developer world is still
+ * correct, just slower. `cloudArchetypeAttempts.test.ts` asserts the cached
+ * indices really do produce clean archetypes and that the preceding candidates
+ * really are defective -- so a change to the generator fails a test rather
+ * than silently shipping a cracked mesh.
+ */
+export const PRODUCTION_SEED_WORD = 0x1915ed1;
+
+export const PRODUCTION_ARCHETYPE_ATTEMPTS: readonly number[] = [1, 2, 1, 1, 1, 2, 1, 1];
+
+/**
+ * Reproduces an accepted archetype's lobes without any topology testing.
+ *
+ * Draws exactly `attempts` candidates from the generator and returns the last,
+ * which is the one `buildCleanFormationLobes` would have accepted.
+ */
+export function formationLobesAtAttempt(rng: Rng, attempts: number): CloudLobe[] {
+  let lobes: CloudLobe[] = [];
+  for (let attempt = 0; attempt < Math.max(1, attempts); attempt += 1) {
+    lobes = buildFormationLobes(rng);
+  }
+  return lobes;
+}
+
 export function buildCleanFormationLobes(
   rng: Rng,
   resolutions: readonly number[],

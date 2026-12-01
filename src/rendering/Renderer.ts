@@ -48,11 +48,12 @@ import {
   type CharacterSpriteDiagnostics,
 } from './CharacterSprite.js';
 import { CloudLayers, type CloudLayerStats } from './CloudLayers.js';
-import type {
+import {
   ProceduralCloudLayer,
-  ProceduralCloudSettings,
-  ProceduralCloudStats,
-} from '../devtools/clouds/ProceduralCloudLayer.js';
+  productionCloudSettings,
+  type ProceduralCloudSettings,
+  type ProceduralCloudStats,
+} from './clouds/ProceduralCloudLayer.js';
 import {
   createCentrelineMaterial,
   createCentrelineObject,
@@ -166,7 +167,13 @@ export class Renderer {
   /** Colours reused each frame so the cloud fog allocates nothing. */
   private readonly cloudInteriorColour: Color;
   private readonly cloudFogColour: Color;
-  /** M1.4-D2-R: the developer-only procedural cloud prototype. Null until asked for. */
+  /**
+   * The procedural golden cloud ocean (M1.4-D2-P).
+   *
+   * Production. Constructed eagerly in the constructor, because it IS the
+   * cloud renderer now -- the E04 horizontal sheets it replaced are retired
+   * from the normal path and kept only for developer comparison.
+   */
   private proceduralClouds: ProceduralCloudLayer | null = null;
   /** Overrides requested before the prototype was first enabled. */
   private proceduralCloudOverrides: Partial<ProceduralCloudSettings> = {};
@@ -258,6 +265,21 @@ export class Renderer {
       config.graphics.cloudTexturePixels,
     );
     this.scene.add(this.clouds.root);
+    // RETIRED from the normal production path (M1.4-D2-P §4). The E04 sheets
+    // are still constructed and still hold their production artwork, so the
+    // developer comparison mode can switch them back on and so nothing about
+    // their loading or provenance changes -- but they are hidden, because the
+    // procedural cloud ocean replaced them. The artwork itself is untouched.
+    this.clouds.root.visible = false;
+
+    // The production cloud renderer. Eager, not lazy: this is the cloud
+    // renderer now, so a build that could not construct it is broken rather
+    // than merely missing a research toggle.
+    this.proceduralClouds = new ProceduralCloudLayer(
+      this.simulation.seedWord,
+      productionCloudSettings(config.visual.proceduralClouds),
+    );
+    this.scene.add(this.proceduralClouds.root);
 
     this.player = createPlayerView(config.character);
     this.scene.add(this.player.root);
@@ -511,7 +533,19 @@ export class Renderer {
       this.config.visual.clouds.useProductionTexture ? this.productionCloudTexture : null,
     );
     this.scene.add(this.clouds.root);
+    // A rebuild must not resurrect the retired sheets. This is the same class
+    // of defect as the M1.4-C3 aura and the M1.4-D1 road materials: a rebuild
+    // that starts from defaults and forgets what the caller had set.
+    this.clouds.root.visible = this.cloudSheetsRequested;
   }
+
+  /**
+   * Whether a developer has asked for the retired E04 sheets.
+   *
+   * False in production and unreachable from it. Held separately from the
+   * group's `visible` flag so a cloud rebuild cannot lose it.
+   */
+  private cloudSheetsRequested = false;
 
   /** Installs the art agent's painted horizon band, or removes it with null. */
   setSkyOverlay(texture: Texture | null): void {
@@ -653,45 +687,27 @@ export class Renderer {
    * isosurface extractor and its shader form a chunk a production build never
    * pulls in.
    */
+  /**
+   * Developer override of the production cloud configuration.
+   *
+   * PRODUCTION builds construct the cloud field in the constructor from
+   * `GameConfig.visual.proceduralClouds`; this exists only so the developer
+   * bridge and panel can vary it for comparisons. It is still async because
+   * its callers were written against the research version, and because
+   * changing tessellation rebuilds the archetypes.
+   */
   async setProceduralClouds(overrides: Partial<ProceduralCloudSettings>): Promise<void> {
-    if (this.proceduralClouds === null) {
-      if (overrides.enabled !== true) {
-        // Never asked for and not wanted: build nothing. The overrides are
-        // kept so a later `{ enabled: true }` picks them up.
-        this.proceduralCloudOverrides = { ...this.proceduralCloudOverrides, ...overrides };
-        return;
-      }
-      const module = await import('../devtools/clouds/ProceduralCloudLayer.js');
-      // The defaults live in the developer-only module, so they are merged
-      // HERE rather than duplicated into the caller: `main.ts` is not
-      // developer-only and a copy of the defaults there would both drift and
-      // put the prototype's tuning into a production bundle.
-      const settings: ProceduralCloudSettings = {
-        ...module.DEFAULT_PROCEDURAL_CLOUD_SETTINGS,
-        ...this.proceduralCloudOverrides,
-        ...overrides,
-      };
-      this.proceduralClouds = new module.ProceduralCloudLayer(this.simulation.seedWord, settings);
-      this.scene.add(this.proceduralClouds.root);
+    const clouds = this.proceduralClouds;
+    if (clouds === null) {
+      this.proceduralCloudOverrides = { ...this.proceduralCloudOverrides, ...overrides };
       return;
     }
-    this.proceduralClouds.setSettings({ ...this.proceduralClouds.currentSettings, ...overrides });
+    clouds.setSettings({ ...clouds.currentSettings, ...overrides });
+    return Promise.resolve();
   }
 
   get proceduralCloudStats(): ProceduralCloudStats | null {
     return this.proceduralClouds?.stats ?? null;
-  }
-
-  /**
-   * Restores the exact cloud configuration the owner playtested (§3, AC02).
-   *
-   * Spelled out as a single call rather than left to the caller to reassemble
-   * from overrides, because the point of the baseline is that it cannot drift:
-   * a caller that had to list fifteen values would eventually list fourteen.
-   */
-  async restoreP1CloudBaseline(): Promise<void> {
-    const module = await import('../devtools/clouds/ProceduralCloudLayer.js');
-    await this.setProceduralClouds(module.P1_PLAYTEST_SETTINGS);
   }
 
   get proceduralCloudSettings(): ProceduralCloudSettings | null {
@@ -708,6 +724,7 @@ export class Renderer {
    * defect `assetRetention.spec.ts` exists to catch.
    */
   setCloudSheetsVisible(visible: boolean): void {
+    this.cloudSheetsRequested = visible;
     this.clouds.root.visible = visible;
   }
 

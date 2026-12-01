@@ -8,6 +8,7 @@
     "tests",
     "vite.config.ts",
     "playwright.config.ts",
+    "playwright.production.config.ts",
     "vitest.config.ts",
     "scripts"
   ]

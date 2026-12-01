@@ -11,10 +11,15 @@ const DEVELOPER_ONLY_MODULES = [
   'src/rendering/DirectionalSpriteExperiment.ts',
   'src/devtools/SampleAtlas.ts',
   'src/devtools/CharacterInspection.ts',
-  // M1.4-D2-R: the procedural cloud research prototype and its pure geometry
-  // generator. Both are isolated research per §14 and must never ship.
-  'src/devtools/clouds/ProceduralCloudLayer.ts',
-  'src/devtools/clouds/CloudFormationField.ts',
+  // M1.4-D2-P: the cloud comparison presets are research artefacts even though
+  // the renderer they configure is now production.
+  'src/devtools/CloudComparisonPresets.ts',
+  // M1.4-D2-P: the procedural cloud renderer is NO LONGER listed here. It was
+  // promoted from research to production when the owner approved it, so it
+  // ships deliberately and lives in `src/rendering/clouds/`. The developer
+  // CONTROLS for it remain developer-only, in DevPanel and the debug bridge,
+  // and the coverage-visualisation shader block is compiled out of production
+  // by a `DEVTOOLS_ENABLED` conditional rather than shipped switched off.
 ];
 
 /**

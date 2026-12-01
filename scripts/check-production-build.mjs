@@ -62,9 +62,20 @@ const FORBIDDEN = [
   'golden sea (cloud research)',
   'Restore approved P1',
   'Coverage view:',
-  'procedural-cloud',
-  'instanceVertical',
-  'uDeepAmber',
+  // M1.4-D2-P: the procedural cloud renderer SHIPS now, so its shader uniform
+  // and attribute names are no longer forbidden. 'procedural-cloud',
+  // 'instanceVertical' and 'uDeepAmber' were removed from this list when the
+  // owner authorised production integration.
+  //
+  // What must still never ship is the research DIAGNOSTIC: the
+  // coverage-visualisation pass is concatenated into the fragment shader only
+  // when DEVTOOLS_ENABLED, so this uniform name is the detector for whether
+  // that conditional is doing its job.
+  'uCoverage',
+  // And the comparison entry points, which are developer-only even though the
+  // renderer they drive is not.
+  'P1_PLAYTEST_SETTINGS',
+  'Selected config',
   // M1: the configurations that opt OUT of the production speed cap must not
   // reach a production bundle. The cap's enforcement must, so the flag's own
   // name is in REQUIRED below, not here.

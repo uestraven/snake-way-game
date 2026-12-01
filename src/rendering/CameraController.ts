@@ -96,6 +96,8 @@ export class CameraController {
    * its grounded and airborne forms so neither can change in a single frame.
    */
   private groundedFactor = 1;
+  /** Linear progress through the grounded transition, eased by smootherstep. */
+  private groundedProgress = 1;
   private readonly smoothedPosition = new Vector3();
   private readonly smoothedTarget = new Vector3();
   private initialised = false;
@@ -394,9 +396,58 @@ export class CameraController {
     const followDistance = settings.followDistanceMetres;
     const followHeight = settings.followHeightMetres;
     const yaw = pose.yawRadians;
+    // VELOCITY FEED-FORWARD.
+    //
+    // Exponential smoothing toward a moving target settles at a lag of
+    // `speed * halfLife / ln 2` behind it, so without this the camera drifts
+    // further back the faster the player runs and the character shrinks:
+    // MEASURED at 57.5 m behind and 15% of its standing size at 300 m/s,
+    // against a nominal 8.4 m. Offsetting the DESIRED position forward by
+    // exactly that lag cancels it, so the smoothed position settles at the
+    // true follow pose at any constant speed.
+    //
+    // Deliberately along the HEADING using the authoritative speed, rather
+    // than differentiating the pose: a finite-difference velocity would be
+    // corrupted by every floating-origin rebase, which translates the pose by
+    // kilometres in a single frame.
+    //
+    // It self-corrects under acceleration rather than needing to be exact:
+    // the term shrinks to zero as the player stops, and any mismatch is
+    // absorbed by the same smoothing it is compensating.
+    // The lag is derived from the DISCRETE recurrence this smoothing actually
+    // is, and the derivation took two wrong answers to get right, so it is
+    // written out here.
+    //
+    // Each frame the target advances `v * dt` and then the camera closes a
+    // fraction `alpha` of the remaining gap -- in that order, because the pose
+    // is updated by the simulation before the camera reads it. So with `L` the
+    // lag measured after the update:
+    //
+    //   L' = (L + v * dt) * (1 - alpha)
+    //
+    // whose fixed point is `L = v * dt * (1 - alpha) / alpha`.
+    //
+    // Two plausible-looking forms are WRONG, both measured against a nominal
+    // 8.4 m follow distance at 300 m/s:
+    //
+    //   halfLife / ln 2   (the continuous-time constant) -> 6.1 m, 137% size
+    //   dt / alpha        (lag before the update)        -> 4.0 m, 209% size
+    //
+    // The true coefficient is `dt * (1 - alpha) / alpha`, which measures a
+    // constant 0.1647 s of lag per metre per second at the shipped settings --
+    // matching the uncompensated camera exactly at every speed tested.
+    const smoothingAlpha =
+      1 - Math.pow(2, -deltaSeconds / Math.max(1e-4, settings.smoothingHalfLifeSeconds));
+    const fraction = Math.min(1, Math.max(0, this.config.velocityFeedForwardFraction));
+    const feedForward =
+      smoothingAlpha <= 1e-6
+        ? 0
+        : (Math.max(0, speedMetresPerSecond) * deltaSeconds * (1 - smoothingAlpha) * fraction) /
+          smoothingAlpha;
+
     // Behind the character: minus the forward horizontal direction.
-    const desiredX = pose.x - Math.cos(yaw) * followDistance;
-    const desiredZ = pose.z + Math.sin(yaw) * followDistance;
+    const desiredX = pose.x - Math.cos(yaw) * (followDistance - feedForward);
+    const desiredZ = pose.z + Math.sin(yaw) * (followDistance - feedForward);
     const desiredY = pose.y + followHeight;
 
     // The look target is blended between the player and the look-ahead point.
@@ -424,14 +475,42 @@ export class CameraController {
     // Easing a single scalar handles BOTH discontinuities at once, and keeps
     // the two endpoints exactly as they were: 1 is fully grounded, 0 fully
     // airborne.
+    // EASED BY LINEAR PROGRESS THROUGH A SMOOTHERSTEP, not exponentially.
+    //
+    // This started as exponential easing, which fixed the original one-frame
+    // snap but has a property that matters here: an exponential's LARGEST
+    // increment is its first frame. When the owner moved the camera to a 45
+    // degree field of view at 3.5 m -- lower and narrower, so the same world
+    // motion subtends a larger angle -- that first-frame increment measured
+    // 3.25 degrees of pitch, over the 3 degree per-frame bound.
+    //
+    // The two requirements genuinely conflict under exponential easing: the
+    // blend must collapse FAST once airborne, because the look-ahead point
+    // stays on the road the character has left, and a half-life short enough
+    // to do that is exactly what makes the first frame abrupt. Lengthening it
+    // to 0.14 s brought the landing to 2.06 degrees but left the blend at 19%
+    // of its grounded value after 20 frames, against the 6% the airborne
+    // framing needs.
+    //
+    // Smootherstep resolves it rather than trading one off: progress advances
+    // LINEARLY and the curve has zero derivative at both ends, so the
+    // transition starts gently, finishes gently, and still completes in a
+    // bounded time. The rise limits were measured too and are not the lever --
+    // they change the step by under 0.2 degrees across their whole range.
     const groundedTarget = pose.grounded ? 1 : 0;
     if (!this.initialised) {
-      this.groundedFactor = groundedTarget;
+      this.groundedProgress = groundedTarget;
     } else {
-      const transitionHalfLife = Math.max(1e-4, this.config.lookTargetTransitionHalfLifeSeconds);
-      const ease = 1 - Math.pow(2, -deltaSeconds / transitionHalfLife);
-      this.groundedFactor += (groundedTarget - this.groundedFactor) * ease;
+      const duration = Math.max(1e-4, this.config.lookTargetTransitionSeconds);
+      const step = deltaSeconds / duration;
+      this.groundedProgress =
+        groundedTarget > this.groundedProgress
+          ? Math.min(groundedTarget, this.groundedProgress + step)
+          : Math.max(groundedTarget, this.groundedProgress - step);
     }
+    // 6t^5 - 15t^4 + 10t^3: zero first AND second derivative at both ends.
+    const t = this.groundedProgress;
+    this.groundedFactor = t * t * t * (t * (t * 6 - 15) + 10);
     const blend = Math.min(1, Math.max(0, this.config.lookAheadBlend)) * this.groundedFactor;
     this.lastBlend = blend;
     const targetX = pose.x + (lookAheadPoint.x - pose.x) * blend;

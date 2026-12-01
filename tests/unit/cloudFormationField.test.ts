@@ -31,7 +31,7 @@ import {
   lobesBridge,
   placeFormations,
   type CloudLobe,
-} from '../../src/devtools/clouds/CloudFormationField.js';
+} from '../../src/rendering/clouds/CloudFormationField.js';
 import { createRngFromWords } from '../../src/core/Rng.js';
 
 /** The radius an isolated lobe's surface sits at, from the falloff. */

@@ -70,9 +70,14 @@ import {
   type Camera,
 } from 'three';
 import { type Frame, rotateAboutY } from '../../world/Frames.js';
+import type { ProceduralCloudConfig } from '../../config/GameConfig.js';
+import { DEVTOOLS_ENABLED } from '../../devtools/devtoolsEnabled.js';
 import {
   buildCleanFormationLobes,
   classifyTopology,
+  formationLobesAtAttempt,
+  PRODUCTION_ARCHETYPE_ATTEMPTS,
+  PRODUCTION_SEED_WORD,
   computeLowFrequencyVariation,
   lobeBoundingRadius,
   computeOcclusion,
@@ -187,54 +192,45 @@ export interface ProceduralCloudSettings {
 }
 
 /**
- * The EXACT configuration the project owner playtested and approved (M1.4-D2-O
- * §3, AC02).
+ * Builds the renderer's settings from the production configuration.
  *
- * Frozen here so the approved look stays selectable no matter what the
- * defaults become. The owner's verdict on this configuration was "almost
- * perfect ... however, there needs to be more of them", so what follows in
- * this milestone changes coverage and cost, not appearance -- and this
- * constant is what any such change has to be comparable against.
- *
- * PALETTE: `useExperimentalPalette: true`, i.e. the five-tone experimental set
- * (cream #FFFBD4, light golden #FFF19B, body #FFDD28, lower #F8C118, deep
- * amber #D99B19) -- NOT the four-tone palette measured from E04. §3 asks for
- * this to be recorded explicitly, because it is the one thing about the
- * approved look that cannot be read off the geometry.
+ * The production config (`GameConfig.visual.proceduralClouds`) carries only
+ * what ships. The research-only knobs -- the coverage pass, the palette switch
+ * -- are defaulted here and are reachable solely through the developer bridge,
+ * which a production build does not contain.
  */
-export const P1_PLAYTEST_SETTINGS: ProceduralCloudSettings = {
-  enabled: true,
-  archetypeCount: 8,
-  nearResolution: 36,
-  farResolution: 16,
-  lodDistanceMetres: 1400,
-  cellSizeMetres: 360,
-  cellRadius: 6,
-  formationsPerCell: 3.0,
-  minScaleMetres: 70,
-  maxScaleMetres: 300,
-  verticalSpreadMetres: 32,
-  verticalOffsetMetres: -80,
-  rimStrength: 0.4,
-  occlusionStrength: 0.3,
-  variationStrength: 0.1,
-  bandSoftness: 0.07,
-  useExperimentalPalette: true,
-  atmosphereFadeMetres: 2600,
-  atmosphereColour: 0xffe4a0,
-  // Added after the playtest. Both are off in the approved baseline so that
-  // selecting it reproduces exactly what was approved: culling is a cost
-  // optimisation that must not change the picture, and the lower layer is new
-  // coverage that by definition does.
-  cullingEnabled: false,
-  coverageVisualisation: false,
-  populationMultiplier: 1,
-  lowerFormationsPerCell: 0,
-  lowerVerticalOffsetMetres: -230,
-  lowerMinScaleMetres: 140,
-  lowerMaxScaleMetres: 420,
-  footprintScale: 1,
-};
+export function productionCloudSettings(config: ProceduralCloudConfig): ProceduralCloudSettings {
+  return {
+    enabled: true,
+    archetypeCount: config.archetypeCount,
+    nearResolution: config.nearResolution,
+    farResolution: config.farResolution,
+    lodDistanceMetres: config.lodDistanceMetres,
+    cellSizeMetres: config.cellSizeMetres,
+    cellRadius: config.cellRadius,
+    formationsPerCell: config.formationsPerCell,
+    minScaleMetres: config.minScaleMetres,
+    maxScaleMetres: config.maxScaleMetres,
+    verticalSpreadMetres: config.verticalSpreadMetres,
+    verticalOffsetMetres: config.verticalOffsetMetres,
+    populationMultiplier: config.populationMultiplier,
+    lowerFormationsPerCell: config.lowerFormationsPerCell,
+    lowerVerticalOffsetMetres: config.lowerVerticalOffsetMetres,
+    lowerMinScaleMetres: config.lowerMinScaleMetres,
+    lowerMaxScaleMetres: config.lowerMaxScaleMetres,
+    footprintScale: config.footprintScale,
+    cullingEnabled: config.cullingEnabled,
+    rimStrength: config.rimStrength,
+    occlusionStrength: config.occlusionStrength,
+    variationStrength: config.variationStrength,
+    bandSoftness: config.bandSoftness,
+    atmosphereFadeMetres: config.atmosphereFadeMetres,
+    atmosphereColour: config.atmosphereColour,
+    // Research-only, never on in production.
+    coverageVisualisation: false,
+    useExperimentalPalette: true,
+  };
+}
 
 export const DEFAULT_PROCEDURAL_CLOUD_SETTINGS: ProceduralCloudSettings = {
   enabled: false,
@@ -291,12 +287,27 @@ export const DEFAULT_PROCEDURAL_CLOUD_SETTINGS: ProceduralCloudSettings = {
   // The overview figure plateaus near 83% because that view legitimately
   // contains sky above the horizon, which §8 excludes from the target; the
   // downward landscape figure is the one against the 95-99% band.
+  // SELECTED BY THE PROJECT OWNER, after playtesting the density comparison.
+  //
+  // Their choice, stated verbatim: procedural 3D cloud geometry, population
+  // multiplier 2.0x, lower valley-filling layer enabled, footprint scale 1.30,
+  // frustum culling enabled, the existing two-tier LOD, the existing validated
+  // archetypes and the existing playtested shading -- then, separately, lower
+  // layer 3 per cell at -200 m.
+  //
+  // This differs from the configuration I recommended (lower 2 at -230 m,
+  // footprint 1.15) in three values, all of them the owner's call. I had
+  // flagged that a 1.30 footprint inflates formations toward 390 m and risks
+  // the near-field billowing quality; the owner chose it anyway, which is
+  // their decision to make, and §12 of M1_4_D2_O.md recorded it as exactly the
+  // judgement I could not make for them. What the combination measures is in
+  // that document.
   populationMultiplier: 2,
-  lowerFormationsPerCell: 2,
-  lowerVerticalOffsetMetres: -230,
+  lowerFormationsPerCell: 3,
+  lowerVerticalOffsetMetres: -200,
   lowerMinScaleMetres: 140,
   lowerMaxScaleMetres: 420,
-  footprintScale: 1.15,
+  footprintScale: 1.3,
 };
 
 export interface ProceduralCloudStats {
@@ -421,6 +432,30 @@ const VERTEX_SHADER = /* glsl */ `
   }
 `;
 
+/**
+ * The developer coverage pass, as shader source (§3).
+ *
+ * Concatenated into the fragment shader ONLY in a developer build. The
+ * conditional folds to an empty string in production because
+ * `DEVTOOLS_ENABLED` folds to a literal `false`, so the block and its uniform
+ * branch are dropped from the bundle rather than shipped inert -- §3 requires
+ * production builds to contain no research diagnostics, and a diagnostic that
+ * is merely switched off is still in the bundle.
+ */
+const COVERAGE_UNIFORM_SOURCE = DEVTOOLS_ENABLED ? 'uniform float uCoverage;' : '';
+
+const COVERAGE_PASS_SOURCE = DEVTOOLS_ENABLED
+  ? /* glsl */ `
+    // Flat magenta, before any shading: cloud coverage cannot be measured by
+    // counting golden pixels, because the atmospheric foundation is golden
+    // too. An impossible colour makes cloud geometry unambiguous.
+    if (uCoverage > 0.5) {
+      gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
+      return;
+    }
+  `
+  : '';
+
 const FRAGMENT_SHADER = /* glsl */ `
   precision highp float;
 
@@ -433,7 +468,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uOcclusionStrength;
   uniform float uVariationStrength;
   uniform float uBandSoftness;
-  uniform float uCoverage;
+${COVERAGE_UNIFORM_SOURCE}
   uniform float uRimStrength;
   uniform float uAtmosphereFade;
 
@@ -445,15 +480,7 @@ const FRAGMENT_SHADER = /* glsl */ `
   varying float vVariation;
 
   void main() {
-    // COVERAGE PASS (section 8). Flat magenta, before any shading: cloud
-    // coverage cannot be measured by counting golden pixels, because the
-    // corrected atmospheric foundation is golden too. An impossible colour
-    // makes cloud geometry unambiguous while leaving the road, the character
-    // and the sky identifiable, so they can be excluded rather than guessed.
-    if (uCoverage > 0.5) {
-      gl_FragColor = vec4(1.0, 0.0, 1.0, 1.0);
-      return;
-    }
+${COVERAGE_PASS_SOURCE}
     vec3 normal = normalize(vNormal);
 
     // FIVE banded tones, not a smooth gradient (section 2).
@@ -663,7 +690,9 @@ export class ProceduralCloudLayer {
         uOcclusionStrength: { value: settings.occlusionStrength },
         uVariationStrength: { value: settings.variationStrength },
         uBandSoftness: { value: settings.bandSoftness },
-        uCoverage: { value: settings.coverageVisualisation ? 1 : 0 },
+        ...(DEVTOOLS_ENABLED
+          ? { uCoverage: { value: settings.coverageVisualisation ? 1 : 0 } }
+          : {}),
       },
     });
     this.material.name = 'procedural-cloud';
@@ -689,14 +718,28 @@ export class ProceduralCloudLayer {
       // different formation from the same distribution, never by a thickened
       // or smoothed version of itself (which §4 forbids).
       const resolutions = [this.settings.nearResolution, this.settings.farResolution];
-      const candidate = buildCleanFormationLobes(
-        createRngFromWords(key, mix32(key), combine32(key, index), mix32(key + index)),
-        resolutions,
-      );
-      const lobes: CloudLobe[] = candidate.lobes;
-      this.archetypeAttempts.push(candidate.attempts);
-      if (!candidate.clean) {
-        this.defectiveArchetypes += 1;
+      const rng = createRngFromWords(key, mix32(key), combine32(key, index), mix32(key + index));
+      // §5: for the production world and the production resolutions, the
+      // accepted attempt index is already known, so the rejection loop -- 236
+      // of the 458 ms measured -- is skipped entirely. Any other seed or
+      // resolution pair falls back to testing candidates properly.
+      const cached =
+        this.worldSeedWord === PRODUCTION_SEED_WORD &&
+        this.settings.nearResolution === 36 &&
+        this.settings.farResolution === 16
+          ? PRODUCTION_ARCHETYPE_ATTEMPTS[index]
+          : undefined;
+      let lobes: CloudLobe[];
+      if (cached !== undefined) {
+        lobes = formationLobesAtAttempt(rng, cached);
+        this.archetypeAttempts.push(cached);
+      } else {
+        const candidate = buildCleanFormationLobes(rng, resolutions);
+        lobes = candidate.lobes;
+        this.archetypeAttempts.push(candidate.attempts);
+        if (!candidate.clean) {
+          this.defectiveArchetypes += 1;
+        }
       }
       const near = this.toInstancedGeometry(lobes, this.settings.nearResolution);
       const far = this.toInstancedGeometry(lobes, this.settings.farResolution);
@@ -795,7 +838,9 @@ export class ProceduralCloudLayer {
     setUniform(this.material, 'uOcclusionStrength', settings.occlusionStrength);
     setUniform(this.material, 'uVariationStrength', settings.variationStrength);
     setUniform(this.material, 'uBandSoftness', settings.bandSoftness);
-    setUniform(this.material, 'uCoverage', settings.coverageVisualisation ? 1 : 0);
+    if (DEVTOOLS_ENABLED) {
+      setUniform(this.material, 'uCoverage', settings.coverageVisualisation ? 1 : 0);
+    }
     const palette = settings.useExperimentalPalette ? E04_PALETTE : E04_MEASURED_PALETTE;
     for (const [name, hex] of [
       ['uCream', palette.cream],

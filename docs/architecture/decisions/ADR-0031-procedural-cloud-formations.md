@@ -1,6 +1,8 @@
 # ADR-0031: Stylised cloud formations are an isosurface over rounded density lobes
 
-Status: proposed — research prototype, pending owner evaluation at the §12 decision gate
+Status: **accepted** — artistically approved by the project owner and integrated
+into production in M1.4-D2-P. Hardware performance acceptance remains a
+separate, outstanding gate (see Open risks).
 Date: 2026-12-01
 Milestone: M1.4-D2-R
 
@@ -144,6 +146,74 @@ M1.4-D2 already established the limit: the repeat calibration moved a
 purple-gap statistic without touching flatness, because flatness is not a
 parameter of a flat plane.
 
+## Acceptance (M1.4-D2-P)
+
+**Human artistic approval.** The project owner playtested the procedural cloud
+renderer against the E04 horizontal sheets and approved the procedural
+geometry: "I think the procedural clouds look almost perfect. However, there
+needs to be more of them." The appearance was approved at that point; the
+density work that followed changed coverage and cost, not the clouds.
+
+**Human preference ranking on footprint scale: 1.30 > 1.15 > 1.00.** Explicit,
+after seeing all three. I had recommended 1.15 and flagged that 1.30 inflates
+formations toward 390 m; the owner chose 1.30, which settles it.
+
+**Selected production configuration** (`GameConfig.visual.proceduralClouds`):
+population multiplier 2.0x, lower valley-filling layer at 3 formations per
+cell, lower layer elevation offset −200 m, footprint scale 1.30, frustum
+culling enabled, the existing two-tier LOD, the eight existing validated
+archetypes, the existing playtested shading with the five-tone experimental
+palette. Measured: 99.6% downward cloud coverage, largest uncovered region
+0.26%, 99.1–100% at every route location, 2,028 active formations, 686,032
+submitted triangles.
+
+**The lower valley-filling layer** is a second population of larger, flatter
+formations beneath the upper tops, on an independent random stream so it cannot
+align with them. It is what closes the ocean: population alone plateaus at
+59.5% coverage however far it is pushed, because more formations of the same
+size leave the same proportion of gaps, while adding the lower layer took
+coverage from 45.9% to 96.5% and collapsed the largest gap from 28.6% to 1.0%.
+
+**Frustum-culling architecture.** Per-instance conservative bounding-sphere
+rejection, with the radius measured from each archetype's own lobes, scaled per
+instance and expanded 15%. Chosen over spatial batching on measured cost:
+visibility determination runs in 0.0–0.3 ms for up to 3,042 formations, and
+batching by cell would have multiplied the 16 cloud draw calls by the occupied
+cell count. Buffer compaction required no work, because instances were already
+written sequentially with `instanceCount` set to the number written. The active
+spatial population is deliberately distinct from the submitted set: culling
+decides what is drawn, never what exists, so placement stays deterministic and
+nothing despawns when the camera turns. Measured invisible: the rendered frame
+changes 0.000% of sampled pixels when culling is enabled.
+
+**Production module boundaries.** The renderer and its geometry generator live
+in `src/rendering/clouds/` and ship. What remains developer-only, and is still
+stubbed out of production builds: the comparison presets
+(`src/devtools/CloudComparisonPresets.ts`), the research controls in
+`DevPanel`, the debug bridge, and the coverage-visualisation shader pass —
+which is concatenated into the fragment shader only under `DEVTOOLS_ENABLED`,
+so production contains no trace of it rather than shipping it switched off.
+Isolation was preserved for everything still developer-only, not removed
+wholesale.
+
+**Startup initialisation strategy.** The accepted archetype attempt indices are
+cached rather than the archetype geometry. Measured, the 458 ms archetype build
+spent 236 ms in the rejection loop extracting candidates purely to test their
+topology and then discarding the meshes — so more than half the cost was spent
+*discovering* which candidate to use, and that answer is eight integers rather
+than 767 KB of vertex attributes. Caching it halves the build to 198 ms and
+preserves silhouettes, normals, occlusion, shading attributes, both LOD meshes
+and determinism *by construction*, because the geometry is still generated at
+runtime from the same lobes. Guarded by tests that assert the cached index
+yields a clean archetype, that the skipped candidates really are defective, and
+that the fast and slow paths produce identical lobes.
+
+**Retirement of the horizontal sheets.** The E04 sheets no longer participate
+in the normal production path. They are still constructed and still hold their
+production texture, so a developer comparison can restore them and nothing
+about their loading or provenance changes, but they are hidden by default. The
+artwork, its manifest entry and its documentation are untouched.
+
 ## Consequences
 
 - Formations are **opaque, depth-written geometry**, so they occlude one
@@ -161,6 +231,33 @@ parameter of a flat plane.
   before.
 
 ## Open risks
+
+- **Hardware performance acceptance is NOT established, and production
+  integration does not establish it.** The test environment rasterises on the
+  CPU (SwiftShader) and produces frame intervals that cannot be ranked
+  consistently against each other — culling the P1 field cut submitted
+  triangles by 3.5x and measured three times *slower*, which is physically
+  impossible. Those measurements are retained with that limitation stated and
+  are used to predict nothing. What is backend-independent: the selected
+  configuration submits 686,032 triangles against the 758,816 the sparse
+  approved field submitted, visibility costs at most 0.3 ms, buffer upload is
+  unmeasurable, geometry memory is constant at 789 KB, and there are no
+  capacity refusals. Artistic approval, technical completion and automated
+  verification are done; hardware performance acceptance and release readiness
+  are not, and must not be inferred from this ADR's accepted status.
+- **Cloud–road interaction remains unresolved in architecture.** Placement
+  still knows nothing about the roadway. No obstruction has been produced at
+  any density tested — 0.1% cloud over the immediate centreline at all seven
+  route locations, at 2,028 active formations — so it stays an architectural
+  risk rather than an observed defect, and no exclusion corridor has been
+  built. A corridor is explicitly not wanted: the route is supposed to enter
+  and emerge from cloud, and a corridor would carve a visible empty trench
+  along it.
+- **No player-facing graphics preset control exists.** The preset is reachable
+  only through the developer bridge, so every player gets the default. All
+  three presets were verified to hold 99.5% coverage with the sky dome drawn
+  and the sheets retired, but §7's requirement is met partly by correctness and
+  partly by there being nothing a player can press to break it.
 
 - **Topology: resolved, and the earlier description of it was wrong.** The
   defects the extractor produces are **non-manifold edges** — an edge shared by

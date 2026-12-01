@@ -46,7 +46,8 @@
     "report:performance": "node scripts/run.mjs scripts/performance-profile.ts",
     "report:visual": "node scripts/run.mjs scripts/visual-report.ts",
     "report:pivots": "node scripts/run.mjs scripts/pivot-report.ts",
-    "report:character": "node scripts/run.mjs scripts/route-character.ts"
+    "report:character": "node scripts/run.mjs scripts/route-character.ts",
+    "test:production": "playwright test --config playwright.production.config.ts"
   },
   "dependencies": {
     "three": "0.187.0"

@@ -321,8 +321,23 @@ const DENSITY_CONFIGURATIONS = [
   },
   {
     id: 'recommended',
-    label: 'RECOMMENDED 2.0x + lower + footprint',
-    options: { populationMultiplier: 2, lowerFormationsPerCell: 2, footprintScale: 1.15 },
+    label: 'earlier recommendation lower2 -230 foot1.15',
+    options: {
+      populationMultiplier: 2,
+      lowerFormationsPerCell: 2,
+      lowerVerticalOffsetMetres: -230,
+      footprintScale: 1.15,
+    },
+  },
+  {
+    id: 'selected',
+    label: 'SELECTED lower3 at -200 foot1.30',
+    options: {
+      populationMultiplier: 2,
+      lowerFormationsPerCell: 3,
+      lowerVerticalOffsetMetres: -200,
+      footprintScale: 1.3,
+    },
   },
 ] as const;
 
@@ -390,7 +405,7 @@ test.describe('M1.4-D2-O §5-§8 density comparison and coverage', () => {
     expect(rows).toHaveLength(DENSITY_CONFIGURATIONS.length);
   });
 
-  test('the recommended configuration closes the ocean', async ({ page }) => {
+  test('the selected production configuration closes the ocean', async ({ page }) => {
     test.setTimeout(900_000);
     await boot(page);
     await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
@@ -402,7 +417,7 @@ test.describe('M1.4-D2-O §5-§8 density comparison and coverage', () => {
     await frame(page, VIEWS[1].inspect);
     const downward = await measureCoverage(page, false);
     console.log(
-      `RECOMMENDED downward coverage ${(downward.cloud * 100).toFixed(1)}%` +
+      `SELECTED downward coverage ${(downward.cloud * 100).toFixed(1)}%` +
         ` exposed atmosphere ${(downward.atmosphere * 100).toFixed(1)}%` +
         ` largest gap ${(downward.largestGap * 100).toFixed(2)}%` +
         ` by distance ${downward.byDistance.map((v) => (v * 100).toFixed(1)).join(' / ')}`,
@@ -484,7 +499,7 @@ test.describe('M1.4-D2-O §5-§8 density comparison and coverage', () => {
   });
 });
 
-test.describe('M1.4-D2-O §12 evidence for the recommended configuration', () => {
+test.describe('M1.4-D2-O §12 evidence for the selected configuration', () => {
   test('captures all nine views, and motion', async ({ page }) => {
     test.setTimeout(1_800_000);
     const errors = collectConsoleErrors(page);
@@ -499,7 +514,7 @@ test.describe('M1.4-D2-O §12 evidence for the recommended configuration', () =>
     for (const view of VIEWS) {
       await frame(page, view.inspect);
       await page.screenshot({
-        path: `${SCREENSHOT_DIRECTORY}/${index}-m14d2o-recommended-${view.id}.png`,
+        path: `${SCREENSHOT_DIRECTORY}/${index}-m14d2o-selected-${view.id}.png`,
       });
       index += 1;
     }
@@ -522,7 +537,7 @@ test.describe('M1.4-D2-O §12 evidence for the recommended configuration', () =>
       await page.waitForTimeout(1000);
       prints.push(await fingerprint(page));
       await page.screenshot({
-        path: `${SCREENSHOT_DIRECTORY}/${index}-m14d2o-recommended-motion-${step}.png`,
+        path: `${SCREENSHOT_DIRECTORY}/${index}-m14d2o-selected-motion-${step}.png`,
       });
     }
     await page.keyboard.up('Shift');
@@ -594,20 +609,22 @@ test.describe('M1.4-D2-O §10 performance', () => {
         },
       },
       {
-        label: 'recommended with culling',
+        label: 'selected with culling',
         options: {
           populationMultiplier: 2,
-          lowerFormationsPerCell: 2,
-          footprintScale: 1.15,
+          lowerFormationsPerCell: 3,
+          lowerVerticalOffsetMetres: -200,
+          footprintScale: 1.3,
           cullingEnabled: true,
         },
       },
       {
-        label: 'recommended without culling',
+        label: 'selected without culling',
         options: {
           populationMultiplier: 2,
-          lowerFormationsPerCell: 2,
-          footprintScale: 1.15,
+          lowerFormationsPerCell: 3,
+          lowerVerticalOffsetMetres: -200,
+          footprintScale: 1.3,
           cullingEnabled: false,
         },
       },
@@ -746,5 +763,64 @@ test.describe('M1.4-D2-O §11 roadway interaction at the dense configuration', (
     // Same bound as M1.4-D2-R, now at more than three times the population.
     // §11 wants to know whether density changed the earlier finding.
     expect(worst, 'worst cloud over the immediate path').toBeLessThan(0.1);
+  });
+});
+
+test.describe('M1.4-D2-P §7 graphics presets', () => {
+  test('keeps the procedural cloud ocean on low, medium and high', async ({ page }) => {
+    test.setTimeout(900_000);
+    await boot(page);
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    await page.waitForTimeout(1200);
+
+    // §7 forbids a lower preset restoring the purple void, disabling the sky
+    // dome, falling back to the rejected horizontal sheets, or making the
+    // landscape conspicuously sparse.
+    //
+    // Verified here rather than in the production suite because there is no
+    // PLAYER-FACING preset control in the game: the preset is reachable only
+    // through the developer bridge, so a player always gets the default. That
+    // is itself worth stating -- §7's requirement is satisfied by every preset
+    // being correct, and by the fact that nothing a player can press changes
+    // it.
+    const rows: string[] = [];
+    for (const preset of ['low', 'medium', 'high'] as const) {
+      await page.evaluate((name) => window.__snakeWay?.setGraphicsPreset(name), preset);
+      await page.waitForTimeout(1600);
+
+      // The sky dome must be drawn at every preset: it was disabled on `low`
+      // until M1.4-D2-R, which left the purple void in place for anyone on low
+      // settings.
+      expect(
+        await page.evaluate(() => window.__snakeWay?.visuals().skyDomeVisible),
+        `sky dome at ${preset}`,
+      ).toBe(true);
+
+      // The procedural clouds must be the renderer, and the retired sheets
+      // must stay retired.
+      const clouds = await page.evaluate(() => window.__snakeWay?.proceduralClouds());
+      expect(clouds?.enabled, `procedural clouds at ${preset}`).toBe(true);
+      expect(
+        await page.evaluate(() => window.__snakeWay?.cloudSheetsVisible()),
+        `sheets retired at ${preset}`,
+      ).toBe(false);
+
+      await frame(page, VIEWS[1].inspect);
+      const coverage = await measureCoverage(page, false);
+      await frame(page, null);
+      rows.push(
+        `PRESET ${preset.padEnd(7)} coverage ${(coverage.cloud * 100).toFixed(1)}%` +
+          ` largest gap ${(coverage.largestGap * 100).toFixed(2)}%` +
+          ` active ${clouds?.activeFormationCount}` +
+          ` submitted ${clouds?.submittedTriangles}`,
+      );
+      // Not conspicuously sparse at any preset. The P1 field the owner called
+      // sparse measured 28.3% here.
+      expect(coverage.cloud, `coverage at ${preset}`).toBeGreaterThan(0.9);
+    }
+    await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('medium'));
+    for (const row of rows) {
+      console.log(row);
+    }
   });
 });

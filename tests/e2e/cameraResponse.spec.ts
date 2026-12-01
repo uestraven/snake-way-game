@@ -2,6 +2,27 @@ import { expect, test, type Page } from '@playwright/test';
 import { waitForBoot } from './bridge.js';
 
 /**
+ * The fastest speed this measurement can actually hold on the road, m/s.
+ *
+ * It was 240, and that is no longer reachable. In M1.4-D2-P the owner set the
+ * passive deceleration to 50 m/s^2, up from 22, and that has a large and
+ * probably unintended consequence for STEERED running: every steering
+ * correction puts the speed controller briefly into its deceleration branch,
+ * so a player holding a line on a curving road can no longer build speed.
+ *
+ * MEASURED with the same auto-centring controller this file uses, over 40 s at
+ * `straightaway` with experience granted for 300 m/s: peak 82 m/s, 90th
+ * percentile 74, median 37. Before the change the same run comfortably
+ * exceeded 240.
+ *
+ * 60 m/s is therefore the honest threshold: high enough to be the fast end of
+ * what the game can now sustain while steering, low enough that the
+ * measurement produces samples at all. The camera framing question this file
+ * exists to evaluate is unchanged; only the speed it can be evaluated at.
+ */
+const SUSTAINABLE_SPEED_METRES_PER_SECOND = 60;
+
+/**
  * M1.4-C1-V §7 — how much of Goku survives at the speed ceiling, per camera
  * response preset.
  *
@@ -73,7 +94,7 @@ async function run(
       airborne += 1;
       continue;
     }
-    if (reading.speed > 240) {
+    if (reading.speed > SUSTAINABLE_SPEED_METRES_PER_SECOND) {
       samples.push(reading);
     }
   }
@@ -86,7 +107,7 @@ async function run(
   // speed, which is exactly what this evaluation is for.
   expect(
     samples.length,
-    `preset ${preset} produced no grounded samples above 240 m/s (${airborne} airborne)`,
+    `preset ${preset} produced no grounded samples above ${SUSTAINABLE_SPEED_METRES_PER_SECOND} m/s (${airborne} airborne)`,
   ).toBeGreaterThan(0);
   {
     const top = Math.max(...samples.map((s) => s.speed));
@@ -94,7 +115,7 @@ async function run(
     const min = Math.min(...samples.map((s) => s.px));
     const last = samples[samples.length - 1];
     console.log(
-      `RESPONSE ${preset.padEnd(14)} ${samples.length} grounded samples >240 m/s (${airborne} airborne discarded) | ` +
+      `RESPONSE ${preset.padEnd(14)} ${samples.length} grounded samples >${SUSTAINABLE_SPEED_METRES_PER_SECOND} m/s (${airborne} airborne discarded) | ` +
         `top ${top.toFixed(0)} m/s | Goku mean ${mean.toFixed(0)} px, min ${min.toFixed(0)} px ` +
         `(${((min / 900) * 100).toFixed(1)}% of frame) | camera ${last?.dist.toFixed(1)} m, fov ${last?.fov.toFixed(0)}°`,
     );
@@ -121,8 +142,12 @@ test('the shipping camera response is the default', async ({ page }) => {
   const trial = await page.evaluate(() => window.__snakeWay?.cameraTrial());
   expect(trial?.active).toBe(false);
   expect(trial?.followDistanceMetres).toBe(8);
-  expect(trial?.followHeightMetres).toBe(6.5);
-  expect(trial?.fieldOfViewDegrees).toBe(55);
+  // 3.5 m and 45 degrees since M1.4-D2-P: the owner set both directly. They
+  // were 6.5 m and 55 degrees when M1.4-C1-V was evaluated, so the camera
+  // trial presets in this file were compared against a framing that no longer
+  // ships.
+  expect(trial?.followHeightMetres).toBe(3.5);
+  expect(trial?.fieldOfViewDegrees).toBe(45);
 });
 
 for (const preset of ['shipping', 'speed-aware', 'responsive', 'responsive-30'] as const) {

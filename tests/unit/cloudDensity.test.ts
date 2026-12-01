@@ -20,7 +20,7 @@ import {
   lobeBoundingRadius,
   placeFormations,
   type CloudFieldOptions,
-} from '../../src/devtools/clouds/CloudFormationField.js';
+} from '../../src/rendering/clouds/CloudFormationField.js';
 import { createRngFromWords } from '../../src/core/Rng.js';
 
 function rng(seed: number): ReturnType<typeof createRngFromWords> {

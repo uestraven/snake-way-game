@@ -747,12 +747,33 @@ export class DevPanel {
     // Density presets, the §5 comparison set.
     const densityRow = document.createElement('div');
     densityRow.className = 'dev-row';
+    // The owner's selected production configuration, in one click, so a
+    // comparison can always return to it rather than being reassembled from
+    // individual buttons and drifting.
+    const selected = document.createElement('button');
+    selected.textContent = 'Selected config';
+    selected.dataset.testid = 'dev-cloud-selected';
+    selected.addEventListener('click', () => {
+      apply('restore the selected production configuration', {
+        enabled: true,
+        populationMultiplier: 2,
+        lowerFormationsPerCell: 3,
+        lowerVerticalOffsetMetres: -200,
+        footprintScale: 1.3,
+        cullingEnabled: true,
+      });
+    });
+    densityRow.appendChild(selected);
+
     const baseline = document.createElement('button');
     baseline.textContent = 'Restore approved P1';
     baseline.dataset.testid = 'dev-cloud-p1';
     baseline.addEventListener('click', () => {
       this.options.onDeveloperStateChange?.('cloud research: restore approved P1 baseline');
-      void this.options.renderer.restoreP1CloudBaseline();
+      void (async () => {
+        const presets = await import('./CloudComparisonPresets.js');
+        await this.options.renderer.setProceduralClouds(presets.P1_PLAYTEST_SETTINGS);
+      })();
     });
     densityRow.appendChild(baseline);
     for (const multiplier of [1, 1.5, 2, 2.5, 3] as const) {
@@ -807,7 +828,7 @@ export class DevPanel {
       });
       spacingRow.appendChild(button);
     }
-    for (const offset of [-330, -230, -150] as const) {
+    for (const offset of [-330, -230, -200, -150] as const) {
       const button = document.createElement('button');
       button.textContent = `Lower at ${offset} m`;
       button.dataset.testid = `dev-cloud-loweroffset-${Math.abs(offset)}`;

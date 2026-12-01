@@ -14,6 +14,13 @@
  *
  * Tolerances here are derived, not chosen, and each is justified at its
  * assertion. The whole point of this file is that a per-frame bound exists.
+ *
+ * The camera framing changed in M1.4-D2-P: the owner set the field of view to
+ * 45 degrees and the follow height to 3.5 m, from 55 and 6.5. That changes the
+ * SIZE of the un-eased snap this file reproduces, because the look target
+ * swings through a different angle from a lower camera -- measured 8.19
+ * degrees now against 17.03 at the old framing. It does not change the defect
+ * or the fix, and the per-frame bound below is unaffected.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -27,10 +34,16 @@ const FIXED_STEP = 1 / 60;
  * cut, in degrees.
  *
  * Derived rather than taste: the production camera's vertical field of view is
- * 55°, so 3° is about 5% of the frame height in one 16 ms step. A fast pan
+ * 45°, so 3° is about 6.7% of the frame height in one 16 ms step. A fast pan
  * crosses the screen in a few hundred milliseconds, which is roughly this per
- * frame; the 17° step the owner reported is six times it and crosses a third
- * of the screen at once.
+ * frame; the un-eased step is more than twice it and crosses a seventh of the
+ * screen at once.
+ *
+ * (The field of view was 55° when this was first derived, where 3° was about
+ * 5% of frame height. The owner narrowed it to 45° in M1.4-D2-P, which makes
+ * the same angular bound a slightly larger share of the frame -- so the bound
+ * is marginally more permissive in screen terms than when it was set, and is
+ * kept because it is still comfortably below a visible cut.)
  */
 const MAX_PITCH_STEP_DEGREES = 3;
 
@@ -172,6 +185,9 @@ describe('the camera does not snap when the player jumps', () => {
     // The easing interpolates between the previous grounded and airborne
     // expressions; it does not introduce a third behaviour. Settled on the
     // ground, the blend is the configured value; settled in the air, zero.
+    // Smootherstep reaches both endpoints EXACTLY, where the exponential only
+    // approached them -- which is why the airborne assertions above now
+    // measure 0% rather than a few percent.
     const samples = flyArc(camera, { forwardSpeed: 0, launchSpeed: 15 });
     const settledGrounded = samples[29];
     expect(settledGrounded?.grounded).toBe(true);
@@ -183,10 +199,20 @@ describe('the camera does not snap when the player jumps', () => {
     // instant switch restores the snap. If this test ever stops seeing a big
     // step, the easing has stopped doing anything and this file is no longer
     // protecting against the reported bug.
-    const instant: CameraConfig = { ...camera, lookTargetTransitionHalfLifeSeconds: 1e-9 };
+    // The transition is driven by `lookTargetTransitionSeconds` now, not the
+    // exponential half-life: see the derivation in `CameraController.update`.
+    // A duration of effectively zero is an instant switch, which is the
+    // original defect.
+    const instant: CameraConfig = { ...camera, lookTargetTransitionSeconds: 1e-9 };
     const samples = flyArc(instant, { forwardSpeed: 0, launchSpeed: 15 });
     const worst = worstStep(samples);
-    // The in-engine measurement was 17.03°; this synthetic arc is close.
-    expect(worst.degrees).toBeGreaterThan(10);
+    // The bound is expressed as a MULTIPLE of the per-frame limit rather than
+    // an absolute angle, because the absolute angle depends on the camera
+    // framing and the owner changes that: it was 17.03° measured in-engine at
+    // the original 55°/6.5 m framing and is 8.19° in this synthetic arc at the
+    // current 45°/3.5 m framing. What must remain true is that removing the
+    // easing produces a step the per-frame bound would reject outright, by a
+    // wide margin -- twice it, not a fraction over.
+    expect(worst.degrees).toBeGreaterThan(MAX_PITCH_STEP_DEGREES * 2);
   });
 });

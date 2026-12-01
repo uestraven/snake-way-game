@@ -622,8 +622,41 @@ export interface CameraConfig {
    * quick pan rather than a cut.
    */
   readonly lookTargetTransitionHalfLifeSeconds: number;
+  /**
+   * Duration of the grounded/airborne look transition, seconds.
+   *
+   * Replaces the exponential half-life above as the thing that actually drives
+   * the transition: progress moves linearly over this duration and is shaped
+   * by a smootherstep, so there is no large first-frame increment. See the
+   * derivation in `CameraController.update`.
+   */
+  readonly lookTargetTransitionSeconds: number;
   /** Exponential smoothing half-life for camera position, in seconds. */
   readonly positionSmoothingHalfLifeSeconds: number;
+  /**
+   * How much of the smoothing lag to cancel by velocity feed-forward, 0..1.
+   *
+   * Fixes a defect the owner reported as "Goku shrinking at high speeds".
+   * Exponential smoothing toward a MOVING target settles at a steady-state lag
+   * of `speed * halfLife / ln 2`, which at the shipped 0.12 s half-life is
+   * `speed * 0.173 s` of extra distance behind the character. MEASURED, before
+   * the fix, with the camera nominally 8.4 m away:
+   *
+   * |  speed | camera distance | Goku's height vs standing |
+   * | ------ | --------------- | ------------------------- |
+   * |      0 |          8.4 m  |                      100% |
+   * |     30 |         13.2 m  |                       64% |
+   * |    100 |         24.6 m  |                       34% |
+   * |    300 |         57.5 m  |                       15% |
+   *
+   * At 1 the desired position is offset forward by exactly that lag, so the
+   * smoothed camera settles at the true follow distance at any constant speed
+   * and the character keeps a constant apparent size. The smoothing itself is
+   * untouched, so the softness it provides on turns and grade changes remains.
+   *
+   * 0 restores the old behaviour for comparison.
+   */
+  readonly velocityFeedForwardFraction: number;
   readonly nearPlaneMetres: number;
   readonly farPlaneMetres: number;
 
@@ -1000,6 +1033,46 @@ export interface CloudRenderConfig {
   readonly texturePixels: number;
 }
 
+/**
+ * The procedural golden cloud ocean (M1.4-D2-P).
+ *
+ * Production configuration for the cloud renderer that replaced the E04
+ * horizontal sheets. The research knobs that are NOT here -- the
+ * coverage-visualisation pass, the palette switch, the population comparison
+ * multipliers -- are developer-only and live on the renderer's own settings
+ * type, defaulted off.
+ */
+export interface ProceduralCloudConfig {
+  readonly archetypeCount: number;
+  readonly nearResolution: number;
+  readonly farResolution: number;
+  readonly lodDistanceMetres: number;
+  readonly cellSizeMetres: number;
+  readonly cellRadius: number;
+  readonly formationsPerCell: number;
+  readonly minScaleMetres: number;
+  readonly maxScaleMetres: number;
+  readonly verticalSpreadMetres: number;
+  readonly verticalOffsetMetres: number;
+  /** Multiplies the upper-layer population. */
+  readonly populationMultiplier: number;
+  /** Valley-filling lower layer, formations per cell. */
+  readonly lowerFormationsPerCell: number;
+  readonly lowerVerticalOffsetMetres: number;
+  readonly lowerMinScaleMetres: number;
+  readonly lowerMaxScaleMetres: number;
+  /** Multiplies every formation's footprint without changing the count. */
+  readonly footprintScale: number;
+  /** Skip formations whose bounds lie outside the view frustum. */
+  readonly cullingEnabled: boolean;
+  readonly rimStrength: number;
+  readonly occlusionStrength: number;
+  readonly variationStrength: number;
+  readonly bandSoftness: number;
+  readonly atmosphereFadeMetres: number;
+  readonly atmosphereColour: number;
+}
+
 /** Sky rendering (section 8). */
 export interface SkyRenderConfig {
   readonly zenithColour: number;
@@ -1286,6 +1359,8 @@ export interface CharacterSpriteConfig {
 export interface VisualConfig {
   readonly road: RoadMaterialConfig;
   readonly clouds: CloudRenderConfig;
+  /** The procedural golden cloud ocean, production (M1.4-D2-P). */
+  readonly proceduralClouds: ProceduralCloudConfig;
   readonly sky: SkyRenderConfig;
   readonly effects: VisualEffectsConfig;
   readonly characterSprite: CharacterSpriteConfig;
@@ -1450,6 +1525,47 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     scaleDetailColour: WORKING_PALETTE.roadDetailing,
     roughness: 0.95,
   },
+  proceduralClouds: {
+    // THE OWNER-SELECTED PRODUCTION CONFIGURATION (M1.4-D2-P §2).
+    //
+    // Stated by the owner after playtesting: procedural 3D cloud geometry,
+    // population multiplier 2.0x, lower valley-filling layer enabled,
+    // footprint scale 1.30, frustum culling enabled, the existing two-tier
+    // LOD, the existing validated archetypes and the existing playtested
+    // shading -- then lower layer 3 per cell at -200 m.
+    //
+    // The owner's preference ranking on footprint scale was explicit:
+    // 1.30 > 1.15 > 1.00. I recommended 1.15 and flagged that 1.30 inflates
+    // formations toward 390 m; the owner chose 1.30 having seen all three,
+    // which settles it.
+    archetypeCount: 8,
+    nearResolution: 36,
+    farResolution: 16,
+    lodDistanceMetres: 1400,
+    cellSizeMetres: 360,
+    cellRadius: 6,
+    formationsPerCell: 3,
+    minScaleMetres: 70,
+    maxScaleMetres: 300,
+    verticalSpreadMetres: 32,
+    verticalOffsetMetres: -80,
+    populationMultiplier: 2,
+    lowerFormationsPerCell: 3,
+    lowerVerticalOffsetMetres: -200,
+    lowerMinScaleMetres: 140,
+    lowerMaxScaleMetres: 420,
+    footprintScale: 1.3,
+    cullingEnabled: true,
+    rimStrength: 0.4,
+    occlusionStrength: 0.3,
+    variationStrength: 0.1,
+    bandSoftness: 0.07,
+    atmosphereFadeMetres: 2600,
+    // The same value the sky dome mixes toward below the horizon, so a
+    // formation at the limit of visibility and the atmosphere behind it are
+    // the same colour and there is no seam.
+    atmosphereColour: 0xffe4a0,
+  },
   clouds: {
     layerCount: 3,
     layerSpacingMetres: 55,
@@ -1610,7 +1726,18 @@ export const DEFAULT_CONFIG: GameConfig = {
     runSpeedMetresPerSecond: 30,
     backwardSpeedMetresPerSecond: 4,
     accelerationMetresPerSecondSquared: 16,
-    decelerationMetresPerSecondSquared: 22,
+    // 50 m/s^2, set by the project owner.
+    //
+    // AUTHORISED EXCEPTION to the M1.4-D2-P §10 scope freeze, which forbids
+    // changing running physics. The owner instructed this value directly while
+    // that freeze was in force, which overrides it; recorded here so the
+    // deviation is visible rather than inferred from a diff.
+    //
+    // This is PASSIVE coasting deceleration, not the active brake. At 22 the
+    // 300 m/s ceiling took 13.6 s and 2.05 km to coast down -- long enough
+    // that a curve seen at the camera's draw distance arrived before the
+    // character had slowed. At 50 the same coast takes 6.0 s and 900 m.
+    decelerationMetresPerSecondSquared: 50,
     activeBrakeMetresPerSecondSquared: 70,
     steeringRadiansPerSecond: 2.4,
     steeringAuthorityAtRunSpeed: 0.45,
@@ -1658,9 +1785,22 @@ export const DEFAULT_CONFIG: GameConfig = {
     chunkCacheSize: 16,
   },
   camera: {
-    fieldOfViewDegrees: 55,
+    // 45 degrees and 3.5 m, both set by the project owner.
+    //
+    // A lower camera with a narrower field of view: the viewer sits closer to
+    // the roadway and sees less of it to either side, which puts more of the
+    // frame on Snake Way and the cloud ocean beyond it.
+    //
+    // Note for whoever next revisits the character artwork: A02-A07 were drawn
+    // against the 55-degree, 6.5 m framing, and the drawn perspective already
+    // disagreed with the camera by about 20 degrees (recorded in M1.4-C3 as the
+    // strongest reason to settle the camera question). This change moves the
+    // framing again, so that disagreement has changed too -- it is not made
+    // worse or better by this edit in any measured way, but it is no longer the
+    // same disagreement that was measured.
+    fieldOfViewDegrees: 45,
     followDistanceMetres: 8,
-    followHeightMetres: 6.5,
+    followHeightMetres: 3.5,
     lookAheadMetres: 30,
     lookAheadBlend: 0.3,
     lookTargetHeightMetres: 1.2,
@@ -1668,7 +1808,9 @@ export const DEFAULT_CONFIG: GameConfig = {
     lookTargetMinRiseMetres: -4,
     airborneLookTargetHeightMetres: 1,
     lookTargetTransitionHalfLifeSeconds: 0.08,
+    lookTargetTransitionSeconds: 0.3,
     positionSmoothingHalfLifeSeconds: 0.12,
+    velocityFeedForwardFraction: 1,
     nearPlaneMetres: 0.2,
     farPlaneMetres: 4000,
     // Off by default, so the M0 camera is unchanged on the main route.
@@ -1748,6 +1890,7 @@ export function cloneConfig(config: GameConfig): GameConfig {
       ...config.visual,
       road: { ...config.visual.road },
       clouds: { ...config.visual.clouds },
+      proceduralClouds: { ...config.visual.proceduralClouds },
       sky: { ...config.visual.sky },
       effects: { ...config.visual.effects },
       characterSprite: { ...config.visual.characterSprite },

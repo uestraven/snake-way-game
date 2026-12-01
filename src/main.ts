@@ -1497,7 +1497,13 @@ function boot(): void {
         };
       },
       restoreP1Baseline: async () => {
-        await renderer.restoreP1CloudBaseline();
+        // The presets live in a developer-only module and are imported HERE,
+        // inside the developer bridge, rather than from the renderer. The
+        // renderer is production code now, and a property access on the
+        // presets module from inside it kept the preset's name in the
+        // production bundle -- which the production check caught.
+        const presets = await import('./devtools/CloudComparisonPresets.js');
+        await renderer.setProceduralClouds(presets.P1_PLAYTEST_SETTINGS);
       },
       setCloudSheetsVisible: (visible) => {
         renderer.setCloudSheetsVisible(visible);
