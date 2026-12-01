@@ -1,0 +1,69 @@
+SNAKE WAY — ROUTE CHARACTER AND ROUNDED-BODY CLEARANCE
+========================================================================
+
+world seed            snake-way-0006
+formation cells       12, chosen for fold potential
+road audited          240 km
+coverage              0.0240% of the route
+stride                40 m, 6,000 samples
+adjacency exclusion   station gap < 400 m
+road width            11 m
+
+A SAMPLED AUDIT. It cannot prove the route is clear, and does not claim
+to. What it can do is find overlaps that DO exist and measure them.
+
+------------------------------------------------------------------------
+PLAN OVERLAPS — footprints that touch seen from above
+------------------------------------------------------------------------
+
+  non-adjacent pairs overlapping in plan   29
+  normalised                               120.83 per 1,000 km of audited road
+
+  vertical separation of those pairs, metres
+    minimum        21.34
+    5th percentile 21.36
+    median         26.00
+    95th           51.16
+    maximum        66.44
+
+------------------------------------------------------------------------
+BODY INTERSECTIONS, BY PROFILE
+------------------------------------------------------------------------
+
+  A plan-overlapping pair intersects if the upper section's visual body
+  reaches the road below it -- vertical separation < body depth.
+
+  profile                      depth  intersecting    per 1,000 km
+  rectangular (previous)        1.20             00.00 per 1,000 km of audited road
+  shallow 25%                   2.75             00.00 per 1,000 km of audited road
+  rounded 50%                   5.50             00.00 per 1,000 km of audited road
+  deep 85%                      9.35             00.00 per 1,000 km of audited road
+
+  tightest overlaps found, for inspection
+       station A   station B    horiz     vert
+        12283520    12284680    10.39    21.34
+        12284920    12286080    10.65    21.36
+        12283600    12284760     7.50    21.41
+        12284840    12286000     7.28    21.45
+        12286200    12287360     4.24    21.48
+        12286160    12287320     4.61    21.48
+        12283560    12284720     2.07    21.51
+        12284880    12286040     2.18    21.53
+
+------------------------------------------------------------------------
+DIRECTIONAL REVERSALS — how often the road turns back on itself
+------------------------------------------------------------------------
+
+  Measured within the audited cells only, which are the FOLD-PRONE
+  formations -- so these rates are an upper bound on the route at large,
+  not an average over it. The angle is between the road direction over
+  the preceding 400 m and the following 400 m.
+
+  windows measured    5,880
+  median turn         0.00 degrees over 800 m
+  95th percentile     116.62
+  99th percentile     167.46
+  maximum             176.07
+  reversals (>120)    155  (645.83 per 1,000 km of audited road)
+  hairpins   (>150)   108  (450.00 per 1,000 km of audited road)
+

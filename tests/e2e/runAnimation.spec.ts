@@ -43,11 +43,13 @@ test.describe('M1.4-C2 the six-frame atlas in the engine', () => {
     const errors = collectConsoleErrors(page);
     await bootWithArtwork(page);
     const state = await visuals(page);
-    // A02 plus A03.
-    expect(state.characterAtlasCount).toBe(2);
+    // SIX character atlases and nine integrated assets as of M1.4-D1. This
+    // spec was written when A02 and A03 were the only two and was missed when
+    // the later counts were updated elsewhere.
+    expect(state.characterAtlasCount).toBe(6);
     expect(state.hasCharacterArtwork).toBe(true);
-    expect(state.assetStatus).toContain('2 integrated');
-    expect(state.assetStatus).toContain('0 approved');
+    expect(state.assetStatus).toContain('9 integrated');
+    expect(state.assetStatus).toContain('6 approved');
     expect(state.assetFailures).toBe(0);
     expect(errors).toEqual([]);
   });
@@ -313,9 +315,9 @@ test.describe('M1.4-C2 the animation cannot touch the game (§13)', () => {
     );
     const restored = await snapshot(page);
     const animation = await page.evaluate(() => window.__snakeWay?.animation());
-    // The journey survived, and so did both atlases.
+    // The journey survived, and so did every atlas.
     expect(restored.stationMetres).toBeGreaterThan(before.stationMetres - 60);
-    expect(animation?.atlasCount).toBe(2);
+    expect(animation?.atlasCount).toBe(6);
 
     // Clicking Continue RESUMES play -- the simulation is paused behind the
     // main menu and unpaused when the menu is dismissed. An earlier version of

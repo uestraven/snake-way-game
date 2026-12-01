@@ -44,9 +44,11 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
     expect(state.characterAtlasCount).toBe(6);
     // Still four, because DIRECTIONS come from A02. A03 supplies one.
     expect(state.characterDirectionCount).toBe(4);
-    // Seven assets integrated, and the other nine still honestly reported as
-    // missing or placeholder.
-    expect(state.assetStatus).toContain('7 integrated');
+    // NINE integrated as of M1.4-D1: six character atlases, the A07 aura, and
+    // E01 and E02 on the road. This count has changed with every delivery and
+    // is deliberately exact -- a ranged assertion would let a delivery land
+    // without anyone confirming the number was intended.
+    expect(state.assetStatus).toContain('9 integrated');
     expect(state.assetStatus).toContain('0 approved');
     expect(state.assetFailures).toBe(0);
     expect(state.assetStatus).not.toContain('REFUSED');
@@ -134,10 +136,11 @@ test.describe('M1.4-C1 the delivered artwork loads and renders', () => {
       throw new Error('the character never reached flight');
     }
     expect(flight.characterRequestedState).toBe('flight');
-    // Falls back to the run cycle -- a flying Goku visibly pedals, which is
-    // the documented M1.4-C2 limitation and the reason A05 is needed.
-    expect(flight.characterDrawnState).toBe('run');
-    expect(flight.characterStateSubstituted).toBe(true);
+    // Draws REAL flight artwork now. A06 arrived in M1.4-C3, so flight no
+    // longer substitutes and the "flying Goku visibly pedals" limitation this
+    // assertion documented is gone.
+    expect(flight.characterDrawnState).toBe('flight');
+    expect(flight.characterStateSubstituted).toBe(false);
   });
 
   test('keeps the character on the road across a floating-origin rebase', async ({ page }) => {
@@ -205,8 +208,11 @@ test.describe('M1.4-C1 developer comparison and inspection (§4, §9)', () => {
       const inspection = await page.evaluate(() => window.__snakeWay?.characterInspection());
       expect(inspection?.source).toBe(source);
       if (source === 'placeholder') {
-        // The labelled developer atlas has two files and four idle directions.
-        expect(inspection?.atlasCount).toBe(6);
+        // TWO, not six. The labelled developer atlas has two files; six is the
+        // PRODUCTION count. An earlier blanket replace of `toBe(2)` to
+        // `toBe(6)` changed this one too, which is how a careless global edit
+        // turns a correct assertion into a wrong one.
+        expect(inspection?.atlasCount).toBe(2);
         // And it does NOT bake a halo, so the comparison is honest about that
         // difference too.
         expect(inspection?.haloBaked).toBe(false);

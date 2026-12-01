@@ -370,15 +370,16 @@ test.describe('M1.4-A character pipeline', () => {
     // fetch also satisfies — its error message contains the word "manifest".
     expect(state.assetStatus).toContain('16 declared');
     expect(state.assetStatus).toContain('5 missing');
-    expect(state.assetStatus).toContain('4 placeholder');
-    expect(state.assetStatus).toContain('7 integrated');
+    expect(state.assetStatus).toContain('2 placeholder');
+    expect(state.assetStatus).toContain('9 integrated');
     // SIX are approved now (A03-A07 plus the aura), which M1.4-C3 §1 records
     // as the owner's explicit decision. A02 is deliberately NOT among them:
     // §1 listed A03 onward and approval is the owner's alone to give.
     expect(state.assetStatus).toContain('6 approved');
     expect(state.assetStatus).not.toContain('REFUSED');
-    // Zero GENUINE failures: five assets do not exist and four are technical
-    // placeholders, and none of those is a failure. This assertion caught the
+    // Zero GENUINE failures: five assets do not exist and two are technical
+    // placeholders -- E01 and E02 left that state in M1.4-D1, leaving the
+    // underside and the cloud sheet. None of those is a failure. This assertion caught the
     // reverse -- a healthy build reporting ten refusals.
     expect(state.assetFailures).toBe(0);
     // And every delivered atlas is installed rather than merely counted.

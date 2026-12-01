@@ -54,9 +54,10 @@ test.describe('M1.4-C3 the airborne atlases in the engine', () => {
     // resolved as a body -- hence a separate flag rather than a seventh here.
     expect(state.characterAtlasCount).toBe(6);
     expect(animation?.auraInstalled).toBe(true);
-    // Seven of sixteen integrated, once A05's production sprite arrived.
+    // NINE of sixteen integrated: six character atlases, the aura, and E01
+    // and E02 once M1.4-D1 installed the road artwork.
     expect(state.assetStatus).toContain('16 declared');
-    expect(state.assetStatus).toContain('7 integrated');
+    expect(state.assetStatus).toContain('9 integrated');
     expect(state.assetStatus).toContain('6 approved');
     expect(state.assetFailures).toBe(0);
     expect(state.assetStatus).not.toContain('REFUSED');
