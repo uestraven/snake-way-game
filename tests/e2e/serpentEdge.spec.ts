@@ -22,7 +22,7 @@
  * Screenshots land in docs/evidence/screenshots/ with the M1.5 3xx prefix.
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { waitForBoot } from './bridge.js';
 
 const SHOTS = 'docs/evidence/screenshots';
@@ -50,6 +50,29 @@ interface DeflectionState {
     readonly reason: string;
     readonly ticksAgo: number;
   } | null;
+}
+
+/**
+ * Waits for the chunk meshes to come back after an edge-config change.
+ *
+ * `setSerpentEdge` invalidates every chunk visual, because the teeth and the
+ * lip are baked into the chunk geometry. The meshes are then rebuilt over the
+ * following frames, and under software rendering a frame is ~600 ms -- so a
+ * fixed two-second sleep can land in the middle of the rebuild with ZERO
+ * chunks present.
+ *
+ * That is not a hypothetical: it is what made the lip cost measurement report
+ * 0 lip triangles with the lip switched on. Waiting on the actual chunk count
+ * rather than on the clock is the fix, and `expectedChunks` guards the other
+ * half of it -- a partial rebuild reports a real but incomplete figure, which
+ * would be worse than zero because it looks plausible.
+ */
+async function waitForChunks(page: Page, expectedChunks: number): Promise<void> {
+  await page.waitForFunction(
+    (expected) => (window.__snakeWay?.renderer.edgeSpikeStats.chunkCount ?? 0) >= expected,
+    expectedChunks,
+    { timeout: 120_000 },
+  );
 }
 
 /**
@@ -196,14 +219,104 @@ test.describe('M1.5 §16 visual evidence', () => {
       }),
     );
 
-    // §16.4: the graphics presets. The LOD rule omits spikes on distant
-    // chunks, so the presets are where that becomes visible.
+    // §16.4: the graphics presets. CORRECTED: `detailStrideLimit` was 2
+    // against low's mesh stride of 3, so the low preset showed no teeth at
+    // all -- screenshot 323-m15-preset-low in the previous pass is the
+    // evidence of that. 3 admits every preset, and the assertion below is
+    // what stops it regressing silently.
     await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
     for (const preset of ['low', 'medium', 'high'] as const) {
       await page.evaluate((name) => window.__snakeWay?.setGraphicsPreset(name), preset);
-      await shoot(`323-m15-preset-${preset}`);
+      await waitForChunks(page, 1);
+      const stats = await page.evaluate(() => window.__snakeWay?.renderer.edgeSpikeStats);
+      expect(stats?.spikeCount ?? 0, `${preset} teeth`).toBeGreaterThan(0);
+      expect(stats?.lipTriangleCount ?? 0, `${preset} lip`).toBeGreaterThan(0);
+      console.log(
+        `  §16.4 ${preset.padEnd(7)} ${stats?.spikeCount ?? 0} spikes,` +
+          ` lip ${stats?.lipTriangleCount ?? 0} triangles across` +
+          ` ${stats?.lipChunks ?? 0}/${stats?.chunkCount ?? 0} chunks`,
+      );
+      await shoot(`326-m15-corrected-preset-${preset}`);
     }
     await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('high'));
+
+    // §16.6: the continuous supporting lip.
+    //
+    // THE CAMERA POSE IS THE WHOLE DIFFICULTY HERE. The first version of this
+    // shot the lip from across the road, where the far rim is ~25 m away and
+    // 8 cm is subpixel -- the lip-off and lip-on frames came out
+    // pixel-identical, which is not evidence of anything. So the character is
+    // stood ON the rim and the camera brought in close, from two angles.
+    //
+    // Every frame also logs the live tooth and lip counts and asserts they
+    // match its own filename. That caught a second defect immediately: a
+    // `detailStrideLimit: 0` set for the 'lip only' frame was leaking into
+    // the following frames, so images labelled teeth-plus-lip were lip-only.
+    const placeAtEdge = (): void => {
+      const bridge = window.__snakeWay;
+      if (bridge === undefined) {
+        return;
+      }
+      const player = bridge.simulation.state.player;
+      const hw = bridge.simulation.world
+        .routeOf(player.sectionIndex)
+        .halfWidthAtStation(player.stationMetres);
+      player.lateralMetres = hw - 0.8;
+      player.speedMetresPerSecond = 0;
+      player.headingOffsetRadians = 0;
+    };
+
+    await page.evaluate(() => window.__snakeWay?.goToLocation('straightaway'));
+    const liveChunks = await page.evaluate(
+      () => window.__snakeWay?.renderer.edgeSpikeStats.chunkCount ?? 0,
+    );
+    expect(liveChunks).toBeGreaterThan(0);
+
+    for (const [poseName, pose] of [
+      ['rim', { relativeDegrees: 90, distanceMetres: 3.2, heightMetres: 1.9 }],
+      ['raking', { relativeDegrees: 18, distanceMetres: 6, heightMetres: 1.1 }],
+    ] as const) {
+      await page.evaluate((p) => window.__snakeWay?.inspectCharacter(p), pose);
+      for (const [label, options] of [
+        ['off', { enabled: true, lipEnabled: false, detailStrideLimit: 3 }],
+        ['008', { enabled: true, lipEnabled: true, lipHeightMetres: 0.08, detailStrideLimit: 3 }],
+        ['020', { enabled: true, lipEnabled: true, lipHeightMetres: 0.2, detailStrideLimit: 3 }],
+        ['only', { enabled: true, lipEnabled: true, lipHeightMetres: 0.08, detailStrideLimit: 0 }],
+      ] as const) {
+        await page.evaluate((o) => window.__snakeWay?.setSerpentEdge(o), options);
+        await waitForChunks(page, liveChunks);
+        const stats = await page.evaluate(() => window.__snakeWay?.renderer.edgeSpikeStats);
+        console.log(
+          `  §16.6 ${poseName}/${label}: ${stats?.spikeCount ?? 0} teeth,` +
+            ` ${stats?.lipTriangleCount ?? 0} lip triangles`,
+        );
+        if (label === 'only') {
+          expect(stats?.spikeCount ?? -1, `${poseName}/${label} teeth`).toBe(0);
+          expect(stats?.lipTriangleCount ?? 0, `${poseName}/${label} lip`).toBeGreaterThan(0);
+        } else {
+          expect(stats?.spikeCount ?? 0, `${poseName}/${label} teeth`).toBeGreaterThan(0);
+          if (label === 'off') {
+            expect(stats?.lipTriangleCount ?? -1, `${poseName}/${label} lip`).toBe(0);
+          } else {
+            expect(stats?.lipTriangleCount ?? 0, `${poseName}/${label} lip`).toBeGreaterThan(0);
+          }
+        }
+        await page.evaluate(placeAtEdge);
+        await shoot(`332-m15-lip-${poseName}-${label}`);
+      }
+    }
+    await page.evaluate(() =>
+      window.__snakeWay?.setSerpentEdge({
+        enabled: true,
+        lipEnabled: true,
+        lipHeightMetres: 0.08,
+        detailStrideLimit: 3,
+      }),
+    );
+
+    // And a running view of the finished edge, both elements on.
+    await page.evaluate(() => window.__snakeWay?.inspectCharacter(null));
+    await shoot('331-m15-corrected-gameplay');
 
     // §16.5: spikes off, as the control. Without this the other fourteen
     // images prove the road has a grey rim, not that the spikes drew it.
@@ -396,6 +509,7 @@ test.describe('M1.5 §18 cost', () => {
       readonly meanFrameMs: number;
     }> => {
       await page.evaluate((enabled) => window.__snakeWay?.setSerpentEdge({ enabled }), spikes);
+      await waitForChunks(page, 1);
       // The chunks rebuild on this change, so the window has to start after
       // the rebuild or it measures the rebuild instead of the frame.
       await page.waitForTimeout(2_000);
@@ -463,7 +577,7 @@ test.describe('M1.5 §18 cost', () => {
     expect(with_.detailedChunks).toBeLessThanOrEqual(with_.chunkCount);
 
     console.log(
-      '\nM1.5 §18 EDGE COST\n' +
+      '\nM1.5 §18 EDGE COST (teeth only; the lip is measured separately)\n' +
         `spikes off: ${without.roadTriangles} scene triangles,` +
         ` mean frame ${without.meanFrameMs.toFixed(2)} ms\n` +
         `spikes on:  ${with_.roadTriangles} scene triangles,` +
@@ -484,7 +598,7 @@ test.describe('M1.5 §18 cost', () => {
     for (const preset of ['low', 'medium', 'high'] as const) {
       await page.evaluate((name) => window.__snakeWay?.setGraphicsPreset(name), preset);
       await page.evaluate(() => window.__snakeWay?.setSerpentEdge({ enabled: true }));
-      await page.waitForTimeout(2_000);
+      await waitForChunks(page, 1);
       const stats = await page.evaluate(() => window.__snakeWay?.renderer.edgeSpikeStats);
       byPreset.push(
         `${preset.padEnd(7)} ${String(stats?.spikeCount ?? 0).padStart(5)} spikes,` +
@@ -494,5 +608,51 @@ test.describe('M1.5 §18 cost', () => {
     }
     await page.evaluate(() => window.__snakeWay?.setGraphicsPreset('high'));
     console.log('\nM1.5 §18 EDGE COST BY PRESET\n' + byPreset.join('\n') + '\n');
+
+    // §18.3: the lip's own incremental cost, measured the same way -- a pair
+    // taken seconds apart at the same station, with the teeth left on so the
+    // only variable is the lip.
+    const lipCost: string[] = [];
+    // How many chunks the renderer keeps live, read before anything is
+    // invalidated, so the wait below knows what a complete rebuild looks like.
+    const liveChunks = await page.evaluate(
+      () => window.__snakeWay?.renderer.edgeSpikeStats.chunkCount ?? 0,
+    );
+    expect(liveChunks).toBeGreaterThan(0);
+    for (const lipEnabled of [false, true] as const) {
+      await page.evaluate(
+        (enabled) => window.__snakeWay?.setSerpentEdge({ enabled: true, lipEnabled: enabled }),
+        lipEnabled,
+      );
+      await waitForChunks(page, liveChunks);
+      const measured = await page.evaluate(() => ({
+        edge: window.__snakeWay?.renderer.edgeSpikeStats,
+        scene: window.__snakeWay?.visuals().triangles ?? 0,
+        draws: window.__snakeWay?.visuals().drawCalls ?? 0,
+      }));
+      lipCost.push(
+        `lip ${lipEnabled ? 'on ' : 'off'}: ${measured.scene} scene triangles,` +
+          ` ${measured.draws} draw calls,` +
+          ` lip ${measured.edge?.lipTriangleCount ?? 0} triangles` +
+          ` / ${measured.edge?.lipSegments ?? 0} segments` +
+          ` across ${measured.edge?.lipChunks ?? 0}/${measured.edge?.chunkCount ?? 0} chunks`,
+      );
+      // Asserted in both branches: without it, a reading taken from zero
+      // chunks satisfies the lip-off case and tells you nothing.
+      expect(measured.edge?.chunkCount ?? 0, 'chunks rebuilt').toBeGreaterThan(0);
+      if (lipEnabled) {
+        expect(measured.edge?.lipTriangleCount ?? 0).toBeGreaterThan(0);
+        // Every live chunk carries lip, including the ones too coarse for
+        // teeth. That is the point of it.
+        expect(measured.edge?.lipChunks).toBe(measured.edge?.chunkCount);
+      } else {
+        expect(measured.edge?.lipTriangleCount ?? 0).toBe(0);
+        expect(measured.edge?.lipChunks ?? 0).toBe(0);
+      }
+    }
+    console.log('\nM1.5 §18 SUPPORTING LIP COST\n' + lipCost.join('\n') + '\n');
+    await page.evaluate(() =>
+      window.__snakeWay?.setSerpentEdge({ enabled: true, lipEnabled: true }),
+    );
   });
 });

@@ -425,6 +425,10 @@ export interface SnakeWayDebugBridge {
     readonly spikeBaseLengthMetres?: number;
     readonly spikeBaseWidthMetres?: number;
     readonly baseEmbedMetres?: number;
+    readonly lipEnabled?: boolean;
+    readonly lipHeightMetres?: number;
+    readonly lipWidthMetres?: number;
+    readonly lipShade?: number;
     readonly spikeTipShade?: number;
     readonly spikeBaseShade?: number;
     readonly detailStrideLimit?: number;
@@ -436,6 +440,9 @@ export interface SnakeWayDebugBridge {
     readonly spikeBaseLengthMetres: number;
     readonly spikeBaseWidthMetres: number;
     readonly baseEmbedMetres: number;
+    readonly lipEnabled: boolean;
+    readonly lipHeightMetres: number;
+    readonly lipWidthMetres: number;
   };
   /**
    * M1.5 §13: Glancing Edge Deflection — the GAMEPLAY half of the serpent edge.

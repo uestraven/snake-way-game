@@ -986,6 +986,63 @@ export class DevPanel {
     }
     wrapper.appendChild(visualRow);
 
+    // ---- the continuous supporting lip (corrections §3) --------------------
+    //
+    // Its own row, and its own toggle independent of the teeth, because the
+    // comparison the owner asked for is specifically "with and without the
+    // lip" -- which means the teeth have to stay put while it changes.
+    const lipRow = document.createElement('div');
+    lipRow.className = 'dev-row';
+
+    const lip = document.createElement('button');
+    lip.dataset.testid = 'dev-edge-lip';
+    const syncLip = (): void => {
+      const edge = this.options.getConfig().visual.serpentEdge;
+      lip.textContent = `Lip: ${edge.lipEnabled ? 'ON' : 'off'}`;
+    };
+    lip.addEventListener('click', () => {
+      const edge = this.options.getConfig().visual.serpentEdge;
+      setEdge('toggle the supporting lip', { lipEnabled: !edge.lipEnabled });
+      syncLip();
+    });
+    syncLip();
+    this.labelSyncs.push(syncLip);
+    lipRow.appendChild(lip);
+
+    for (const height of [0.04, 0.08, 0.12, 0.2] as const) {
+      const button = document.createElement('button');
+      button.textContent = `${height} m`;
+      button.dataset.testid = `dev-edge-lip-${String(height).replace('.', '-')}`;
+      button.addEventListener('click', () => {
+        setEdge(`lip height ${height} m`, { lipEnabled: true, lipHeightMetres: height });
+        syncLip();
+      });
+      lipRow.appendChild(button);
+    }
+    // Teeth off, lip on: what the edge looks like carried by the lip alone,
+    // which is what a distant chunk shows.
+    const lipOnly = document.createElement('button');
+    lipOnly.textContent = 'Lip only';
+    lipOnly.dataset.testid = 'dev-edge-lip-only';
+    lipOnly.addEventListener('click', () => {
+      setEdge('lip only, no teeth', { enabled: true, lipEnabled: true, detailStrideLimit: 0 });
+      syncSpikes();
+      syncLip();
+    });
+    lipRow.appendChild(lipOnly);
+
+    const bothOn = document.createElement('button');
+    bothOn.textContent = 'Restore';
+    bothOn.dataset.testid = 'dev-edge-restore';
+    bothOn.addEventListener('click', () => {
+      const base = this.options.baseConfig.visual.serpentEdge;
+      setEdge('restore the production edge', { ...base });
+      syncSpikes();
+      syncLip();
+    });
+    lipRow.appendChild(bothOn);
+    wrapper.appendChild(lipRow);
+
     // ---- gameplay: the deflection rule (§7-§12) ----------------------------
     const gameplayRow = document.createElement('div');
     gameplayRow.className = 'dev-row';
@@ -1070,6 +1127,10 @@ export class DevPanel {
         ` ${edge.spikeSpacingMetres.toFixed(2)} m spacing`,
       `geometry    ${geometry.spikeCount} spikes, ${geometry.triangleCount} triangles across` +
         ` ${geometry.detailedChunks}/${geometry.chunkCount} detailed chunks`,
+      `lip         ${edge.lipEnabled ? 'on' : 'OFF'}  ${edge.lipHeightMetres.toFixed(3)} m tall,` +
+        ` ${edge.lipWidthMetres.toFixed(2)} m ramp,` +
+        ` ${geometry.lipSegments} segments, ${geometry.lipTriangleCount} triangles` +
+        ` across ${geometry.lipChunks}/${geometry.chunkCount} chunks`,
       `deflection  ${deflection.enabled ? 'on' : 'OFF'}  below` +
         ` ${deflection.impactAngleThresholdDegrees.toFixed(1)}° to the tangent,` +
         ` budget ${deflection.maxConsecutiveDeflections}`,

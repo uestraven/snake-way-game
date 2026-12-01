@@ -307,12 +307,19 @@ declare global {
         spikeBaseLengthMetres: number;
         spikeBaseWidthMetres: number;
         baseEmbedMetres: number;
+        lipEnabled: boolean;
+        lipHeightMetres: number;
+        lipWidthMetres: number;
       };
       setSerpentEdge: (options: {
         enabled?: boolean;
         spikeHeightMetres?: number;
         spikeSpacingMetres?: number;
         spikeBaseLengthMetres?: number;
+        lipEnabled?: boolean;
+        lipHeightMetres?: number;
+        lipWidthMetres?: number;
+        detailStrideLimit?: number;
       }) => void;
       /** M1.5 §13: Glancing Edge Deflection, with the last measured impact. */
       edgeDeflection: () => {
@@ -374,6 +381,10 @@ declare global {
           vertexCount: number;
           detailedChunks: number;
           chunkCount: number;
+          lipSegments: number;
+          lipTriangleCount: number;
+          lipVertexCount: number;
+          lipChunks: number;
         };
       };
       /** The live config, for asserting that visuals cannot change physics. */

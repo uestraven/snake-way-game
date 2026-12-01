@@ -862,11 +862,20 @@ export class Renderer {
     readonly vertexCount: number;
     readonly detailedChunks: number;
     readonly chunkCount: number;
+    readonly lipSegments: number;
+    readonly lipTriangleCount: number;
+    readonly lipVertexCount: number;
+    /** Chunks carrying continuous lip. Equals chunkCount when the lip is on. */
+    readonly lipChunks: number;
   } {
     let spikeCount = 0;
     let triangleCount = 0;
     let vertexCount = 0;
     let detailedChunks = 0;
+    let lipSegments = 0;
+    let lipTriangleCount = 0;
+    let lipVertexCount = 0;
+    let lipChunks = 0;
     for (const visual of this.chunkVisuals.values()) {
       const stats = visual.road.geometry.userData['edgeSpikes'] as EdgeSpikeStats | undefined;
       if (stats === undefined) {
@@ -878,6 +887,12 @@ export class Renderer {
       if (stats.detailed) {
         detailedChunks += 1;
       }
+      lipSegments += stats.lipSegments;
+      lipTriangleCount += stats.lipTriangleCount;
+      lipVertexCount += stats.lipVertexCount;
+      if (stats.lipTriangleCount > 0) {
+        lipChunks += 1;
+      }
     }
     return {
       spikeCount,
@@ -885,6 +900,10 @@ export class Renderer {
       vertexCount,
       detailedChunks,
       chunkCount: this.chunkVisuals.size,
+      lipSegments,
+      lipTriangleCount,
+      lipVertexCount,
+      lipChunks,
     };
   }
 

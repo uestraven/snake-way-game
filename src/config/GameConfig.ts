@@ -1194,12 +1194,48 @@ export interface SerpentEdgeConfig {
    * surface tessellation and the spike base disagree by a fraction of a
    * millimetre.
    *
-   * A true continuous lip -- separate geometry running the length of the edge
-   * -- is NOT implemented. It would be the right way to carry the silhouette
-   * at distances where individual spikes are subpixel, and is recorded as
-   * outstanding rather than quietly dropped.
+   * The continuous lip the same section asks for is now implemented
+   * separately, as `lipEnabled` below. The two are complementary: the embed
+   * seats each tooth in the surface, the lip carries the silhouette along the
+   * whole edge between them.
    */
   readonly baseEmbedMetres: number;
+  /**
+   * The continuous supporting lip beneath the teeth (M1.5-corrections §3).
+   *
+   * A low wedge running the full length of both edges: a gentle inboard ramp
+   * rising to a vertical outer face at the roadway boundary. Deliberately NOT
+   * a guardrail -- there is no post, no top rail and no inward overhang, and
+   * at 8 cm it is well below the point where it could read as a barrier.
+   *
+   * It does three things the teeth alone could not. It fills the valleys
+   * between adjacent teeth so the rim reads as one piece of serpent rather
+   * than a row of separate objects. It carries the edge silhouette at
+   * distances where an individual tooth is subpixel. And it gives the teeth
+   * something to stand on, which is what stops the join opening on a steep
+   * grade.
+   *
+   * IT IS NOT A COLLIDER. Glancing Edge Deflection remains the sole edge
+   * response (§9); the gameplay boundary is still `|lateral| > halfWidth` and
+   * no geometry here is consulted by `src/player/`.
+   */
+  readonly lipEnabled: boolean;
+  /** Height of the lip's outer face above the roadway surface, metres. */
+  readonly lipHeightMetres: number;
+  /**
+   * How far inboard the lip's ramp begins, metres.
+   *
+   * Matched to `spikeBaseWidthMetres` so each tooth's footprint sits exactly
+   * on the lip rather than straddling its inner edge. The ramp is therefore
+   * 8 cm of rise over 25 cm of run -- about 18 degrees, a chamfer rather than
+   * a step.
+   *
+   * The navigable width is unchanged regardless: the gameplay boundary is not
+   * geometric.
+   */
+  readonly lipWidthMetres: number;
+  /** Achromatic shade for the lip, modulating E02 exactly as the teeth do. */
+  readonly lipShade: number;
   /**
    * Achromatic shade applied to the spike faces.
    *
@@ -1212,10 +1248,17 @@ export interface SerpentEdgeConfig {
   readonly spikeBaseShade: number;
   /**
    * Beyond this sample stride a chunk is treated as distant and emits no
-   * spikes, only the lip.
+   * individual teeth -- only the continuous lip.
    *
    * The road mesh already coarsens distant chunks by raising the stride, so
    * this reuses that decision rather than inventing a second distance metric.
+   *
+   * RAISED FROM 2 TO 3 in the correction pass. At 2 it excluded the LOW
+   * graphics preset entirely, because low's `nearMeshSampleStride` is 3 -- so
+   * a low-preset player saw no serpent teeth anywhere on Snake Way. That was
+   * never an intended visual result: the teeth are part of the road's
+   * recognisable appearance and they are the visual explanation for why a
+   * shallow scrape is survivable. 3 admits every preset.
    */
   readonly detailStrideLimit: number;
 }
@@ -1693,10 +1736,22 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     spikeSpacingMetres: 0.9,
     spikeBaseLengthMetres: 1,
     spikeBaseWidthMetres: 0.25,
+    // The continuous supporting lip. 0.08 m is the owner's stated initial
+    // experimental height; the width is matched to the tooth base so the two
+    // line up rather than one straddling the other.
+    lipEnabled: true,
+    lipHeightMetres: 0.08,
+    lipWidthMetres: 0.25,
+    // Between the tooth base and tip shades, so the lip reads as the same
+    // material the teeth grow out of rather than as a separate strip. Blue-grey
+    // comes from E02 itself, which these modulate -- the texture stays the sole
+    // colour authority (M1.4-D1 D-30), so the lip is automatically consistent
+    // with the teeth and with the flank beside it.
+    lipShade: 0.9,
     baseEmbedMetres: 0.02,
     spikeTipShade: 1.05,
     spikeBaseShade: 0.82,
-    detailStrideLimit: 2,
+    detailStrideLimit: 3,
   },
   proceduralClouds: {
     // THE OWNER-SELECTED PRODUCTION CONFIGURATION (M1.4-D2-P §2).

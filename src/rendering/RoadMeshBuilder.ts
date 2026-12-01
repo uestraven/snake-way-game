@@ -659,7 +659,20 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
     }
   }
 
-  // ---- the serpent's edge spikes (M1.5 §3-§6) -----------------------------
+  // ---- the serpent's edge (M1.5 §3-§6, corrections §3) --------------------
+  //
+  // The lip FIRST, then the teeth on top of it. Order matters only for the
+  // vertex layout the spike-apex assertions walk, and the lip is the thing
+  // that is always present, so it goes first and the teeth stay last.
+  const lipStats = appendEdgeLip({
+    chunk,
+    options,
+    positions,
+    normals,
+    colours,
+    uvs,
+    indices: sideIndices,
+  });
   const spikeStats = appendEdgeSpikes({
     chunk,
     options,
@@ -668,6 +681,7 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
     colours,
     uvs,
     indices: sideIndices,
+    lip: lipStats,
   });
 
   const geometry = new BufferGeometry();
@@ -698,6 +712,204 @@ export interface EdgeSpikeStats {
   readonly triangleCount: number;
   /** False when the chunk was too distant to carry individual spikes. */
   readonly detailed: boolean;
+  /** Longitudinal segments of continuous lip, per edge. */
+  readonly lipSegments: number;
+  readonly lipVertexCount: number;
+  readonly lipTriangleCount: number;
+}
+
+/**
+ * Appends the continuous supporting lip along both edges (corrections §3).
+ *
+ * ## The cross-section, and why it is a wedge
+ *
+ * Per edge, two quads per longitudinal segment:
+ *
+ *   inner ---- ramp ----> top          8 cm of rise over 25 cm of run
+ *     |                    |           (about 18 degrees)
+ *     |                 outer face     a vertical 8 cm face at halfWidth
+ *     |                    |
+ *   (roadway surface)   (flank below)
+ *
+ * The outer face is necessary rather than decorative: without it the 8 cm of
+ * rise would leave the top of the serpent's flank floating 8 cm below the lip's
+ * outer corner, with a sliver of sky visible through the gap. The ramp rather
+ * than a second vertical face on the inboard side is what keeps this from
+ * reading as a guardrail -- there is nothing to trip over and nothing
+ * overhanging the road.
+ *
+ * ## Why the endpoints are forced
+ *
+ * The strip walks the chunk's own samples at the mesh stride, so it follows
+ * every curve and grade exactly as the surface does. But `sampleCount - 1` is
+ * not generally a multiple of the stride, so a plain strided walk would stop
+ * short of the chunk's end and leave a gap at the boundary -- and would leave
+ * a DIFFERENT gap when the neighbouring chunk had a different stride, which is
+ * exactly what happens at an LOD transition.
+ *
+ * Both endpoints are therefore always emitted. Chunk N's last sample and chunk
+ * N+1's first sample are the same station on the same route, so the two strips
+ * meet exactly, whatever strides they were built at.
+ */
+function appendEdgeLip(args: {
+  readonly chunk: RouteChunk;
+  readonly options: RoadMeshOptions;
+  readonly positions: number[];
+  readonly normals: number[];
+  readonly colours: number[];
+  readonly uvs: number[];
+  readonly indices: number[];
+}): { segments: number; vertexCount: number; triangleCount: number } {
+  const { chunk, options, positions, normals, colours, uvs, indices } = args;
+  const edge = options.serpentEdge;
+  const none = { segments: 0, vertexCount: 0, triangleCount: 0 };
+  if (!edge.enabled || !edge.lipEnabled || edge.lipHeightMetres <= 0) {
+    return none;
+  }
+  if (chunk.sampleCount < 2) {
+    return none;
+  }
+
+  const stride = Math.max(1, Math.floor(options.sampleStride));
+  const hw = options.halfWidthMetres;
+  const lipHeight = edge.lipHeightMetres;
+  const lipWidth = Math.max(0, Math.min(hw, edge.lipWidthMetres));
+  const embed = edge.baseEmbedMetres;
+  const shade = edge.lipShade;
+  const uvConfig = options.uv;
+
+  // The sample indices to emit: strided, with the final sample forced.
+  const rows: number[] = [];
+  for (let i = 0; i < chunk.sampleCount; i += stride) {
+    rows.push(i);
+  }
+  const last = chunk.sampleCount - 1;
+  if (rows[rows.length - 1] !== last) {
+    rows.push(last);
+  }
+  if (rows.length < 2) {
+    return none;
+  }
+
+  const startVertex = positions.length / 3;
+  let triangleCount = 0;
+
+  for (const side of [-1, 1] as const) {
+    // Six vertices per row per edge: three cross-section points, each needed
+    // twice because the ramp and the outer face meet at a crease and a shared
+    // vertex cannot carry both normals.
+    const rampInner: number[] = [];
+    const rampTop: number[] = [];
+    const faceTop: number[] = [];
+    const faceBottom: number[] = [];
+
+    for (const i of rows) {
+      const cx = chunk.positionX[i] ?? 0;
+      const cy = chunk.positionY[i] ?? 0;
+      const cz = chunk.positionZ[i] ?? 0;
+      const yaw = chunk.yawRadians[i] ?? 0;
+      const pitch = chunk.pitchRadians[i] ?? 0;
+      const lx = Math.sin(yaw);
+      const lz = Math.cos(yaw);
+      const [upX, upY, upZ] = surfaceNormal(yaw, pitch);
+      const localStation = i * chunk.sampleSpacingMetres;
+      const v = longitudinalV(localStation, uvConfig.sideTileLengthMetres);
+
+      const innerLateral = side * (hw - lipWidth);
+      const outerLateral = side * hw;
+      // Sunk by the same embed the teeth use, so the ramp's inboard edge
+      // cannot z-fight with the roadway surface it meets.
+      const innerX = cx + lx * innerLateral;
+      const innerY = cy - embed;
+      const innerZ = cz + lz * innerLateral;
+      const topX = cx + lx * outerLateral + upX * lipHeight;
+      const topY = cy + upY * lipHeight;
+      const topZ = cz + lz * outerLateral + upZ * lipHeight;
+      const bottomX = cx + lx * outerLateral;
+      const bottomY = cy - embed;
+      const bottomZ = cz + lz * outerLateral;
+
+      // Ramp normal: the surface normal tilted outward by the ramp's own
+      // slope. Derived from the two edge vectors rather than assumed, so it
+      // stays correct on grade and bank.
+      const dx = topX - innerX;
+      const dy = topY - innerY;
+      const dz = topZ - innerZ;
+      // Forward along the road, for the cross product.
+      const fx = Math.cos(yaw) * Math.cos(pitch);
+      const fy = Math.sin(pitch);
+      const fz = -Math.sin(yaw) * Math.cos(pitch);
+      let rnx = dy * fz - dz * fy;
+      let rny = dz * fx - dx * fz;
+      let rnz = dx * fy - dy * fx;
+      // The cross product's sign flips with the side; force it to point up.
+      if (rnx * upX + rny * upY + rnz * upZ < 0) {
+        rnx = -rnx;
+        rny = -rny;
+        rnz = -rnz;
+      }
+      const rampLength = Math.hypot(rnx, rny, rnz);
+      if (rampLength > 1e-9) {
+        rnx /= rampLength;
+        rny /= rampLength;
+        rnz /= rampLength;
+      } else {
+        rnx = upX;
+        rny = upY;
+        rnz = upZ;
+      }
+
+      const outwardX = lx * side;
+      const outwardZ = lz * side;
+
+      const push = (
+        px: number,
+        py: number,
+        pz: number,
+        nx: number,
+        ny: number,
+        nz: number,
+        u: number,
+      ): number => {
+        const index = positions.length / 3;
+        positions.push(px, py, pz);
+        normals.push(nx, ny, nz);
+        colours.push(shade, shade, shade);
+        uvs.push(u, v);
+        return index;
+      };
+
+      rampInner.push(push(innerX, innerY, innerZ, rnx, rny, rnz, 0.5));
+      rampTop.push(push(topX, topY, topZ, rnx, rny, rnz, 0.52));
+      faceTop.push(push(topX, topY, topZ, outwardX, 0, outwardZ, 0.52));
+      faceBottom.push(push(bottomX, bottomY, bottomZ, outwardX, 0, outwardZ, 0.54));
+    }
+
+    // Winding flips with the side, for the same reason the teeth's does: the
+    // lateral axis reverses, so a fixed order would make one edge's faces
+    // back-facing and they would vanish.
+    const quad = (a: number, b: number, c: number, d: number): void => {
+      if (side > 0) {
+        indices.push(a, b, c);
+        indices.push(a, c, d);
+      } else {
+        indices.push(a, c, b);
+        indices.push(a, d, c);
+      }
+      triangleCount += 2;
+    };
+
+    for (let r = 0; r + 1 < rows.length; r += 1) {
+      quad(rampInner[r] ?? 0, rampInner[r + 1] ?? 0, rampTop[r + 1] ?? 0, rampTop[r] ?? 0);
+      quad(faceTop[r] ?? 0, faceTop[r + 1] ?? 0, faceBottom[r + 1] ?? 0, faceBottom[r] ?? 0);
+    }
+  }
+
+  return {
+    segments: rows.length - 1,
+    vertexCount: positions.length / 3 - startVertex,
+    triangleCount,
+  };
 }
 
 /**
@@ -735,14 +947,18 @@ function appendEdgeSpikes(args: {
   readonly colours: number[];
   readonly uvs: number[];
   readonly indices: number[];
+  readonly lip: { segments: number; vertexCount: number; triangleCount: number };
 }): EdgeSpikeStats {
-  const { chunk, options, positions, normals, colours, uvs, indices } = args;
+  const { chunk, options, positions, normals, colours, uvs, indices, lip } = args;
   const edge = options.serpentEdge;
   const empty: EdgeSpikeStats = {
     spikeCount: 0,
     vertexCount: 0,
     triangleCount: 0,
     detailed: false,
+    lipSegments: lip.segments,
+    lipVertexCount: lip.vertexCount,
+    lipTriangleCount: lip.triangleCount,
   };
   if (!edge.enabled || edge.spikeSpacingMetres <= 0) {
     return empty;
@@ -918,6 +1134,9 @@ function appendEdgeSpikes(args: {
     vertexCount,
     triangleCount: spikeCount * 4,
     detailed: true,
+    lipSegments: lip.segments,
+    lipVertexCount: lip.vertexCount,
+    lipTriangleCount: lip.triangleCount,
   };
 }
 
