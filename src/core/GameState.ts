@@ -132,6 +132,21 @@ export interface PlayerState {
    */
   flightAccelerated: boolean;
   /**
+   * Time left suppressing a repeated edge-deflection impulse, seconds (M1.5).
+   *
+   * NOT persisted: it is a sub-second transient of one contact episode, and a
+   * save that restored it would be restoring a mid-impact state.
+   */
+  edgeDeflectionSuppressionSeconds: number;
+  /**
+   * Accumulated continuous edge contact, seconds (M1.5 §12).
+   *
+   * Spends the protection budget. Decays while the player is clear of the
+   * edge. Not persisted, for the same reason as the suppression timer.
+   */
+  edgeDeflectionCount: number;
+
+  /**
    * True once the attempt has been finalised as a failure.
    *
    * Section 15 requires airborne falling and finalised failure to be clearly
@@ -257,6 +272,8 @@ export function createPlayerState(): PlayerState {
     staminaUnits: 100,
     flying: false,
     flightAccelerated: false,
+    edgeDeflectionSuppressionSeconds: 0,
+    edgeDeflectionCount: 0,
     attemptFailed: false,
     flightHorizontalMetres: 0,
     takeoffStationMetres: 0,

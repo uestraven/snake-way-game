@@ -206,13 +206,24 @@ describe('variable-width pathways', () => {
 
 describe('leaving and re-entering the lateral interval within one fixed step', () => {
   it('is detected when substepping is active', () => {
-    // 2000 m/s with a 10 degree heading offset: lateral moves 5.8 m per fixed
-    // step, more than the road half-width, then steering brings it back. With
-    // a single step per frame this excursion would be invisible.
+    // 2000 m/s with a 30 degree heading offset: lateral moves 16.7 m per fixed
+    // step, far more than the road half-width. With a single step per frame
+    // this excursion would be invisible.
+    //
+    // The angle was 10 degrees (5.8 m per step) until M1.5. It had to change
+    // because 10 degrees is now a PROTECTED approach -- the serpent edge lip
+    // forgives shallow crossings below 15 degrees -- so the excursion was
+    // being deflected rather than missed, and the test could no longer tell
+    // "substepping caught it" from "the lip caught it".
+    //
+    // 30 degrees is deliberately chosen over disabling the lip: it keeps this
+    // test running against the configuration players actually have, and it
+    // still proves the thing the test is for, since 16.7 m of lateral travel
+    // in one step is an even clearer excursion than 5.8 m was.
     const config = cloneConfig(DEFAULT_CONFIG);
     const state = createGameState();
     state.player.speedMetresPerSecond = 2000;
-    state.player.headingOffsetRadians = -0.175;
+    state.player.headingOffsetRadians = -(30 * Math.PI) / 180;
     const road = roadWith({ halfWidth: () => 2.5 });
     const intent = intentFromInput({ ...EMPTY_INPUT, forward: true, run: true });
 

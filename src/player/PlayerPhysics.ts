@@ -33,6 +33,7 @@ import type { GameState, PlayerState } from '../core/GameState.js';
 import { forwardHorizontal, lateralDirection, type Vector3Like } from '../world/Frames.js';
 import type { FindSurfaceOptions, SurfaceHit } from '../world/World.js';
 import type { MovementIntent } from './PlayerController.js';
+import { evaluateEdgeDeflection, type DeflectionOutcome } from './EdgeDeflection.js';
 import { applyFlightToggles, staminaSpeedCeiling, stepStamina } from './StaminaAndFlight.js';
 
 /**
@@ -457,6 +458,8 @@ interface SubstepOutcome {
   readonly landed: boolean;
   readonly tookOff: boolean;
   readonly nearestSurface: SurfaceHit | null;
+  /** M1.5: the edge-lip outcome, when this substep contacted an edge. */
+  readonly edgeDeflection?: DeflectionOutcome;
 }
 
 function integrateGroundedSubstep(
@@ -561,6 +564,62 @@ function integrateGroundedSubstep(
   player.headingOffsetRadians = wrapAngle(
     player.headingOffsetRadians - curvature * appliedStationDelta,
   );
+
+  // ---- the serpent edge lip (M1.5) ----------------------------------------
+  //
+  // Evaluated BEFORE the fall, because a shallow glance off the lip is not a
+  // departure. The angle is measured against the edge tangent and the test is
+  // against the authoritative boundary, never against the visible spikes (§9).
+  //
+  // This runs per SUBSTEP, which is what makes it reliable at 300 m/s: the
+  // substep count already bounds displacement to half the road half-width, so
+  // a crossing cannot be stepped over, and the crossing fraction is solved
+  // inside the substep where it happened.
+  player.edgeDeflectionSuppressionSeconds = Math.max(
+    0,
+    player.edgeDeflectionSuppressionSeconds - deltaSeconds,
+  );
+  const deflection = evaluateEdgeDeflection({
+    previousLateralMetres: player.lateralMetres - lateralMetres,
+    lateralMetres: player.lateralMetres,
+    halfWidthMetres: halfWidth,
+    speedMetresPerSecond: player.speedMetresPerSecond,
+    headingOffsetRadians: player.headingOffsetRadians,
+    collisionRadiusMetres: config.character.radiusMetres,
+    suppressionRemainingSeconds: player.edgeDeflectionSuppressionSeconds,
+    deflectionCount: player.edgeDeflectionCount,
+    config: config.edgeDeflection,
+  });
+  if (deflection.held) {
+    // Each granted deflection spends one of the budget (§12), and contact
+    // resets the clear timer so an intermittent scraper cannot bank recovery
+    // between bounces.
+    if (deflection.impulseApplied) {
+      player.edgeDeflectionCount += 1;
+    }
+    player.lateralMetres = deflection.lateralMetres;
+    player.speedMetresPerSecond = deflection.speedMetresPerSecond;
+    player.headingOffsetRadians = deflection.headingOffsetRadians;
+    player.edgeDeflectionSuppressionSeconds = deflection.suppressionSeconds;
+    return {
+      pathMetres: Math.abs(horizontalSpeed) * deltaSeconds,
+      eligibleRunningMetres: 0,
+      landed: false,
+      tookOff: false,
+      nearestSurface: null,
+      edgeDeflection: deflection,
+    };
+  }
+
+  // The budget resets on POSITION, not on time: the player has to come back
+  // onto the road. See `contactResetLateralFraction` for why both time-based
+  // forms failed.
+  if (
+    Math.abs(player.lateralMetres) <=
+    halfWidth * config.edgeDeflection.contactResetLateralFraction
+  ) {
+    player.edgeDeflectionCount = 0;
+  }
 
   // ---- leaving the surface ------------------------------------------------
   if (Math.abs(player.lateralMetres) > halfWidth) {

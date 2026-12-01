@@ -1092,6 +1092,7 @@ export class Renderer {
                 stride === this.config.graphics.nearMeshSampleStride
                   ? this.config.graphics.bodySegments
                   : this.config.graphics.farBodySegments,
+              serpentEdge: this.config.visual.serpentEdge,
             },
             this.roadMaterials,
           );

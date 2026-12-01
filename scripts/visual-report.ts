@@ -97,6 +97,7 @@ const PROFILE_ROWS: { readonly text: string }[] = [];
       uv,
       chunkStartStationMetres: 0,
       bodySegments: segments,
+      serpentEdge: DEFAULT_CONFIG.visual.serpentEdge,
     });
   const rows = Math.ceil(chunk.sampleCount / 1);
   const cases: readonly [string, typeof visual, number][] = [
@@ -142,6 +143,7 @@ for (const stride of [1, 2, 3, 4, 6, 8]) {
     presentation: config.presentation,
     uv: visual,
     bodySegments: config.graphics.bodySegments,
+    serpentEdge: DEFAULT_CONFIG.visual.serpentEdge,
     chunkStartStationMetres: 0,
   });
   const vertices = geometry.getAttribute('position').count;

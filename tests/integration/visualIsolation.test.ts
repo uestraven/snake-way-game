@@ -239,6 +239,17 @@ describe('road rendering and collision alignment (section 6)', () => {
         uv,
         chunkStartStationMetres: chunkStart,
         bodySegments: BODY_SEGMENTS,
+        // SPIKES OFF for the roadway and body invariants below.
+        //
+        // Not a weakening: those assertions are about the navigable surface
+        // and the serpent's body, and they are kept at full strength on
+        // exactly that geometry. M1.5's edge spikes deliberately stand ABOVE
+        // the surface and reach a little beyond the collision half-width --
+        // that is the feature -- so including them would make the invariants
+        // untestable rather than test them. The spikes have their own
+        // assertions in `serpentEdgeGeometry.test.ts`, including that nothing
+        // else in the mesh rises above the surface.
+        serpentEdge: { ...DEFAULT_CONFIG.visual.serpentEdge, enabled: false },
       }),
     };
   }

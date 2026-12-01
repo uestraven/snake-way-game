@@ -1073,6 +1073,133 @@ export interface ProceduralCloudConfig {
   readonly atmosphereColour: number;
 }
 
+/**
+ * Glancing Edge Deflection (M1.5 §7–§9).
+ *
+ * The gameplay half of the serpent edge spikes: a grounded player crossing an
+ * outer edge at a shallow angle glances off instead of falling.
+ *
+ * Deliberately weak. R06 and R07 are the game -- the road has edges you fall
+ * from, and falling costs the journey -- so this forgives a twitch of the
+ * steering key and nothing more. Every value except the threshold is
+ * provisional and awaits playtesting (§8.1).
+ */
+export interface EdgeDeflectionConfig {
+  readonly enabled: boolean;
+  /**
+   * Impact angle below which the edge protects, degrees.
+   *
+   * Measured against the edge TANGENT, not its normal: 0 is parallel to the
+   * edge and 90 is straight at it. That is the owner's definition in §7.1.
+   * STRICTLY less than this value is protected, so 15.0 itself falls.
+   */
+  readonly impactAngleThresholdDegrees: number;
+  /** Fraction of along-road speed kept through a deflection. */
+  readonly tangentialRetention: number;
+  /** Fraction of the outward speed returned as inward speed. */
+  readonly inwardDeflectionRatio: number;
+  /** Clearance inside the edge, beyond the collision radius, metres. */
+  readonly safeClearanceMetres: number;
+  /**
+   * How long an impulse is suppressed after one, seconds.
+   *
+   * Prevents a single contact episode being charged a speed penalty every
+   * simulation tick. It suppresses the IMPULSE only -- the protection itself
+   * continues, because §12 forbids the timer opening a hole in it.
+   */
+  readonly suppressionSeconds: number;
+  /**
+   * Longest continuous edge contact the lip will protect, seconds.
+   *
+   * THE TARGETED CORRECTION §12 ASKS FOR, and it exists because the mechanic
+   * failed that section's test on its first implementation.
+   *
+   * Without it, holding forward on a curve with no steering is a SHALLOW
+   * departure -- the tangent rotates away under the player, so the drift angle
+   * stays small -- and the lip therefore caught it indefinitely. Four existing
+   * tests detected that: `manualSteering` asserts the road does not steer the
+   * character, and `highSpeed` asserts departures are detected at fixture
+   * speeds. The lip had become automatic steering, which §12 forbids by name
+   * and which CLAUDE.md's architectural defaults forbid outright.
+   *
+   * So protection is budgeted, not unlimited -- and the budget counts
+   * DEFLECTIONS, not contact time. A time budget was tried first and does not
+   * work: contact is intermittent, because a deflected player is pushed 0.4 m
+   * inside and takes a few tenths of a second to drift back out, so the clear
+   * steps refunded the allowance faster than the contact steps spent it and
+   * the lip stayed unlimited.
+   *
+   * This is a different mechanism from `suppressionSeconds`, which prevents
+   * one contact episode being charged a speed penalty every tick and is
+   * forbidden from ever causing a fall. The budget is what ends the episode.
+   */
+  readonly maxConsecutiveDeflections: number;
+  /**
+   * Time clear of the edge needed to restore the full budget, seconds.
+   *
+   * POSITIONAL, not temporal, as a fraction of the road half-width.
+   *
+   * The player must actually return toward the middle of the road before the
+   * allowance comes back. Two time-based resets were tried and both failed
+   * against the `manualSteering` tests: a per-step refund is banked between
+   * intermittent bounces, and a continuous-clear-time requirement is satisfied
+   * by the few tenths of a second a drifting player spends travelling back out
+   * to the edge.
+   *
+   * Position discriminates the two cases cleanly, and without reading input --
+   * which §7.1 forbids. A player who twitched and corrected comes back onto
+   * the road. A player using the lip as automatic steering stays pinned
+   * against it, because that is what using it as steering means.
+   *
+   * Without any reset the budget would be a lifetime allowance, and a player
+   * who scraped the edge early would be unprotected for the rest of a
+   * million-kilometre journey.
+   */
+  readonly contactResetLateralFraction: number;
+}
+
+/**
+ * The serpent's edge spikes (M1.5 §3).
+ *
+ * Small triangular spikes along both outer edges of the roadway, as in the
+ * anime. They are an anatomical feature of the serpent, not a guardrail: §2
+ * forbids rails, barriers, fences, walls and oversized defensive spikes.
+ *
+ * All dimensions are experimental starting values (§3.1), referenced to the
+ * nominal 11 m roadway, and await the owner's eye.
+ */
+export interface SerpentEdgeConfig {
+  readonly enabled: boolean;
+  /** Height above the roadway surface, metres. */
+  readonly spikeHeightMetres: number;
+  /** Longitudinal spacing along the route, metres. Derived from global station. */
+  readonly spikeSpacingMetres: number;
+  /** Extent along the road, metres. */
+  readonly spikeBaseLengthMetres: number;
+  /** Extent across the road, metres. */
+  readonly spikeBaseWidthMetres: number;
+  /** Continuous low lip beneath the spikes, metres. Carries the silhouette at distance. */
+  readonly lipHeightMetres: number;
+  /**
+   * Achromatic shade applied to the spike faces.
+   *
+   * The E02 scale texture is the sole colour authority (M1.4-D1 defect D-30),
+   * so these modulate it rather than tinting it. Two values give the "subtle
+   * colour variation between spike faces" §3.3 asks for without inventing a
+   * second colour.
+   */
+  readonly spikeTipShade: number;
+  readonly spikeBaseShade: number;
+  /**
+   * Beyond this sample stride a chunk is treated as distant and emits no
+   * spikes, only the lip.
+   *
+   * The road mesh already coarsens distant chunks by raising the stride, so
+   * this reuses that decision rather than inventing a second distance metric.
+   */
+  readonly detailStrideLimit: number;
+}
+
 /** Sky rendering (section 8). */
 export interface SkyRenderConfig {
   readonly zenithColour: number;
@@ -1361,6 +1488,8 @@ export interface VisualConfig {
   readonly clouds: CloudRenderConfig;
   /** The procedural golden cloud ocean, production (M1.4-D2-P). */
   readonly proceduralClouds: ProceduralCloudConfig;
+  /** M1.5: the serpent's edge spikes. */
+  readonly serpentEdge: SerpentEdgeConfig;
   readonly sky: SkyRenderConfig;
   readonly effects: VisualEffectsConfig;
   readonly characterSprite: CharacterSpriteConfig;
@@ -1525,6 +1654,18 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     scaleDetailColour: WORKING_PALETTE.roadDetailing,
     roughness: 0.95,
   },
+  serpentEdge: {
+    enabled: true,
+    // §3.1's initial experimental values, against the nominal 11 m roadway.
+    spikeHeightMetres: 0.45,
+    spikeSpacingMetres: 0.9,
+    spikeBaseLengthMetres: 0.75,
+    spikeBaseWidthMetres: 0.25,
+    lipHeightMetres: 0.08,
+    spikeTipShade: 1.05,
+    spikeBaseShade: 0.82,
+    detailStrideLimit: 2,
+  },
   proceduralClouds: {
     // THE OWNER-SELECTED PRODUCTION CONFIGURATION (M1.4-D2-P §2).
     //
@@ -1673,6 +1814,7 @@ export interface GameConfig {
   readonly movement: MovementConfig;
   readonly progression: ProgressionConfig;
   readonly stamina: StaminaConfig;
+  readonly edgeDeflection: EdgeDeflectionConfig;
   readonly flight: FlightConfig;
   readonly character: CharacterConfig;
   readonly route: RouteConfig;
@@ -1685,6 +1827,29 @@ export interface GameConfig {
 
 export const DEFAULT_CONFIG: GameConfig = {
   progression: DEFAULT_PROGRESSION,
+  edgeDeflection: {
+    enabled: true,
+    // 15 degrees, requested by the owner (§7.2). The only non-provisional
+    // value here.
+    impactAngleThresholdDegrees: 15,
+    tangentialRetention: 0.9,
+    inwardDeflectionRatio: 0.1,
+    safeClearanceMetres: 0.05,
+    suppressionSeconds: 0.12,
+    // ONE. MEASURED on a 1/300 m curve, holding forward with no steering,
+    // against the closed-form departure station of 57.4 m:
+    //
+    //   0 deflections (off)  57.3 m   +0%
+    //   1 deflection         81.0 m   +41%
+    //   2 deflections        99.0 m   +72%
+    //   3 deflections       116.9 m  +103%
+    //
+    // Each forgiveness buys about 20 m of extra ride. One is the most faithful
+    // reading of "deliberately weak": a single glance is forgiven, and another
+    // has to be earned by returning to the road.
+    maxConsecutiveDeflections: 1,
+    contactResetLateralFraction: 0.6,
+  },
   stamina: {
     maximum: 100,
     restingRecoveryPerSecond: 5,
@@ -1880,6 +2045,7 @@ export function cloneConfig(config: GameConfig): GameConfig {
     movement: { ...config.movement },
     progression: { ...config.progression },
     stamina: { ...config.stamina },
+    edgeDeflection: { ...config.edgeDeflection },
     flight: { ...config.flight },
     character: { ...config.character },
     route: { ...config.route },
@@ -1891,6 +2057,7 @@ export function cloneConfig(config: GameConfig): GameConfig {
       road: { ...config.visual.road },
       clouds: { ...config.visual.clouds },
       proceduralClouds: { ...config.visual.proceduralClouds },
+      serpentEdge: { ...config.visual.serpentEdge },
       sky: { ...config.visual.sky },
       effects: { ...config.visual.effects },
       characterSprite: { ...config.visual.characterSprite },

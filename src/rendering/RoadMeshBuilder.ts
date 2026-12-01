@@ -50,6 +50,7 @@ import {
   MeshStandardMaterial,
   type Texture,
 } from 'three';
+import type { SerpentEdgeConfig } from '../config/GameConfig.js';
 import type { RouteChunk } from '../world/PathGenerator.js';
 import type { RoadMaterialConfig, WorldPresentationConfig } from '../config/GameConfig.js';
 import { lateralU, longitudinalV, type RoadUvConfig } from './RoadUv.js';
@@ -82,6 +83,8 @@ export interface RoadMeshOptions {
    * falls.
    */
   readonly bodySegments: number;
+  /** M1.5: the serpent's edge spikes. */
+  readonly serpentEdge: SerpentEdgeConfig;
 }
 
 /**
@@ -656,7 +659,21 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
     }
   }
 
+  // ---- the serpent's edge spikes (M1.5 §3-§6) -----------------------------
+  const spikeStats = appendEdgeSpikes({
+    chunk,
+    options,
+    positions,
+    normals,
+    colours,
+    uvs,
+    indices: sideIndices,
+  });
+
   const geometry = new BufferGeometry();
+  // Carried on the geometry so the renderer can report the §18 cost without
+  // the builder needing a channel back to it.
+  geometry.userData['edgeSpikes'] = spikeStats;
   geometry.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
   geometry.setAttribute('normal', new BufferAttribute(new Float32Array(normals), 3));
   geometry.setAttribute('color', new BufferAttribute(new Float32Array(colours), 3));
@@ -672,6 +689,242 @@ export function buildRoadGeometry(chunk: RouteChunk, options: RoadMeshOptions): 
   );
   geometry.computeBoundingSphere();
   return geometry;
+}
+
+/** What one chunk's edge spikes cost. */
+export interface EdgeSpikeStats {
+  readonly spikeCount: number;
+  readonly vertexCount: number;
+  readonly triangleCount: number;
+  /** False when the chunk was too distant to carry individual spikes. */
+  readonly detailed: boolean;
+}
+
+/**
+ * Appends the serpent's edge spikes to a chunk's geometry (M1.5 §3-§6).
+ *
+ * ## Why they go into the side-wall index group
+ *
+ * They are emitted into the SAME geometry and the SAME material group as the
+ * serpent's flank, which §6 asks for ("integration into the existing visual
+ * roadway mesh") and which buys four things at once: the E02 scale material
+ * and its lighting without choosing a colour here, no additional draw call per
+ * chunk, batching and frustum culling that already exist, and disposal that
+ * already happens when a chunk unloads. A separate object per spike -- which
+ * §6 forbids outright -- would have been thousands of draw calls.
+ *
+ * ## Why placement comes from the GLOBAL station
+ *
+ * Each spike sits at `spikeIndex * spacing` along the route and belongs to
+ * whichever chunk contains that station. That makes §5's requirements
+ * properties of the construction rather than things to be checked afterwards:
+ * spacing cannot drift, because every position is computed from an integer
+ * index rather than accumulated; a spike cannot be duplicated at a chunk
+ * boundary, because its index maps to exactly one chunk; and the pattern
+ * cannot restart per chunk, because no chunk knows where the pattern began.
+ *
+ * The centreline is interpolated AT that station rather than snapped to the
+ * nearest mesh sample, so the spacing is exact and independent of the LOD
+ * stride.
+ */
+function appendEdgeSpikes(args: {
+  readonly chunk: RouteChunk;
+  readonly options: RoadMeshOptions;
+  readonly positions: number[];
+  readonly normals: number[];
+  readonly colours: number[];
+  readonly uvs: number[];
+  readonly indices: number[];
+}): EdgeSpikeStats {
+  const { chunk, options, positions, normals, colours, uvs, indices } = args;
+  const edge = options.serpentEdge;
+  const empty: EdgeSpikeStats = {
+    spikeCount: 0,
+    vertexCount: 0,
+    triangleCount: 0,
+    detailed: false,
+  };
+  if (!edge.enabled || edge.spikeSpacingMetres <= 0) {
+    return empty;
+  }
+  // DISTANT CHUNKS CARRY NO SPIKES (§6).
+  //
+  // Reusing the mesh's own stride as the distance signal rather than inventing
+  // a second one: the road builder already raises the stride for chunks the
+  // LOD considers far, so a chunk that is too coarse for its own surface
+  // detail is too coarse for 0.45 m spikes. At that range a spike is a
+  // fraction of a pixel, and submitting it would be the "unnecessary distant
+  // geometry submission" §6 warns against -- as well as a shimmering one.
+  if (Math.floor(options.sampleStride) > edge.detailStrideLimit) {
+    return empty;
+  }
+
+  const spacing = edge.spikeSpacingMetres;
+  const startStation = options.chunkStartStationMetres;
+  const endStation = startStation + chunk.lengthMetres;
+  const firstIndex = Math.ceil(startStation / spacing);
+  const lastIndex = Math.floor(endStation / spacing);
+  // A spike exactly on the boundary belongs to the chunk that STARTS there,
+  // so the upper bound is exclusive. Without this the shared station would
+  // emit a spike in both chunks and they would z-fight.
+  const upperExclusive =
+    Math.abs(lastIndex * spacing - endStation) < 1e-9 ? lastIndex - 1 : lastIndex;
+
+  const halfLength = edge.spikeBaseLengthMetres / 2;
+  const halfWidthAcross = edge.spikeBaseWidthMetres / 2;
+  const height = edge.spikeHeightMetres;
+  const lip = edge.lipHeightMetres;
+  const hw = options.halfWidthMetres;
+
+  let spikeCount = 0;
+  const startVertex = positions.length / 3;
+
+  for (let index = firstIndex; index <= upperExclusive; index += 1) {
+    const station = index * spacing;
+    const local = station - startStation;
+    const sample = interpolateChunkSample(chunk, local);
+    if (sample === null) {
+      continue;
+    }
+    const { x, y, z, yaw, pitch } = sample;
+    // Road frame: forward along the tangent, lateral across it, up normal to
+    // the surface. Using the surface normal rather than world up is what makes
+    // the spikes stand correctly on banked and graded road (§4).
+    const forwardX = Math.cos(yaw) * Math.cos(pitch);
+    const forwardY = Math.sin(pitch);
+    const forwardZ = -Math.sin(yaw) * Math.cos(pitch);
+    const lateralX = Math.sin(yaw);
+    const lateralZ = Math.cos(yaw);
+    const [upX, upY, upZ] = surfaceNormal(yaw, pitch);
+
+    for (const side of [-1, 1] as const) {
+      // Base centre sits ON the outer edge, so the spikes read as part of the
+      // serpent's rim rather than as objects standing on the roadway. The
+      // navigable boundary is unchanged: it is `|lateral| > halfWidth`, which
+      // this does not touch (§4, §9).
+      const baseLateral = side * hw;
+      const cx = x + lateralX * baseLateral;
+      const cy = y + lip;
+      const cz = z + lateralZ * baseLateral;
+
+      // Four base corners and an apex. The apex leans slightly outward, which
+      // is how the anime reference reads -- the teeth splay away from the
+      // roadway rather than standing plumb.
+      const outwardLean = side * halfWidthAcross * 0.35;
+      const corners: [number, number, number][] = [
+        [
+          cx - forwardX * halfLength - lateralX * halfWidthAcross * side,
+          cy - forwardY * halfLength,
+          cz - forwardZ * halfLength - lateralZ * halfWidthAcross * side,
+        ],
+        [
+          cx + forwardX * halfLength - lateralX * halfWidthAcross * side,
+          cy + forwardY * halfLength,
+          cz + forwardZ * halfLength - lateralZ * halfWidthAcross * side,
+        ],
+        [
+          cx + forwardX * halfLength + lateralX * halfWidthAcross * side,
+          cy + forwardY * halfLength,
+          cz + forwardZ * halfLength + lateralZ * halfWidthAcross * side,
+        ],
+        [
+          cx - forwardX * halfLength + lateralX * halfWidthAcross * side,
+          cy - forwardY * halfLength,
+          cz - forwardZ * halfLength + lateralZ * halfWidthAcross * side,
+        ],
+      ];
+      const apex: [number, number, number] = [
+        cx + upX * height + lateralX * outwardLean,
+        cy + upY * height,
+        cz + upZ * height + lateralZ * outwardLean,
+      ];
+
+      const base = positions.length / 3;
+      for (const corner of corners) {
+        positions.push(corner[0], corner[1], corner[2]);
+        normals.push(upX, upY, upZ);
+        colours.push(edge.spikeBaseShade, edge.spikeBaseShade, edge.spikeBaseShade);
+        // Sampled from the scale texture's space so the spikes carry E02's
+        // pattern, at the same density as the flank beside them.
+        uvs.push(0.5, (station % 1) * 0.5);
+      }
+      positions.push(apex[0], apex[1], apex[2]);
+      normals.push(upX, upY, upZ);
+      colours.push(edge.spikeTipShade, edge.spikeTipShade, edge.spikeTipShade);
+      uvs.push(0.5, (station % 1) * 0.5 + 0.25);
+      const apexIndex = base + 4;
+
+      // Four side faces, wound outward. The base quad is omitted: it is flush
+      // against the serpent's rim and never visible, and omitting it is a
+      // fifth of the triangles saved on every spike.
+      for (let corner = 0; corner < 4; corner += 1) {
+        const next = (corner + 1) % 4;
+        if (side > 0) {
+          indices.push(base + corner, base + next, apexIndex);
+        } else {
+          indices.push(base + next, base + corner, apexIndex);
+        }
+      }
+      spikeCount += 1;
+    }
+  }
+
+  const vertexCount = positions.length / 3 - startVertex;
+  return {
+    spikeCount,
+    vertexCount,
+    triangleCount: spikeCount * 4,
+    detailed: true,
+  };
+}
+
+/**
+ * Interpolates a chunk's centreline at an arbitrary local station.
+ *
+ * Linear between the two bracketing samples. The route is sampled finely
+ * enough that linear interpolation between neighbours is well inside the
+ * tolerance a 0.45 m decoration needs, and interpolating rather than snapping
+ * to the nearest sample is what keeps the spacing exact and independent of the
+ * mesh LOD stride.
+ */
+function interpolateChunkSample(
+  chunk: RouteChunk,
+  localStationMetres: number,
+): { x: number; y: number; z: number; yaw: number; pitch: number } | null {
+  const spacing = chunk.sampleSpacingMetres;
+  if (spacing <= 0 || chunk.sampleCount < 2) {
+    return null;
+  }
+  const position = localStationMetres / spacing;
+  const lower = Math.floor(position);
+  if (lower < 0 || lower >= chunk.sampleCount - 1) {
+    return null;
+  }
+  const t = position - lower;
+  const upper = lower + 1;
+  const lerp = (array: Float64Array): number =>
+    (array[lower] ?? 0) + ((array[upper] ?? 0) - (array[lower] ?? 0)) * t;
+  return {
+    x: lerp(chunk.positionX),
+    y: lerp(chunk.positionY),
+    z: lerp(chunk.positionZ),
+    // Yaw is interpolated by shortest delta so a wrap between samples does not
+    // spin a spike most of the way round.
+    yaw:
+      (chunk.yawRadians[lower] ?? 0) +
+      shortestYawDelta(chunk.yawRadians[lower] ?? 0, chunk.yawRadians[upper] ?? 0) * t,
+    pitch: lerp(chunk.pitchRadians),
+  };
+}
+
+function shortestYawDelta(from: number, to: number): number {
+  let delta = (to - from) % (Math.PI * 2);
+  if (delta > Math.PI) {
+    delta -= Math.PI * 2;
+  } else if (delta < -Math.PI) {
+    delta += Math.PI * 2;
+  }
+  return delta;
 }
 
 export interface RoadMaterials {
