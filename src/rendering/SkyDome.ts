@@ -175,6 +175,11 @@ export class SkyDome {
     }
   }
 
+  /** The dome's radius, so callers can check it against the camera's far plane. */
+  get radiusMetres(): number {
+    return this.geometry.parameters.radius;
+  }
+
   get hasHorizonOverlay(): boolean {
     return this.material.uniforms['uHasOverlay']?.value === true;
   }

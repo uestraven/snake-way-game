@@ -1452,7 +1452,18 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     cloudGlowColour: WORKING_PALETTE.goldenCloudHighlight,
     // Inside the smallest far plane the speed-aware camera uses, so the dome
     // is never clipped, and large enough that its curvature is invisible.
-    domeRadiusMetres: 9000,
+    // MUST stay below `camera.farPlaneMetres` (4000 m), which is the SMALLEST
+    // value the speed-aware far plane ever takes. This was 9000 m from M1.4-A
+    // until M1.4-D2-R, and at 9000 m every triangle of the dome sat beyond the
+    // far plane and was clipped -- `depthTest: false` does not exempt geometry
+    // from frustum clipping. The entire sky was therefore the flat lavender
+    // `scene.background`, which is what the "exposed purple void" below the
+    // cloud deck actually was. MEASURED: the upper sky was byte-identical
+    // #A88BC0 across 160 rows, and the downward view was 97.5% purple; at
+    // 3000 m the sky is a gradient and the downward view is 0.0% purple.
+    // 25% clear of the minimum far plane, so no rounding or field-of-view
+    // change can clip it again.
+    domeRadiusMetres: 3000,
     horizonExponent: 2.6,
     glowSpread: 0.35,
   },

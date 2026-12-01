@@ -641,8 +641,18 @@ export class Renderer {
     return this.sky.hasHorizonOverlay;
   }
 
+  /**
+   * Whether the sky dome is actually DRAWN -- not merely flagged visible.
+   *
+   * This used to return `mesh.visible` alone, and so reported `true` through
+   * the whole of M1.4-A, D1 and D2 while the dome sat at 9000 m against a
+   * 4000 m far plane and every one of its triangles was clipped. A flag that
+   * cannot distinguish "visible" from "drawn" is worse than no flag, because
+   * it was the signal that said the sky was fine. The radius check is the part
+   * that found the defect, so it is the part that is asserted here.
+   */
   get skyDomeVisible(): boolean {
-    return this.sky.mesh.visible;
+    return this.sky.mesh.visible && this.sky.radiusMetres < this.cameraController.camera.far;
   }
 
   setAssetLoader(loader: AssetLoader | null): void {
