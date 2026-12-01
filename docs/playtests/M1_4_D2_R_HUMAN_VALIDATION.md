@@ -81,6 +81,36 @@ await __snakeWay.setProceduralClouds({ bandSoftness: 0.12 })   // softer
 await __snakeWay.setProceduralClouds({ bandSoftness: 0.02 })   // harder
 ```
 
+### Fly for as long as you like
+
+Powered flight drains the stamina bar in about twelve seconds, which makes
+evaluating a cloud ocean from the air impractical. **F1** opens the developer
+panel; under the progression controls there are two new buttons:
+
+| Button | What it does |
+| --- | --- |
+| **Stamina: normal / INFINITE** | holds stamina at maximum and charges nothing for running, flight or accelerated flight |
+| **Refill stamina** | a one-off top-up, if you would rather keep the drain on |
+
+Or from the console:
+
+```js
+__snakeWay.setInfiniteStamina(true)
+__snakeWay.infiniteStamina()        // check which way it is set
+__snakeWay.setStamina(100)          // one-off refill
+```
+
+With it on: **F** takes off from anywhere, **Space** climbs, **Ctrl** descends,
+and **Shift** in flight gives you 1,000 km/h. That is the fastest the cloud
+field is ever asked to repopulate, so it is also the hardest case for the
+population update.
+
+**It suspends saving for the session — in both directions.** Once a session has
+had infinite stamina, its journey distance is not something play could have
+produced, and switching it back off does not undo that. Use a throwaway run.
+It does not make the character faster: it removes the endurance limit, not the
+speed limit.
+
 ### Change the cloud field
 
 ```js

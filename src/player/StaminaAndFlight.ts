@@ -135,6 +135,13 @@ export function stepStamina(options: {
   readonly deltaSeconds: number;
 }): StaminaStepResult {
   const { units, movementState, flying, acceleratedFlight, stamina, deltaSeconds } = options;
+  if (stamina.infiniteStamina) {
+    // Pinned at maximum rather than merely un-drained, so the speed taper in
+    // `staminaSpeedCeiling` cannot engage and a session that enabled this
+    // mid-run does not have to recover from wherever the bar happened to be.
+    // Never exhausted, so powered flight cannot be cut off.
+    return { units: stamina.maximum, exhausted: false };
+  }
   const cost = staminaCostPerSecond(movementState, stamina, flying, acceleratedFlight);
   const recovery = staminaRecoveryPerSecond(movementState, stamina, flying);
   const next = units + (recovery - cost) * deltaSeconds;
@@ -220,7 +227,12 @@ export function applyFlightToggles(
     }
     flying = true;
     activated = true;
-    units = Math.max(0, units - stamina.flightActivationCost);
+    // The activation cost is skipped rather than refunded a frame later. Two
+    // toggles in one step would otherwise each deduct, and the pinning in
+    // `stepStamina` does not run until afterwards.
+    if (!stamina.infiniteStamina) {
+      units = Math.max(0, units - stamina.flightActivationCost);
+    }
   }
 
   return { flying, staminaUnits: units, activated, deactivated, refusal };

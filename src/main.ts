@@ -82,6 +82,9 @@ export interface SnakeWayDebugBridge {
    * contain it.
    */
   setStamina(units: number): void;
+  /** DEVELOPER ONLY: hold stamina at maximum, so a long evaluation is not interrupted. */
+  setInfiniteStamina(enabled: boolean): void;
+  infiniteStamina(): boolean;
   /**
    * Visual state and measured frame timing, for the M1.4-A browser tests.
    *
@@ -1724,6 +1727,24 @@ function boot(): void {
         manager.suspendForDeveloperUse('set stamina directly');
         simulation.state.player.staminaUnits = Math.max(0, Math.min(config.stamina.maximum, units));
       },
+      setInfiniteStamina: (enabled: boolean) => {
+        // Suspends saving even when switching it OFF: once a session has had
+        // infinite stamina, its journey progress is no longer something play
+        // could have produced, and turning it off does not undo that.
+        manager.suspendForDeveloperUse(
+          enabled ? 'infinite stamina enabled' : 'infinite stamina disabled',
+        );
+        applyConfig({
+          ...config,
+          stamina: { ...config.stamina, infiniteStamina: enabled },
+        });
+        if (enabled) {
+          // Immediate, so the control takes effect on the current frame rather
+          // than on the next simulation step.
+          simulation.state.player.staminaUnits = config.stamina.maximum;
+        }
+      },
+      infiniteStamina: () => config.stamina.infiniteStamina,
       snapshot: () => ({
         tick: simulation.state.tick,
         paused: loop.isPaused,

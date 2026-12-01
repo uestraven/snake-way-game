@@ -382,6 +382,23 @@ export interface StaminaConfig {
   readonly flightCostPerSecond: number;
   /** Units per second consumed while flying with Shift held. */
   readonly acceleratedFlightCostPerSecond: number;
+  /**
+   * DEVELOPER ONLY: hold stamina at maximum and charge nothing for anything.
+   *
+   * False in production and unreachable from it -- the only writer is the
+   * developer bridge, which a production build does not contain. The
+   * ENFORCEMENT ships, as a branch that is never taken, which is the same
+   * arrangement the production speed cap uses: the behaviour has to exist in
+   * the shipped simulation so that the shipped simulation is the one under
+   * test.
+   *
+   * Exists so the cloud evaluation can fly around the Other World for as long
+   * as it takes without the run ending every few seconds. Turning it on
+   * suspends saving for the session, like every other developer write --
+   * infinite stamina would otherwise let a session accumulate journey
+   * progress that play could not have produced (R08).
+   */
+  readonly infiniteStamina: boolean;
 }
 
 export interface FlightConfig {
@@ -1561,6 +1578,7 @@ export const DEFAULT_CONFIG: GameConfig = {
     flightActivationCost: 10,
     flightCostPerSecond: 8,
     acceleratedFlightCostPerSecond: 15,
+    infiniteStamina: false,
   },
   flight: {
     enabled: true,

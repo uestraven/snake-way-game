@@ -50,6 +50,12 @@ const FORBIDDEN = [
   // here: the sprite experiment forbids its CONTENT ('sprite-experiment'), not
   // its entry point. What must not ship is the prototype's chunk, and these
   // strings are how that is detected.
+  // The infinite-stamina developer control. The FLAG's own name is not here --
+  // its enforcement ships as an untaken branch, exactly as the production
+  // speed cap does -- but the panel's label and test id must not.
+  'dev-stamina-infinite',
+  'Stamina: INFINITE',
+  'Refill stamina',
   'procedural-cloud',
   'instanceVertical',
   'uDeepAmber',

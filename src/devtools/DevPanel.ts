@@ -673,6 +673,50 @@ export class DevPanel {
     }
     wrapper.appendChild(xpRow);
 
+    // Infinite stamina. Added for the M1.4-D2-R cloud evaluation: judging the
+    // Other World means flying around it for minutes at a time, and ordinary
+    // flight drains the bar in seconds.
+    const staminaRow = document.createElement('div');
+    staminaRow.className = 'dev-row';
+    const infinite = document.createElement('button');
+    infinite.dataset.testid = 'dev-stamina-infinite';
+    const syncInfinite = (): void => {
+      infinite.textContent = `Stamina: ${
+        this.options.getConfig().stamina.infiniteStamina ? 'INFINITE' : 'normal'
+      }`;
+    };
+    infinite.addEventListener('click', () => {
+      const current = this.options.getConfig();
+      const next = !current.stamina.infiniteStamina;
+      // Suspends saving in BOTH directions: once a session has had infinite
+      // stamina its progress is not something play could have produced, and
+      // switching back does not undo that.
+      this.options.onDeveloperStateChange?.(
+        next ? 'infinite stamina enabled' : 'infinite stamina disabled',
+      );
+      this.options.setConfig({
+        ...current,
+        stamina: { ...current.stamina, infiniteStamina: next },
+      });
+      if (next) {
+        this.options.simulation.state.player.staminaUnits = current.stamina.maximum;
+      }
+      syncInfinite();
+    });
+    syncInfinite();
+    this.labelSyncs.push(syncInfinite);
+    staminaRow.appendChild(infinite);
+
+    const refill = document.createElement('button');
+    refill.textContent = 'Refill stamina';
+    refill.dataset.testid = 'dev-stamina-refill';
+    refill.addEventListener('click', () => {
+      this.options.onDeveloperStateChange?.('refilled stamina');
+      this.options.simulation.state.player.staminaUnits = this.options.getConfig().stamina.maximum;
+    });
+    staminaRow.appendChild(refill);
+    wrapper.appendChild(staminaRow);
+
     return wrapper;
   }
 
