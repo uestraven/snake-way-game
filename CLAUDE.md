@@ -78,6 +78,8 @@ not silently change the design to make the code easier.
 |           | M1.4-D2-O cloud density and culling  | development complete, density approval pending |
 | M1.5      | Serpent edge geometry and deflection | development complete, human validation pending |
 |           | M1.5 pre-playtest correction pass    | development complete, human validation pending |
+|           | M1.4-E05-D/R/F celestial sky and horizon | sky approved by owner; E05 retained, not used   |
+|           | M1.4-D3 environmental closure        | complete except E03; M1.4 closure BLOCKED      |
 | M2        | Movement, camera and falling         | not started                                    |
 | M3        | Running experience and stamina       | not started                                    |
 | M4        | Persistence and attempt management   | not started                                    |
