@@ -195,13 +195,34 @@ execFileSync(
   },
 );
 
-const files = collectFiles(resolve(OUT_DIR)).filter((file) =>
-  /\.(js|mjs|css|html|map)$/.test(file),
-);
+const allFiles = collectFiles(resolve(OUT_DIR));
+const files = allFiles.filter((file) => /\.(js|mjs|css|html|map)$/.test(file));
 if (files.length === 0) {
   console.error('No build output found.');
   process.exit(1);
 }
+
+/**
+ * Reference artwork that must never reach the bundle.
+ *
+ * `public/` is copied verbatim into `dist/`, so dropping a concept sketch or
+ * an alpha-channel preview next to the production textures silently ships it.
+ * That had already happened by the time this check was written: the four E05
+ * previews and three E03 concepts were 2.8 MB of reference material in a
+ * bundle otherwise under 1.6 MB of code, and the E05 brief forbids them by
+ * name.
+ *
+ * Matched on the filename rather than a manifest cross-check on purpose: the
+ * manifest lists what the engine LOADS, and an unreferenced file is invisible
+ * to it. These suffixes are the naming convention the art agent and the owner
+ * actually use.
+ */
+const FORBIDDEN_ASSET_PATTERNS = [
+  /-preview\.(png|jpg|jpeg|webp)$/i,
+  /-concept\.(png|jpg|jpeg|webp)$/i,
+  /-mockup\.(png|jpg|jpeg|webp)$/i,
+  /reference[^/]*\.(png|jpg|jpeg|webp)$/i,
+];
 
 // Source maps would contain the original source text of anything that was
 // bundled, so they are checked too — but only the non-map assets can prove
@@ -226,6 +247,18 @@ for (const file of files) {
 for (const needle of REQUIRED) {
   if (!seenRequired.has(needle)) {
     failures.push(`no asset contains the required string "${needle}" — build looks broken`);
+  }
+}
+
+for (const file of allFiles) {
+  const name = file.replace(/\\/g, '/');
+  for (const pattern of FORBIDDEN_ASSET_PATTERNS) {
+    if (pattern.test(name)) {
+      failures.push(
+        `reference artwork shipped in the bundle: ${name.slice(name.indexOf(OUT_DIR))} ` +
+          `— move it to docs/art/source/ instead`,
+      );
+    }
   }
 }
 

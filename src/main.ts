@@ -489,6 +489,46 @@ export interface SnakeWayDebugBridge {
       readonly ticksAgo: number;
     } | null;
   };
+  /**
+   * M1.4-E05-D §10: the celestial horizon band. Developer-only.
+   *
+   * `setCelestialHorizon` writes config; `celestialHorizon` reports what the
+   * SHADER is doing, which is deliberately not the same question -- the band
+   * can be configured on while no texture has loaded, and reporting the
+   * config in that case would claim an integration that is not happening.
+   */
+  setCelestialHorizon(options: {
+    readonly enabled?: boolean;
+    readonly opacity?: number;
+    readonly centreElevationDegrees?: number;
+    readonly extentDegrees?: number;
+    readonly azimuthRepeats?: number;
+    readonly azimuthOffset?: number;
+    readonly upperFade?: number;
+    readonly lowerFade?: number;
+    readonly flipVertical?: boolean;
+  }): void;
+  celestialHorizon(): {
+    readonly textureInstalled: boolean;
+    readonly compositing: boolean;
+    readonly opacity: number;
+    readonly centreElevationDegrees: number;
+    readonly extentDegrees: number;
+    readonly azimuthRepeats: number;
+    readonly azimuthOffset: number;
+    readonly upperFade: number;
+    readonly lowerFade: number;
+    readonly flipVertical: boolean;
+    readonly textureWidth: number;
+    readonly textureHeight: number;
+    readonly colourSpace: string;
+    readonly wrapS: number;
+    readonly wrapT: number;
+    readonly mipmaps: boolean;
+    readonly anisotropy: number;
+  };
+  /** M1.4-E05-R: switch the sky dome's output colour-space encoding. */
+  setSkyEncodeOutput(enabled: boolean): void;
   setLighting(name: 'production' | 'neutral' | 'balanced'): void;
   roadMaterials(): {
     readonly surfaceTileLengthMetres: number;
@@ -1541,6 +1581,28 @@ function boot(): void {
         });
       },
       serpentEdge: () => ({ ...config.visual.serpentEdge }),
+      setCelestialHorizon: (options) => {
+        applyConfig({
+          ...config,
+          visual: {
+            ...config.visual,
+            sky: {
+              ...config.visual.sky,
+              horizon: { ...config.visual.sky.horizon, ...options },
+            },
+          },
+        });
+      },
+      celestialHorizon: () => renderer.celestialHorizon,
+      setSkyEncodeOutput: (enabled: boolean) => {
+        applyConfig({
+          ...config,
+          visual: {
+            ...config.visual,
+            sky: { ...config.visual.sky, encodeOutputColourSpace: enabled },
+          },
+        });
+      },
       setEdgeDeflection: (options) => {
         applyConfig({
           ...config,

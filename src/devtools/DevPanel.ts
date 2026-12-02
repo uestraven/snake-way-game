@@ -293,6 +293,8 @@ export class DevPanel {
   private routeReadout?: HTMLElement;
   /** M1.5 §13 serpent-edge diagnostics. */
   private edgeReadout?: HTMLElement;
+  /** M1.4-E05-D §10 celestial horizon diagnostics. */
+  private horizonReadout?: HTMLElement;
   private worldReadout!: HTMLElement;
   private lastSpeedRequest: number | null = null;
   private readonly planet: PlanetPlaceholder;
@@ -331,6 +333,7 @@ export class DevPanel {
     this.root.appendChild(this.buildRouteInspector());
     this.root.appendChild(this.buildCloudControls());
     this.root.appendChild(this.buildSerpentEdgeControls());
+    this.root.appendChild(this.buildCelestialHorizonControls());
     this.root.appendChild(this.buildTestWorldControls());
     this.root.appendChild(this.buildFixtureControls());
     this.root.appendChild(this.buildToggles());
@@ -1147,6 +1150,208 @@ export class DevPanel {
     readout.textContent = lines.join('\n');
   }
 
+  /**
+   * E05 celestial horizon (M1.4-E05-D §10).
+   *
+   * `enabled` gates the SHADER, not the asset: the texture stays loaded, so
+   * flipping it is instantaneous and the pre-E05 environment is always one
+   * click away. That is what makes it usable as the comparison baseline §10
+   * asks for -- a toggle that unloaded the artwork would take a fetch to undo
+   * and nobody would A/B it.
+   */
+  private buildCelestialHorizonControls(): HTMLElement {
+    const wrapper = document.createElement('div');
+    const header = document.createElement('div');
+    header.className = 'dev-section';
+    header.textContent = 'celestial horizon (E05)';
+    wrapper.appendChild(header);
+
+    const apply = (
+      label: string,
+      options: Partial<GameConfig['visual']['sky']['horizon']>,
+    ): void => {
+      const config = this.options.getConfig();
+      this.options.onDeveloperStateChange?.(`celestial horizon: ${label}`);
+      this.options.setConfig({
+        ...config,
+        visual: {
+          ...config.visual,
+          sky: {
+            ...config.visual.sky,
+            horizon: { ...config.visual.sky.horizon, ...options },
+          },
+        },
+      });
+    };
+
+    const row1 = document.createElement('div');
+    row1.className = 'dev-row';
+
+    const toggle = document.createElement('button');
+    toggle.dataset.testid = 'dev-horizon-enabled';
+    const syncToggle = (): void => {
+      toggle.textContent = `E05: ${this.options.getConfig().visual.sky.horizon.enabled ? 'ON' : 'off'}`;
+    };
+    toggle.addEventListener('click', () => {
+      const enabled = this.options.getConfig().visual.sky.horizon.enabled;
+      apply('toggle the band', { enabled: !enabled });
+      syncToggle();
+    });
+    syncToggle();
+    this.labelSyncs.push(syncToggle);
+    row1.appendChild(toggle);
+
+    for (const opacity of [0.25, 0.5, 0.75, 1] as const) {
+      const button = document.createElement('button');
+      button.textContent = `${Math.round(opacity * 100)}%`;
+      button.dataset.testid = `dev-horizon-opacity-${Math.round(opacity * 100)}`;
+      button.addEventListener('click', () => {
+        apply(`opacity ${opacity}`, { enabled: true, opacity });
+        syncToggle();
+      });
+      row1.appendChild(button);
+    }
+    wrapper.appendChild(row1);
+
+    // Vertical placement: centre elevation and angular extent.
+    const row2 = document.createElement('div');
+    row2.className = 'dev-row';
+    for (const degrees of [-16, -11, -6, -2, 2] as const) {
+      const button = document.createElement('button');
+      button.textContent = `${degrees > 0 ? '+' : ''}${degrees}°`;
+      button.dataset.testid = `dev-horizon-centre-${String(degrees).replace('-', 'm')}`;
+      button.addEventListener('click', () => {
+        apply(`centre ${degrees} degrees`, { enabled: true, centreElevationDegrees: degrees });
+        syncToggle();
+      });
+      row2.appendChild(button);
+    }
+    for (const degrees of [14, 20, 26, 36, 50] as const) {
+      const button = document.createElement('button');
+      button.textContent = `ext ${degrees}°`;
+      button.dataset.testid = `dev-horizon-extent-${degrees}`;
+      button.addEventListener('click', () => {
+        apply(`extent ${degrees} degrees`, { enabled: true, extentDegrees: degrees });
+        syncToggle();
+      });
+      row2.appendChild(button);
+    }
+    wrapper.appendChild(row2);
+
+    // Azimuth: repeat count and offset, plus the fades and the flip.
+    const row3 = document.createElement('div');
+    row3.className = 'dev-row';
+    for (const repeats of [1, 2, 3] as const) {
+      const button = document.createElement('button');
+      button.textContent = `×${repeats}`;
+      button.dataset.testid = `dev-horizon-repeats-${repeats}`;
+      button.addEventListener('click', () => {
+        apply(`${repeats} azimuth repeats`, { enabled: true, azimuthRepeats: repeats });
+        syncToggle();
+      });
+      row3.appendChild(button);
+    }
+    for (const offset of [0, 0.25, 0.5] as const) {
+      const button = document.createElement('button');
+      button.textContent = `az ${offset}`;
+      button.dataset.testid = `dev-horizon-azimuth-${String(offset).replace('.', '-')}`;
+      button.addEventListener('click', () => {
+        apply(`azimuth offset ${offset}`, { enabled: true, azimuthOffset: offset });
+        syncToggle();
+      });
+      row3.appendChild(button);
+    }
+    const flip = document.createElement('button');
+    flip.dataset.testid = 'dev-horizon-flip';
+    const syncFlip = (): void => {
+      flip.textContent = `Flip: ${this.options.getConfig().visual.sky.horizon.flipVertical ? 'ON' : 'off'}`;
+    };
+    flip.addEventListener('click', () => {
+      const flipped = this.options.getConfig().visual.sky.horizon.flipVertical;
+      apply('toggle the vertical flip', { enabled: true, flipVertical: !flipped });
+      syncFlip();
+    });
+    syncFlip();
+    this.labelSyncs.push(syncFlip);
+    row3.appendChild(flip);
+    wrapper.appendChild(row3);
+
+    const row4 = document.createElement('div');
+    row4.className = 'dev-row';
+    for (const [label, key] of [
+      ['upper fade', 'upperFade'],
+      ['lower fade', 'lowerFade'],
+    ] as const) {
+      for (const value of [0, 0.15, 0.3] as const) {
+        const button = document.createElement('button');
+        button.textContent = `${label.split(' ')[0]} ${value}`;
+        button.dataset.testid = `dev-horizon-${key}-${String(value).replace('.', '-')}`;
+        button.addEventListener('click', () => {
+          apply(`${label} ${value}`, { enabled: true, [key]: value });
+          syncToggle();
+        });
+        row4.appendChild(button);
+      }
+    }
+    const restore = document.createElement('button');
+    restore.textContent = 'Restore defaults';
+    restore.dataset.testid = 'dev-horizon-restore';
+    restore.addEventListener('click', () => {
+      apply('restore defaults', { ...this.options.baseConfig.visual.sky.horizon });
+      syncToggle();
+      syncFlip();
+    });
+    row4.appendChild(restore);
+    wrapper.appendChild(row4);
+
+    this.horizonReadout = document.createElement('pre');
+    this.horizonReadout.className = 'dev-pre';
+    this.horizonReadout.dataset.testid = 'dev-horizon';
+    wrapper.appendChild(this.horizonReadout);
+
+    return wrapper;
+  }
+
+  /**
+   * Redraws the E05 diagnostics.
+   *
+   * Reports what the SHADER is compositing, not what the config asks for.
+   * Those differ whenever the texture has not loaded, and a readout that
+   * showed the config in that case would claim an integration that is not
+   * happening -- which is the exact failure mode `skyDomeVisible` had before
+   * ADR-0030 made it honest.
+   */
+  private refreshHorizonReadout(): void {
+    const readout = this.horizonReadout;
+    if (readout === undefined) {
+      return;
+    }
+    const d = this.options.renderer.celestialHorizon;
+    const config = this.options.getConfig().visual.sky.horizon;
+    const wrap = (value: number): string =>
+      value === 1000
+        ? 'Repeat'
+        : value === 1001
+          ? 'ClampToEdge'
+          : value === 1002
+            ? 'Mirror'
+            : String(value);
+    readout.textContent = [
+      `texture     ${d.textureInstalled ? `${d.textureWidth}x${d.textureHeight}` : 'NOT LOADED'}` +
+        `  ${d.colourSpace}  wrapS=${wrap(d.wrapS)} wrapT=${wrap(d.wrapT)}` +
+        `  mips=${d.mipmaps ? 'yes' : 'no'} aniso=${d.anisotropy}`,
+      `compositing ${d.compositing ? 'YES' : 'no'}   (config enabled=${config.enabled ? 'yes' : 'no'})`,
+      `placement   centre ${d.centreElevationDegrees.toFixed(1)}°` +
+        `, extent ${d.extentDegrees.toFixed(1)}°` +
+        ` -> spans ${(d.centreElevationDegrees - d.extentDegrees / 2).toFixed(1)}°` +
+        ` to ${(d.centreElevationDegrees + d.extentDegrees / 2).toFixed(1)}°`,
+      `azimuth     ×${d.azimuthRepeats} offset ${d.azimuthOffset.toFixed(3)}` +
+        `   ${((360 / Math.max(1e-6, d.azimuthRepeats) / Math.max(1, d.textureWidth)) * d.textureWidth).toFixed(0)}° per repeat`,
+      `opacity     ${d.opacity.toFixed(2)}   fades upper ${d.upperFade.toFixed(2)} lower ${d.lowerFade.toFixed(2)}` +
+        `   flip ${d.flipVertical ? 'ON' : 'off'}`,
+    ].join('\n');
+  }
+
   /** Handcrafted test worlds (M0.2 §7, §9). */
   private buildTestWorldControls(): HTMLElement {
     const wrapper = document.createElement('div');
@@ -1858,6 +2063,7 @@ export class DevPanel {
     if (this.isVisible) {
       this.refreshRouteReadout();
       this.refreshEdgeReadout();
+      this.refreshHorizonReadout();
     }
   }
 

@@ -1275,6 +1275,73 @@ export interface SkyRenderConfig {
   readonly horizonExponent: number;
   /** How far below the horizon the golden glow reaches, as a fraction of the dome. */
   readonly glowSpread: number;
+  /**
+   * E05 celestial horizon: the painted distant cloud band (M1.4-E05-D).
+   *
+   * Composited inside the sky shader rather than on geometry of its own, so
+   * it adds no draw call, cannot be depth-ordered wrongly, and is immune to a
+   * floating-origin rebase for the same two reasons the dome is: the dome
+   * follows the camera and the shader colours by DIRECTION, which no
+   * translation changes.
+   */
+  readonly horizon: CelestialHorizonConfig;
+  /**
+   * Encode the dome's output from linear to sRGB (M1.4-E05-R).
+   *
+   * See the long note in `SkyDome`'s fragment shader. Short version: this is a
+   * raw ShaderMaterial, so three.js injects no output transfer function into
+   * it, while the colours and textures feeding it ARE in linear space. Without
+   * this the whole dome renders darker and more saturated than authored, and
+   * E05's mid-tones -- the only rows of it the cloud ocean leaves visible --
+   * are darkened about 2.3x, which is the muddy brown band.
+   */
+  readonly encodeOutputColourSpace: boolean;
+}
+
+/**
+ * E05 celestial horizon band (M1.4-E05-D §6, §7, §10).
+ *
+ * Angles are ELEVATION in degrees, not fractions of the dome: the shader maps
+ * the band by `asin(direction.y)` so a given extent subtends the same angle
+ * wherever it is placed. Using `direction.y` directly would have been cheaper
+ * and would have compressed the band toward the horizon, which is exactly
+ * where §6 forbids distortion.
+ */
+export interface CelestialHorizonConfig {
+  readonly enabled: boolean;
+  /** Overall opacity multiplier applied on top of the texture's own alpha. */
+  readonly opacity: number;
+  /** Elevation of the band's vertical centre, degrees. Negative is below the horizon. */
+  readonly centreElevationDegrees: number;
+  /** Total angular height of the band, degrees. */
+  readonly extentDegrees: number;
+  /** Horizontal repetitions around the full 360 degrees of azimuth. */
+  readonly azimuthRepeats: number;
+  /** Rotates the band around the azimuth, in texture units (0..1 is one repeat). */
+  readonly azimuthOffset: number;
+  /**
+   * Extra fade applied at the top and bottom of the band, 0..0.5 of its height.
+   *
+   * ZERO BY DEFAULT, deliberately. The delivered texture already carries its
+   * own alpha ramps -- measured, it fades in over rows 11-192 and out over
+   * rows 345-500 -- so the artwork is authoritative and these only exist
+   * because §10 asks for the controls. Setting them non-zero narrows what the
+   * art agent painted.
+   */
+  readonly upperFade: number;
+  readonly lowerFade: number;
+  /**
+   * Flips the band vertically.
+   *
+   * Reachable rather than reasoned about, because the orientation chain here
+   * is three conventions deep -- the raster, `imageOrientation: 'flipY'` in
+   * the decoder, and the shader's own V mapping -- and the last time that
+   * chain was reasoned about instead of looked at, the delivered Goku shipped
+   * upside down with his directional rows mirrored (M1.4-C2 D-34). The
+   * default is the value a rendered screenshot showed to be correct; see the
+   * milestone notes.
+   */
+  readonly flipVertical: boolean;
 }
 
 /** Speed-dependent visual effects (section 12). Each is independently switchable. */
@@ -1840,6 +1907,41 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     domeRadiusMetres: 3000,
     horizonExponent: 2.6,
     glowSpread: 0.35,
+    encodeOutputColourSpace: true,
+    horizon: {
+      enabled: true,
+      opacity: 1,
+      // Sat just BELOW the horizon, not on it. The painting's opaque core is
+      // its golden cloud bank, and a bank centred on the eye line would read
+      // as a wall across the middle of the view -- which §7 forbids by name.
+      // Centring it 6 degrees down puts the golden core at and below the eye
+      // line, where the procedural cloud ocean already is, and leaves the
+      // lavender fade reaching up into the sky rather than across it.
+      centreElevationDegrees: -6,
+      // 26 degrees total. Measured against the procedural field rather than
+      // chosen: at the production cloud configuration the far cloud tops
+      // subtend about 7 degrees above the horizon from the running camera, so
+      // a band reaching ~7 degrees up meets them, and the rest hangs below
+      // into the golden glow. Larger extents started to read as the elevated
+      // wall §7 warns about.
+      extentDegrees: 26,
+      // ONE repetition around the full azimuth, per §6's instruction to begin
+      // there. 2048 px over 360 degrees is 5.7 px per degree, which is soft
+      // but acceptable for distant atmosphere, and one repeat cannot produce
+      // a recognisable recurring motif.
+      azimuthRepeats: 1,
+      azimuthOffset: 0,
+      upperFade: 0,
+      lowerFade: 0,
+      // TRUE, determined from a rendered screenshot and not from the decode
+      // chain -- and the precaution earned its keep immediately: I derived
+      // the answer as FALSE from the raster/flipY/V reasoning and the render
+      // showed the opposite. False put the golden core high in the sky as a
+      // muddy brown band; true puts it low at the horizon, continuous with
+      // the procedural cloud ocean, with the lavender reaching up above it.
+      // Evidence: 350-e05-flip-off.png against 350-e05-flip-on.png.
+      flipVertical: true,
+    },
   },
   effects: {
     windStreaksEnabled: true,
@@ -2145,7 +2247,7 @@ export function cloneConfig(config: GameConfig): GameConfig {
       clouds: { ...config.visual.clouds },
       proceduralClouds: { ...config.visual.proceduralClouds },
       serpentEdge: { ...config.visual.serpentEdge },
-      sky: { ...config.visual.sky },
+      sky: { ...config.visual.sky, horizon: { ...config.visual.sky.horizon } },
       effects: { ...config.visual.effects },
       characterSprite: { ...config.visual.characterSprite },
     },

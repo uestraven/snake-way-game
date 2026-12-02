@@ -56,7 +56,7 @@ import {
   type Camera,
   type Texture,
 } from 'three';
-import type { SkyRenderConfig } from '../config/GameConfig.js';
+import type { CelestialHorizonConfig, SkyRenderConfig } from '../config/GameConfig.js';
 
 const VERTEX_SHADER = /* glsl */ `
   varying vec3 vDirection;
@@ -80,6 +80,14 @@ const FRAGMENT_SHADER = /* glsl */ `
   uniform float uOverlayStrength;
   uniform sampler2D uOverlay;
   uniform bool uHasOverlay;
+  uniform float uHorizonCentre;
+  uniform float uHorizonExtent;
+  uniform float uHorizonRepeats;
+  uniform float uHorizonAzimuth;
+  uniform float uHorizonUpperFade;
+  uniform float uHorizonLowerFade;
+  uniform float uHorizonFlip;
+  uniform float uEncodeOutput;
 
   varying vec3 vDirection;
 
@@ -102,16 +110,93 @@ const FRAGMENT_SHADER = /* glsl */ `
     colour = mix(colour, uCloudGlow, glow * 0.85);
 
     if (uHasOverlay) {
-      // Painted horizon band, when the art agent supplies one. Sampled by
-      // azimuth so it tiles horizontally, and by height so it occupies only
-      // the horizon band.
+      // E05 celestial horizon (M1.4-E05-D).
+      //
+      // Sampled by AZIMUTH so it wraps around the full 360 degrees, and by
+      // ELEVATION ANGLE so a given angular extent subtends the same angle
+      // wherever the band is placed. The previous mapping used height*2+0.5
+      // -- direction.y directly -- which is cheaper and compresses the
+      // band toward the horizon, i.e. distorts it worst exactly where §6
+      // forbids distortion. asin() costs one transcendental per fragment and
+      // removes that.
       float azimuth = atan(direction.z, direction.x) / 6.2831853 + 0.5;
-      float band = clamp(height * 2.0 + 0.5, 0.0, 1.0);
-      vec4 painted = texture2D(uOverlay, vec2(azimuth, band));
-      colour = mix(colour, painted.rgb, painted.a * uOverlayStrength);
+      azimuth = azimuth * uHorizonRepeats + uHorizonAzimuth;
+
+      float elevation = asin(clamp(direction.y, -1.0, 1.0));
+      // 0 at the band's bottom edge, 1 at its top.
+      float band = (elevation - uHorizonCentre) / max(1e-4, uHorizonExtent) + 0.5;
+
+      // Outside the band there is nothing to composite. The texture's own top
+      // and bottom rows are fully transparent and it is loaded with
+      // ClampToEdge on T, so sampling outside already yields alpha 0 -- but
+      // discarding explicitly keeps the fades below from reaching for samples
+      // that do not exist and makes the intent legible.
+      if (band > -0.001 && band < 1.001) {
+        float v = uHorizonFlip > 0.5 ? 1.0 - band : band;
+        vec4 painted = texture2D(uOverlay, vec2(azimuth, v));
+
+        // OPTIONAL extra fades, zero by default. The artwork's own alpha
+        // ramps are authoritative; these exist because §10 asks for the
+        // controls, and any non-zero value narrows what was painted.
+        float fade = 1.0;
+        if (uHorizonLowerFade > 0.0) {
+          fade *= smoothstep(0.0, uHorizonLowerFade, band);
+        }
+        if (uHorizonUpperFade > 0.0) {
+          fade *= smoothstep(0.0, uHorizonUpperFade, 1.0 - band);
+        }
+
+        // Straight (non-premultiplied) alpha, which the delivered texture is:
+        // 627,424 of its pixels have a colour channel greater than their
+        // alpha, which is impossible under premultiplication. So the RGB is
+        // used as-is and mix() does the compositing. Premultiplying here, or
+        // dividing by alpha, would both be wrong.
+        //
+        // The sky shader writes a colour that three.js then converts to the
+        // output colour space once, and the texture is tagged SRGBColorSpace
+        // so the sampler decodes it once. Neither conversion is repeated here.
+        colour = mix(colour, painted.rgb, clamp(painted.a * uOverlayStrength * fade, 0.0, 1.0));
+      }
     }
 
-    gl_FragColor = vec4(colour, 1.0);
+    // OUTPUT COLOUR-SPACE ENCODING (M1.4-E05-R).
+    //
+    // This shader is a raw ShaderMaterial with no colorspace_fragment
+    // include, so three.js injects no linear-to-sRGB conversion into it --
+    // unlike every built-in material. Meanwhile Color.setHex converts the
+    // configured colours INTO linear working space, and an sRGB-tagged
+    // texture is decoded to linear by the sampler.
+    // So linear values were being written straight to an sRGB framebuffer and
+    // read back as if they were already sRGB: everything in the dome rendered
+    // darker and more saturated than it was authored.
+    //
+    // MEASURED: the zenith rendered (148,91,130) against its authored
+    // A88BC0 = (168,139,192), with green hit hardest -- the signature of a
+    // missing transfer function rather than of a wrong colour.
+    //
+    // It matters most for E05 and least for the clouds, which is exactly why
+    // the band looked muddy while the cloud field looked fine. The gap
+    // between linear and sRGB is widest in the mid-tones: a 0.5 sRGB value
+    // becomes 0.214 linear, a 2.3x darkening. E05's visible rows are its
+    // lavender-to-gold transition -- mid-tones -- while the clouds are
+    // near-white highlights where the two curves nearly meet.
+    //
+    // Switchable rather than unconditional, because turning it on changes the
+    // approved sky's appearance (toward what was authored) and that is the
+    // owner's call, not mine.
+    // NOT named "output": that is a reserved word in GLSL ES 3.0, and using
+    // it failed compilation silently. The dome then drew nothing and the flat
+    // scene.background showed through -- a uniform lavender with no
+    // gradient at all, which is indistinguishable at a glance from "the
+    // encoding made the sky flat" and is how this nearly got misdiagnosed as
+    // the encoding being wrong.
+    vec3 encoded = colour;
+    if (uEncodeOutput > 0.5) {
+      vec3 low = encoded * 12.92;
+      vec3 high = 1.055 * pow(max(encoded, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+      encoded = mix(high, low, step(encoded, vec3(0.0031308)));
+    }
+    gl_FragColor = vec4(encoded, 1.0);
   }
 `;
 
@@ -119,8 +204,19 @@ export class SkyDome {
   readonly mesh: Mesh;
   private readonly material: ShaderMaterial;
   private readonly geometry: SphereGeometry;
+  /**
+   * The installed E05 texture, held separately from `uHasOverlay`.
+   *
+   * The uniform means "composite it this frame" and the developer panel
+   * toggles that; this field means "it is loaded". Conflating them would make
+   * disabling the band unload the artwork, so re-enabling it would need a
+   * fetch -- and the comparison §10 asks for has to be instant to be useful.
+   */
+  private overlayTexture: Texture | null = null;
+  private horizonEnabled = true;
 
   constructor(config: SkyRenderConfig) {
+    this.horizonEnabled = config.horizon.enabled;
     // Low segment counts: it is a smooth gradient, so tessellation buys
     // nothing, and this geometry is drawn every frame forever.
     this.geometry = new SphereGeometry(config.domeRadiusMetres, 24, 16);
@@ -143,7 +239,15 @@ export class SkyDome {
         uGlowSpread: { value: config.glowSpread },
         uOverlay: { value: null },
         uHasOverlay: { value: false },
-        uOverlayStrength: { value: 1 },
+        uOverlayStrength: { value: config.horizon.opacity },
+        uHorizonCentre: { value: (config.horizon.centreElevationDegrees * Math.PI) / 180 },
+        uHorizonExtent: { value: (config.horizon.extentDegrees * Math.PI) / 180 },
+        uHorizonRepeats: { value: config.horizon.azimuthRepeats },
+        uHorizonAzimuth: { value: config.horizon.azimuthOffset },
+        uHorizonUpperFade: { value: config.horizon.upperFade },
+        uHorizonLowerFade: { value: config.horizon.lowerFade },
+        uHorizonFlip: { value: config.horizon.flipVertical ? 1 : 0 },
+        uEncodeOutput: { value: config.encodeOutputColourSpace ? 1 : 0 },
       },
     });
     this.material.name = 'sky-dome';
@@ -160,7 +264,8 @@ export class SkyDome {
    * stand-in: section 15 forbids substituting placeholder artwork for missing
    * production artwork, and an invented painted horizon is exactly that.
    */
-  setHorizonOverlay(texture: Texture | null, strength = 1): void {
+  setHorizonOverlay(texture: Texture | null, strength?: number): void {
+    this.overlayTexture = texture;
     const overlay = this.material.uniforms['uOverlay'];
     const hasOverlay = this.material.uniforms['uHasOverlay'];
     const overlayStrength = this.material.uniforms['uOverlayStrength'];
@@ -168,9 +273,9 @@ export class SkyDome {
       overlay.value = texture;
     }
     if (hasOverlay !== undefined) {
-      hasOverlay.value = texture !== null;
+      hasOverlay.value = texture !== null && this.horizonEnabled;
     }
-    if (overlayStrength !== undefined) {
+    if (overlayStrength !== undefined && strength !== undefined) {
       overlayStrength.value = strength;
     }
   }
@@ -184,8 +289,86 @@ export class SkyDome {
     return this.material.uniforms['uHasOverlay']?.value === true;
   }
 
+  /** Applies the E05 band parameters. Degrees in, radians to the shader. */
+  applyHorizonConfig(horizon: CelestialHorizonConfig): void {
+    const u = this.material.uniforms;
+    const set = (name: string, value: number): void => {
+      const uniform = u[name];
+      if (uniform !== undefined) {
+        uniform.value = value;
+      }
+    };
+    set('uOverlayStrength', horizon.opacity);
+    set('uHorizonCentre', (horizon.centreElevationDegrees * Math.PI) / 180);
+    set('uHorizonExtent', (horizon.extentDegrees * Math.PI) / 180);
+    set('uHorizonRepeats', horizon.azimuthRepeats);
+    set('uHorizonAzimuth', horizon.azimuthOffset);
+    set('uHorizonUpperFade', horizon.upperFade);
+    set('uHorizonLowerFade', horizon.lowerFade);
+    set('uHorizonFlip', horizon.flipVertical ? 1 : 0);
+    this.horizonEnabled = horizon.enabled;
+    // `enabled` gates the WHOLE band, including a texture that is already
+    // installed, so the pre-E05 environment is reachable without unloading
+    // anything (§10's comparison baseline).
+    const hasOverlay = u['uHasOverlay'];
+    if (hasOverlay !== undefined) {
+      hasOverlay.value = horizon.enabled && this.overlayTexture !== null;
+    }
+  }
+
+  /** What the shader is actually compositing. Developer diagnostic. */
+  get horizonDiagnostics(): {
+    readonly textureInstalled: boolean;
+    readonly compositing: boolean;
+    readonly opacity: number;
+    readonly centreElevationDegrees: number;
+    readonly extentDegrees: number;
+    readonly azimuthRepeats: number;
+    readonly azimuthOffset: number;
+    readonly upperFade: number;
+    readonly lowerFade: number;
+    readonly flipVertical: boolean;
+    readonly textureWidth: number;
+    readonly textureHeight: number;
+    readonly colourSpace: string;
+    readonly wrapS: number;
+    readonly wrapT: number;
+    readonly mipmaps: boolean;
+    readonly anisotropy: number;
+    readonly encodeOutput: boolean;
+  } {
+    const u = this.material.uniforms;
+    const texture = this.overlayTexture;
+    const image = texture?.image as { width?: number; height?: number } | undefined;
+    const radians = (name: string): number => ((u[name]?.value as number) ?? 0) * (180 / Math.PI);
+    return {
+      textureInstalled: texture !== null,
+      compositing: u['uHasOverlay']?.value === true,
+      opacity: (u['uOverlayStrength']?.value as number) ?? 0,
+      centreElevationDegrees: radians('uHorizonCentre'),
+      extentDegrees: radians('uHorizonExtent'),
+      azimuthRepeats: (u['uHorizonRepeats']?.value as number) ?? 0,
+      azimuthOffset: (u['uHorizonAzimuth']?.value as number) ?? 0,
+      upperFade: (u['uHorizonUpperFade']?.value as number) ?? 0,
+      lowerFade: (u['uHorizonLowerFade']?.value as number) ?? 0,
+      flipVertical: ((u['uHorizonFlip']?.value as number) ?? 0) > 0.5,
+      textureWidth: image?.width ?? 0,
+      textureHeight: image?.height ?? 0,
+      colourSpace: texture?.colorSpace ?? 'none',
+      wrapS: texture?.wrapS ?? 0,
+      wrapT: texture?.wrapT ?? 0,
+      mipmaps: texture?.generateMipmaps ?? false,
+      anisotropy: texture?.anisotropy ?? 0,
+      encodeOutput: ((u['uEncodeOutput']?.value as number) ?? 0) > 0.5,
+    };
+  }
+
   applyConfig(config: SkyRenderConfig): void {
     const uniforms = this.material.uniforms;
+    const encode = uniforms['uEncodeOutput'];
+    if (encode !== undefined) {
+      encode.value = config.encodeOutputColourSpace ? 1 : 0;
+    }
     (uniforms['uZenith']?.value as Color | undefined)?.setHex(config.zenithColour);
     (uniforms['uHorizon']?.value as Color | undefined)?.setHex(config.horizonColour);
     (uniforms['uCloudGlow']?.value as Color | undefined)?.setHex(config.cloudGlowColour);

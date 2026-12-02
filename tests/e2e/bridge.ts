@@ -299,6 +299,41 @@ declare global {
         characterScreenHeightPixels: number | null;
         viewportHeightPixels: number;
       };
+      /** M1.4-E05-R: the sky dome's output colour-space encoding. */
+      setSkyEncodeOutput: (enabled: boolean) => void;
+      /** M1.4-D2-O: procedural cloud settings. Developer-only. */
+      setProceduralClouds: (options: { enabled?: boolean }) => Promise<void>;
+      /** M1.4-E05-D §10: the celestial horizon band. */
+      celestialHorizon: () => {
+        textureInstalled: boolean;
+        compositing: boolean;
+        opacity: number;
+        centreElevationDegrees: number;
+        extentDegrees: number;
+        azimuthRepeats: number;
+        azimuthOffset: number;
+        upperFade: number;
+        lowerFade: number;
+        flipVertical: boolean;
+        textureWidth: number;
+        textureHeight: number;
+        colourSpace: string;
+        wrapS: number;
+        wrapT: number;
+        mipmaps: boolean;
+        anisotropy: number;
+      };
+      setCelestialHorizon: (options: {
+        enabled?: boolean;
+        opacity?: number;
+        centreElevationDegrees?: number;
+        extentDegrees?: number;
+        azimuthRepeats?: number;
+        azimuthOffset?: number;
+        upperFade?: number;
+        lowerFade?: number;
+        flipVertical?: boolean;
+      }) => void;
       /** M1.5 §13: the serpent edge spikes. */
       serpentEdge: () => {
         enabled: boolean;

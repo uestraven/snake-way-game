@@ -468,23 +468,26 @@
     },
     {
       "id": "sky-horizon-band",
-      "filename": "art/sky-horizon-band.png",
+      "filename": "art/celestial-horizon.png",
       "kind": "sky",
       "format": "png",
       "widthPixels": 2048,
       "heightPixels": 512,
       "colourSpace": "srgb",
       "transparency": true,
-      "usage": "Composited over the gradient sky shader at the horizon only, tiled around the full 360 degrees of azimuth.",
+      "usage": "E05 celestial horizon. Composited INSIDE the sky shader, not on geometry of its own: sampled by azimuth (atan2 of the view direction, wrapping once around 360 degrees) and by elevation angle (asin of direction.y), so it adds no draw call and is immune to a floating-origin rebase. Straight alpha over the gradient sky. wrapS=Repeat, wrapT=ClampToEdge -- the texture\u2019s own top and bottom rows are fully transparent, so clamping yields alpha 0 outside the band and the downward view is untouched.",
       "tiling": "repeat-horizontal",
-      "integrationStatus": "missing",
-      "approvalStatus": "not-submitted",
+      "integrationStatus": "integrated",
+      "approvalStatus": "awaiting-approval",
       "purpose": "The gradient shader gets the colours right and cannot have painted distant cloud banks. This band supplies them for 1/16 the pixels of a full sky dome.",
       "acceptanceCriteria": [
-        "Seamless horizontally: the left edge must meet the right, because it wraps the whole horizon.",
-        "Transparent at the top, fading in toward the bottom: the band must blend into the shader's gradient with no visible upper edge.",
-        "Distant cloud banks and haze only. No sun, no moon, no stars: there is no day/night cycle.",
-        "Warm pink at the horizon line, moving to gold low down."
+        "VERIFIED 2048x512 RGBA 8-bit non-interlaced PNG.",
+        "VERIFIED embedded iCCP profile is sRGB: description \"sRGB built-in\", rXYZ (0.4360, 0.2225, 0.0139) matches the sRGB red primary.",
+        "VERIFIED straight (non-premultiplied) alpha: 627,424 pixels have a colour channel greater than their alpha, which premultiplication makes impossible.",
+        "VERIFIED alpha spans the full 0..255 range; row 0 and row 511 are entirely transparent, so the band fades out at both edges.",
+        "VERIFIED horizontally seamless: column 0 against column 2047 differs by at most R4 G4 B5 and ZERO in alpha (means R0.33 G0.43 B0.52).",
+        "VERIFIED no filtering-fringe risk: the fully transparent pixels carry warm cream (237, 218, 184) rather than black or magenta, so bilinear filtering cannot bleed a dark or pink halo.",
+        "VERIFIED mipmap-suitable: both dimensions are powers of two (2048, 512)."
       ]
     },
     {

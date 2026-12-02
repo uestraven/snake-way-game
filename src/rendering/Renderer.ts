@@ -555,6 +555,15 @@ export class Renderer {
   /** Installs the art agent's painted horizon band, or removes it with null. */
   setSkyOverlay(texture: Texture | null): void {
     this.sky.setHorizonOverlay(texture);
+    // Re-apply the band parameters after an install: `setHorizonOverlay` only
+    // knows about the texture, and `uHasOverlay` has to agree with BOTH the
+    // texture's presence and the configured `enabled` flag.
+    this.sky.applyHorizonConfig(this.config.visual.sky.horizon);
+  }
+
+  /** What the E05 band is actually doing. Developer diagnostic, read-only. */
+  get celestialHorizon(): Renderer['sky']['horizonDiagnostics'] {
+    return this.sky.horizonDiagnostics;
   }
 
   /**
@@ -1028,6 +1037,12 @@ export class Renderer {
       presentation.fogFarMetres,
     );
     this.cloudInteriorColour.setHex(config.visual.clouds.highlightColour);
+    // E05 band parameters follow the config, so a developer change or a
+    // preset switch reaches the shader through the one path that every
+    // config change already goes down. `applyConfig` is NOT repeated here --
+    // `setConfig` calls it a few lines later, and the gradient colours do not
+    // need setting twice.
+    this.sky.applyHorizonConfig(config.visual.sky.horizon);
   }
 
   setCentrelineVisible(visible: boolean): void {

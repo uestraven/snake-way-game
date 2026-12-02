@@ -215,7 +215,7 @@ This is §3's last question and the answer is unambiguous.
 
 The mesh already supplies the curvature. A **straight** line of constant U
 wraps around a 54°, 5.5 m-radius arc and, seen from any oblique angle, reads as
-the arc visible in `rounded-underside-mockup.png`. The apparent curve in that
+the arc visible in `docs/art/source/E03/rounded-underside-mockup.png`. The apparent curve in that
 mockup is **projection, not drawing**.
 
 Author the separation lines with baked curvature as well and the two compound:
@@ -388,8 +388,8 @@ For reference, the supplied concept is currently **outside** that window:
 | Asset | Mean | Luminance | vs. target |
 | --- | --- | --- | --- |
 | E02 (target) | `#a2adba` | 171 | — |
-| `belly-plates-repeat-concept.png` | `#879eb4` | 153.9 | **−17, and more saturated** |
-| `belly-plates-concept.png` | `#8ea4b9` | 160.3 | **−11** |
+| `docs/art/source/E03/belly-plates-repeat-concept.png` | `#879eb4` | 153.9 | **−17, and more saturated** |
+| `docs/art/source/E03/belly-plates-concept.png` | `#8ea4b9` | 160.3 | **−11** |
 
 The concept needs lifting by roughly 10–17 luminance units and desaturating
 slightly to meet the flank. That is a small adjustment and it is the
