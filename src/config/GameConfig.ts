@@ -1264,9 +1264,61 @@ export interface SerpentEdgeConfig {
 }
 
 /** Sky rendering (section 8). */
-export interface SkyRenderConfig {
+/**
+ * Named sky palettes (M1.4-E05-F §4, §8).
+ *
+ * Two, so the developer panel can A/B them and "restore previous baseline"
+ * means something concrete rather than "whatever the defaults were before
+ * someone edited them".
+ */
+export interface SkyPalette {
   readonly zenithColour: number;
+  readonly midColour: number;
+  readonly lowerColour: number;
   readonly horizonColour: number;
+  readonly zenithElevationDegrees: number;
+  readonly midElevationDegrees: number;
+  readonly lowerElevationDegrees: number;
+}
+
+/** The palette in production before M1.4-E05-F. Kept as the comparison baseline. */
+export const SKY_PALETTE_APPROVED: SkyPalette = {
+  zenithColour: WORKING_PALETTE.celestialLavender,
+  // The old gradient had no mid or lower stop; these reproduce its two-stop
+  // look by sitting on the straight line between its ends, so switching to
+  // this palette really does restore the previous appearance.
+  midColour: 0xb995c5,
+  lowerColour: 0xc99fc2,
+  horizonColour: WORKING_PALETTE.distantSky,
+  zenithElevationDegrees: 90,
+  midElevationDegrees: 45,
+  lowerElevationDegrees: 15,
+};
+
+/**
+ * The anime-reference palette (M1.4-E05-F §4).
+ *
+ * Colours are the brief's provisional values. The ELEVATIONS are mine, and
+ * they are the part that makes the palette visible: the third-person camera
+ * reveals roughly the lowest 15 degrees of sky, so all four stops are placed
+ * inside that band. Spread over 0-90 degrees -- where the previous palette
+ * put them -- the player would see only the horizon pink and never the
+ * violet.
+ */
+export const SKY_PALETTE_ANIME: SkyPalette = {
+  zenithColour: 0xac61c5,
+  midColour: 0xc47ad5,
+  lowerColour: 0xe5aae5,
+  horizonColour: 0xf8d1dc,
+  // Inside the ~15 degrees of sky the running camera shows. 18 rather than 15
+  // for the top stop so the violet is fully reached just above the top of the
+  // frame instead of only being approached at it.
+  zenithElevationDegrees: 18,
+  midElevationDegrees: 8,
+  lowerElevationDegrees: 3,
+};
+
+export interface SkyRenderConfig extends SkyPalette {
   /** Golden light reflected up off the cloud ocean. */
   readonly cloudGlowColour: number;
   /** Radius of the sky dome, metres. Follows the camera, so this is arbitrary but must sit inside the far plane. */
@@ -1888,8 +1940,9 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     texturePixels: 512,
   },
   sky: {
-    zenithColour: WORKING_PALETTE.celestialLavender,
-    horizonColour: WORKING_PALETTE.distantSky,
+    // M1.4-E05-F: the anime-reference palette is the recommendation. The
+    // previous one is `SKY_PALETTE_APPROVED`, one click away in the panel.
+    ...SKY_PALETTE_ANIME,
     cloudGlowColour: WORKING_PALETTE.goldenCloudHighlight,
     // Inside the smallest far plane the speed-aware camera uses, so the dome
     // is never clipped, and large enough that its curvature is invisible.
@@ -1909,7 +1962,25 @@ export const DEFAULT_VISUAL_CONFIG: VisualConfig = {
     glowSpread: 0.35,
     encodeOutputColourSpace: true,
     horizon: {
-      enabled: true,
+      // FALSE, on measured evidence (M1.4-E05-F §5).
+      //
+      // E05 was brought in to supply a luminous horizon. The revised
+      // four-stop sky palette now does that itself, computed rather than
+      // painted -- so it cannot be occluded by the cloud ocean, has no
+      // resolution limit, and cannot disagree with the sky it sits in.
+      //
+      // Against the revised palette E05 actively hurts at full opacity:
+      // screenshot 370-C shows its lavender-to-tan rows dulling the new
+      // luminous pink to a grey-olive cast. Restrained to 45% opacity over a
+      // 16 degree band (370-D) it stops hurting but contributes nothing
+      // visible -- indistinguishable from 370-B, which is the sky alone.
+      //
+      // So the brief's own instruction applies: "If the revised sky without
+      // E05 produces the strongest anime fidelity, recommend that
+      // configuration instead." The artwork is retained, loaded and one click
+      // away in the developer panel; it is simply not in the recommended
+      // composition.
+      enabled: false,
       opacity: 1,
       // Sat just BELOW the horizon, not on it. The painting's opaque core is
       // its golden cloud bank, and a bank centred on the eye line would read

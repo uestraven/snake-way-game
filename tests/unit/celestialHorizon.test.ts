@@ -17,7 +17,13 @@
 import { describe, expect, it } from 'vitest';
 import { ClampToEdgeWrapping, RepeatWrapping, SRGBColorSpace, Texture } from 'three';
 import { SkyDome } from '../../src/rendering/SkyDome.js';
-import { cloneConfig, DEFAULT_CONFIG, withGraphicsPreset } from '../../src/config/GameConfig.js';
+import {
+  cloneConfig,
+  DEFAULT_CONFIG,
+  SKY_PALETTE_ANIME,
+  SKY_PALETTE_APPROVED,
+  withGraphicsPreset,
+} from '../../src/config/GameConfig.js';
 
 const SKY = DEFAULT_CONFIG.visual.sky;
 
@@ -35,9 +41,13 @@ function fakeOverlay(): Texture {
 }
 
 describe('E05 configuration defaults', () => {
-  it('ships enabled, opaque, and placed below the horizon', () => {
+  it('ships DISABLED, opaque, and placed below the horizon', () => {
     const horizon = SKY.horizon;
-    expect(horizon.enabled).toBe(true);
+    // Disabled since M1.4-E05-F: the revised four-stop sky palette supplies
+    // the luminous horizon E05 was brought in for, and E05 over it reads as a
+    // grey-olive dulling (370-C) or as nothing at all (370-D). The artwork is
+    // retained and one click away; it is not in the recommendation.
+    expect(horizon.enabled).toBe(false);
     expect(horizon.opacity).toBe(1);
     // Below the eye line on purpose: §7 forbids an elevated wall of cloud,
     // and a bank centred on the horizon reads as exactly that.
@@ -153,7 +163,9 @@ describe('E05 uniform plumbing', () => {
     dome.setHorizonOverlay(texture);
     // A gradient change, as a graphics preset or a lighting change produces.
     dome.applyConfig({ ...SKY, zenithColour: 0x112233 });
-    dome.applyHorizonConfig(SKY.horizon);
+    // `enabled` passed explicitly: the shipped default is now false, and this
+    // test is about the TEXTURE surviving a rebuild, not about the default.
+    dome.applyHorizonConfig({ ...SKY.horizon, enabled: true });
     expect(dome.horizonDiagnostics.textureInstalled).toBe(true);
     expect(dome.horizonDiagnostics.compositing).toBe(true);
     texture.dispose();
@@ -247,7 +259,7 @@ describe('E05 graphics preset compatibility (§15)', () => {
       const dome = new SkyDome(config.visual.sky);
       const texture = fakeOverlay();
       dome.setHorizonOverlay(texture);
-      dome.applyHorizonConfig(config.visual.sky.horizon);
+      dome.applyHorizonConfig({ ...config.visual.sky.horizon, enabled: true });
       expect(dome.horizonDiagnostics.compositing, preset).toBe(true);
       expect(dome.radiusMetres, preset).toBe(config.visual.sky.domeRadiusMetres);
       texture.dispose();
@@ -280,5 +292,49 @@ describe('M1.4-E05-R output colour-space encoding', () => {
       const config = withGraphicsPreset(DEFAULT_CONFIG, preset);
       expect(config.visual.sky.encodeOutputColourSpace, preset).toBe(true);
     }
+  });
+});
+
+describe('M1.4-E05-F revised sky palette', () => {
+  it('ships the anime palette, with every stop inside the camera view', () => {
+    // §4's requirement that "the ordinary third-person camera actually
+    // reveals the intended violet sky". The running camera shows roughly the
+    // lowest 15 degrees of elevation, so a stop above that is configured but
+    // never seen. This is the assertion that catches a palette whose colours
+    // are right and whose placement makes them invisible.
+    const sky = DEFAULT_CONFIG.visual.sky;
+    expect(sky.zenithColour).toBe(SKY_PALETTE_ANIME.zenithColour);
+    expect(sky.zenithElevationDegrees).toBeLessThanOrEqual(20);
+    expect(sky.midElevationDegrees).toBeLessThan(sky.zenithElevationDegrees);
+    expect(sky.lowerElevationDegrees).toBeLessThan(sky.midElevationDegrees);
+    expect(sky.lowerElevationDegrees).toBeGreaterThan(0);
+  });
+
+  it('keeps the stops monotonically ordered in both palettes', () => {
+    for (const [name, palette] of [
+      ['anime', SKY_PALETTE_ANIME],
+      ['approved', SKY_PALETTE_APPROVED],
+    ] as const) {
+      expect(palette.lowerElevationDegrees, name).toBeGreaterThan(0);
+      expect(palette.midElevationDegrees, name).toBeGreaterThan(palette.lowerElevationDegrees);
+      expect(palette.zenithElevationDegrees, name).toBeGreaterThan(palette.midElevationDegrees);
+    }
+  });
+
+  it('does not promote E05 into the recommended composition', () => {
+    // §5: the revised sky alone produced the strongest anime fidelity, so the
+    // artwork is retained but not enabled. Screenshots 370-B/C/D.
+    expect(DEFAULT_CONFIG.visual.sky.horizon.enabled).toBe(false);
+  });
+
+  it('leaves the approved cloud configuration untouched', () => {
+    // §3: the Golden Sea is frozen. These are the owner-selected values from
+    // M1.4-D2-O, asserted here so a sky change cannot quietly disturb them.
+    const clouds = DEFAULT_CONFIG.visual.proceduralClouds;
+    expect(clouds.footprintScale).toBeCloseTo(1.3, 6);
+    expect(clouds.populationMultiplier).toBeCloseTo(2, 6);
+    expect(clouds.lowerFormationsPerCell).toBe(3);
+    expect(clouds.lowerVerticalOffsetMetres).toBeCloseTo(-200, 6);
+    expect(clouds.cullingEnabled).toBe(true);
   });
 });

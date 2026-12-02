@@ -73,7 +73,12 @@ const FRAGMENT_SHADER = /* glsl */ `
   precision mediump float;
 
   uniform vec3 uZenith;
+  uniform vec3 uMid;
+  uniform vec3 uLower;
   uniform vec3 uHorizon;
+  uniform float uMidElevation;
+  uniform float uLowerElevation;
+  uniform float uZenithElevation;
   uniform vec3 uCloudGlow;
   uniform float uHorizonExponent;
   uniform float uGlowSpread;
@@ -97,11 +102,34 @@ const FRAGMENT_SHADER = /* glsl */ `
     float height = direction.y;
     float up = clamp(height, 0.0, 1.0);
 
-    // Zenith to horizon, with the falloff concentrated near the horizon so
-    // most of the visible sky is lavender and the pink is a band rather than
-    // half the screen.
-    float t = pow(1.0 - up, uHorizonExponent);
-    vec3 colour = mix(uZenith, uHorizon, t);
+    // FOUR-STOP GRADIENT, KEYED TO ELEVATION IN DEGREES (M1.4-E05-F).
+    //
+    // The previous form was a single pow() blend from zenith to horizon over
+    // the whole hemisphere. Two problems with that for anime parity:
+    //
+    //  1. it has two colours, and the reference has four distinct regions --
+    //     saturated violet above, a violet-to-pink transition, pink-lavender,
+    //     then a luminous near-white pink at the horizon;
+    //  2. it spread them over 90 degrees of elevation, and THE GAMEPLAY
+    //     CAMERA ONLY SHOWS ABOUT 15. Measured from the rendered frame: the
+    //     horizon sits near y=290 of 900 at a 45 degree vertical field of
+    //     view, so the top of the screen is roughly +14.5 degrees. A stop
+    //     placed at the zenith is therefore never seen while running, which
+    //     is exactly the failure the brief warns about -- the intended violet
+    //     existing in the config but not in the player's view.
+    //
+    // So the stops are positioned in DEGREES OF ELEVATION, inside the band
+    // the third-person camera actually reveals, and smoothstep between them
+    // keeps the gradient continuous rather than banded.
+    float elevationDegrees = degrees(asin(clamp(height, -1.0, 1.0)));
+    vec3 colour = uHorizon;
+    colour = mix(colour, uLower, smoothstep(0.0, uLowerElevation, elevationDegrees));
+    colour = mix(colour, uMid, smoothstep(uLowerElevation, uMidElevation, elevationDegrees));
+    colour = mix(
+      colour,
+      uZenith,
+      smoothstep(uMidElevation, uZenithElevation, elevationDegrees)
+    );
 
     // Golden light reflected up off the cloud ocean. Strongest just below the
     // horizon and fading upward, which is what "golden reflected cloud
@@ -233,7 +261,12 @@ export class SkyDome {
       fog: false,
       uniforms: {
         uZenith: { value: new Color(config.zenithColour) },
+        uMid: { value: new Color(config.midColour) },
+        uLower: { value: new Color(config.lowerColour) },
         uHorizon: { value: new Color(config.horizonColour) },
+        uMidElevation: { value: config.midElevationDegrees },
+        uLowerElevation: { value: config.lowerElevationDegrees },
+        uZenithElevation: { value: config.zenithElevationDegrees },
         uCloudGlow: { value: new Color(config.cloudGlowColour) },
         uHorizonExponent: { value: config.horizonExponent },
         uGlowSpread: { value: config.glowSpread },
@@ -370,7 +403,19 @@ export class SkyDome {
       encode.value = config.encodeOutputColourSpace ? 1 : 0;
     }
     (uniforms['uZenith']?.value as Color | undefined)?.setHex(config.zenithColour);
+    (uniforms['uMid']?.value as Color | undefined)?.setHex(config.midColour);
+    (uniforms['uLower']?.value as Color | undefined)?.setHex(config.lowerColour);
     (uniforms['uHorizon']?.value as Color | undefined)?.setHex(config.horizonColour);
+    for (const [name, value] of [
+      ['uMidElevation', config.midElevationDegrees],
+      ['uLowerElevation', config.lowerElevationDegrees],
+      ['uZenithElevation', config.zenithElevationDegrees],
+    ] as const) {
+      const uniform = uniforms[name];
+      if (uniform !== undefined) {
+        uniform.value = value;
+      }
+    }
     (uniforms['uCloudGlow']?.value as Color | undefined)?.setHex(config.cloudGlowColour);
     const exponent = uniforms['uHorizonExponent'];
     if (exponent !== undefined) {

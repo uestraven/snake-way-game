@@ -299,6 +299,17 @@ declare global {
         characterScreenHeightPixels: number | null;
         viewportHeightPixels: number;
       };
+      /** M1.4-E05-F §8: named sky palettes. */
+      setSkyPalette: (name: 'approved' | 'anime') => void;
+      skyPalette: () => {
+        zenithColour: number;
+        midColour: number;
+        lowerColour: number;
+        horizonColour: number;
+        zenithElevationDegrees: number;
+        midElevationDegrees: number;
+        lowerElevationDegrees: number;
+      };
       /** M1.4-E05-R: the sky dome's output colour-space encoding. */
       setSkyEncodeOutput: (enabled: boolean) => void;
       /** M1.4-D2-O: procedural cloud settings. Developer-only. */

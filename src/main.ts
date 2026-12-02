@@ -23,6 +23,8 @@ import {
   withGraphicsPreset,
   type GameConfig,
   type GraphicsPresetName,
+  SKY_PALETTE_ANIME,
+  SKY_PALETTE_APPROVED,
 } from './config/GameConfig.js';
 import { FixedTimestepLoop } from './core/GameLoop.js';
 import { InputManager } from './core/InputManager.js';
@@ -526,6 +528,17 @@ export interface SnakeWayDebugBridge {
     readonly wrapT: number;
     readonly mipmaps: boolean;
     readonly anisotropy: number;
+  };
+  /** M1.4-E05-F §8: switch between the named sky palettes. */
+  setSkyPalette(name: 'approved' | 'anime'): void;
+  skyPalette(): {
+    readonly zenithColour: number;
+    readonly midColour: number;
+    readonly lowerColour: number;
+    readonly horizonColour: number;
+    readonly zenithElevationDegrees: number;
+    readonly midElevationDegrees: number;
+    readonly lowerElevationDegrees: number;
   };
   /** M1.4-E05-R: switch the sky dome's output colour-space encoding. */
   setSkyEncodeOutput(enabled: boolean): void;
@@ -1594,6 +1607,25 @@ function boot(): void {
         });
       },
       celestialHorizon: () => renderer.celestialHorizon,
+      setSkyPalette: (name: 'approved' | 'anime') => {
+        const palette = name === 'anime' ? SKY_PALETTE_ANIME : SKY_PALETTE_APPROVED;
+        applyConfig({
+          ...config,
+          visual: { ...config.visual, sky: { ...config.visual.sky, ...palette } },
+        });
+      },
+      skyPalette: () => {
+        const sky = config.visual.sky;
+        return {
+          zenithColour: sky.zenithColour,
+          midColour: sky.midColour,
+          lowerColour: sky.lowerColour,
+          horizonColour: sky.horizonColour,
+          zenithElevationDegrees: sky.zenithElevationDegrees,
+          midElevationDegrees: sky.midElevationDegrees,
+          lowerElevationDegrees: sky.lowerElevationDegrees,
+        };
+      },
       setSkyEncodeOutput: (enabled: boolean) => {
         applyConfig({
           ...config,

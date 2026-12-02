@@ -24,6 +24,8 @@ import {
   PROGRESSION_DISABLED,
   type GameConfig,
   ROUTE_LENGTH_METRES,
+  SKY_PALETTE_ANIME,
+  SKY_PALETTE_APPROVED,
 } from '../config/GameConfig.js';
 import { experienceForMaxRunSpeed, maxRunSpeedForExperience } from '../core/Progression.js';
 import { hashSeedString } from '../core/Rng.js';
@@ -1184,6 +1186,51 @@ export class DevPanel {
       });
     };
 
+    // ---- sky palette (M1.4-E05-F §8) ---------------------------------------
+    const paletteRow = document.createElement('div');
+    paletteRow.className = 'dev-row';
+    for (const [label, palette, id] of [
+      ['Sky: anime', SKY_PALETTE_ANIME, 'anime'],
+      ['Sky: previous', SKY_PALETTE_APPROVED, 'approved'],
+    ] as const) {
+      const button = document.createElement('button');
+      button.textContent = label;
+      button.dataset.testid = `dev-sky-palette-${id}`;
+      button.addEventListener('click', () => {
+        const config = this.options.getConfig();
+        this.options.onDeveloperStateChange?.(`sky palette: ${id}`);
+        this.options.setConfig({
+          ...config,
+          visual: { ...config.visual, sky: { ...config.visual.sky, ...palette } },
+        });
+      });
+      paletteRow.appendChild(button);
+    }
+    const encode = document.createElement('button');
+    encode.dataset.testid = 'dev-sky-encode';
+    const syncEncode = (): void => {
+      encode.textContent = `sRGB encode: ${
+        this.options.getConfig().visual.sky.encodeOutputColourSpace ? 'ON' : 'off'
+      }`;
+    };
+    encode.addEventListener('click', () => {
+      const config = this.options.getConfig();
+      const next = !config.visual.sky.encodeOutputColourSpace;
+      this.options.onDeveloperStateChange?.(`sky sRGB encode ${next ? 'on' : 'off'}`);
+      this.options.setConfig({
+        ...config,
+        visual: {
+          ...config.visual,
+          sky: { ...config.visual.sky, encodeOutputColourSpace: next },
+        },
+      });
+      syncEncode();
+    });
+    syncEncode();
+    this.labelSyncs.push(syncEncode);
+    paletteRow.appendChild(encode);
+    wrapper.appendChild(paletteRow);
+
     const row1 = document.createElement('div');
     row1.className = 'dev-row';
 
@@ -1327,7 +1374,8 @@ export class DevPanel {
       return;
     }
     const d = this.options.renderer.celestialHorizon;
-    const config = this.options.getConfig().visual.sky.horizon;
+    const sky = this.options.getConfig().visual.sky;
+    const config = sky.horizon;
     const wrap = (value: number): string =>
       value === 1000
         ? 'Repeat'
@@ -1349,6 +1397,11 @@ export class DevPanel {
         `   ${((360 / Math.max(1e-6, d.azimuthRepeats) / Math.max(1, d.textureWidth)) * d.textureWidth).toFixed(0)}° per repeat`,
       `opacity     ${d.opacity.toFixed(2)}   fades upper ${d.upperFade.toFixed(2)} lower ${d.lowerFade.toFixed(2)}` +
         `   flip ${d.flipVertical ? 'ON' : 'off'}`,
+      `sky stops   zenith #${sky.zenithColour.toString(16).padStart(6, '0')} @${sky.zenithElevationDegrees}deg` +
+        `  mid #${sky.midColour.toString(16).padStart(6, '0')} @${sky.midElevationDegrees}deg`,
+      `            lower #${sky.lowerColour.toString(16).padStart(6, '0')} @${sky.lowerElevationDegrees}deg` +
+        `  horizon #${sky.horizonColour.toString(16).padStart(6, '0')} @0deg` +
+        `   sRGB encode ${d.encodeOutput ? 'ON' : 'off'}`,
     ].join('\n');
   }
 
